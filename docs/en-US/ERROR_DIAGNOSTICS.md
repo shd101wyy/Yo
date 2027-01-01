@@ -14,10 +14,10 @@ the primary error, later entries are notes:
 ```bash
 $ yo check ./src
 error[E0401]: Variable "undefined_fn_xyz" not found.
- --> src/main.yo:12:5
-  |
-1 |   undefined_fn_xyz();
-  |   ^^^^^^^^^^^^^^^^^^
+  --> src/main.yo:12:3
+   |
+12 |   undefined_fn_xyz();
+   |   ^^^^^^^^^^^^^^^^
 help: run `yo explain E0401` for more information
 ```
 
@@ -41,7 +41,7 @@ YO_ERROR_FORMAT=json yo build           # same, via the environment
   "severity": "error",
   "code": "E0401",
   "message": "Variable \"undefined_fn_xyz\" not found.",
-  "span": { "file": "src/main.yo", "row": 11, "col": 2, "end_col": 19 },
+  "span": { "file": "src/main.yo", "row": 11, "col": 2, "end_col": 18 },
   "rendered": "error[E0401]: ..."
 }
 ```
@@ -131,7 +131,7 @@ not rewritten.
 
 `yo fix <path>... --generic-bounds` writes the bounds error E0634 asks for
 (below). Each site names its binder and, when one trait provides the use, the
-bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
+bound: `x + y` is `Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
 `x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
 a `where(...)` of its own on the `fn(...)` or `impl(...)` that declares the
 binder (after the last one there, else before the contract clauses of a
@@ -247,6 +247,17 @@ can name. A binder whose uses only an instantiation can judge goes in a
 `duck(...)` clause of the signature, and its uses are then checked at each
 instantiation ([FUNCTIONS.md](./FUNCTIONS.md#generic-function)).
 
+## Members of `Self` in a generic `impl`
+
+A method or field of `Self` that no `impl` of the type constructor gives, for
+any arguments, is an error at the definition, whether or not anything
+instantiates the type: `self.no_such()` and `Self.no_such()` are E0610 and a
+field that is not there is E0406, as in a function that is not generic. A
+member that some `impl` gives under a `where` or for other arguments is
+accepted at the definition and judged at each instance. The question is asked
+once every `impl` of the program is registered, so a later `impl` or one in
+another module counts.
+
 ## Warnings
 
 `check`, `compile` and `build` also carry warning-severity diagnostics for
@@ -269,7 +280,32 @@ the warning, parameters and module-level bindings are never warned, and
 warnings never change the exit code. In the `json` render they arrive as JSON
 Lines with `"severity":"warning"`, in `short` as `warning:` lines.
 
-The second family is **module names**. `check` and `compile` warn once per
+The second family is **unused imports**: a name that a top-level
+`{ … } :: import("…")` binds and that the file never writes again —
+
+```text
+warning: unused import `B`
+ --> main.yo:1:6
+  |
+1 | { A, B } :: import("./lib.yo");
+  |      ^
+help: `yo fix main.yo --unused-imports` removes it, or rename it `B : _B` to keep it
+```
+
+It is read from the text of the file, so a use in a template string, in a
+contract clause, in a `test(...)` body or in a branch for another target
+counts. A name that appears only after a `.` (a member, a variant) is unused. A
+bound name that starts with `_` is silent, and so is a bare `import("…");`.
+The files of the command are warned about, and the modules they import that
+belong to their project (under its `yo.toml`).
+
+`yo fix <path> --unused-imports` removes the names, and plain `yo fix` does the
+same in a file that checks. A list left without a name becomes
+`import("…");`, because loading a module registers its `impl`s and runs its
+initializers. A list with a comment inside its braces is named and left as it
+is.
+
+The third family is **module names**. `check` and `compile` warn once per
 `.yo` file or directory they evaluated whose name holds `_` or an upper-case
 letter, when it is project-local: a `yo.toml` sits at or above it and it is not
 a dependency in the content store (a checkout's own `std` is project-local, an

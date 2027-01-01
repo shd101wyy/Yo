@@ -1,0 +1,127 @@
+// A variant whose payload is `never` cannot be built, and its type is still a
+// type: `Option(never)` has `.None` alone
+// (issues/fixed/2026-12-31-awaiting-a-handle-of-a-task-that-never-returns-is-invalid-c.md).
+// An argument of type `never` (`panic(...)`) fits every parameter, one built over
+// a type variable included
+// (issues/fixed/2026-12-25-a-panic-as-a-method-argument-before-its-type-variable-is-solved-is-refused.md).
+{ assert } :: import("std/assert");
+{ panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+_count :: (fn(x : &Option(never)) -> i32)(
+  match(
+    x,
+    .Some(_) => i32(2),
+    .None => i32(1)
+  )
+);
+test("an Option of never is built and matched", {
+  none := Option(never).None;
+  assert(_count(&none) == i32(1), "it is None");
+});
+test("a Result whose error is never holds its value", {
+  r := Result(i32, never).Ok(i32(7));
+  v := match(
+    r,
+    .Ok(n) => n,
+    .Err(_) => i32(0)
+  );
+  assert(v == i32(7), "the Ok value");
+});
+test("the handle of a task that never returns can be awaited", {
+  h := io.spawn(
+    io.async((io : Io) => {
+      io.await(yield_now(io));
+      panic("not run")
+    })
+  );
+  h.abort();
+  r := h.await();
+  assert(match(r, .Some(_) => false, .None => true), "an aborted task has no result");
+});
+// A call whose result is `never` joins an arm of any type, through a function
+// value and through a method
+// (issues/fixed/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md,
+// issues/fixed/2026-12-25-a-method-call-typed-never-is-rejected-in-a-match-arm.md).
+_die :: (fn(code : i32) -> never)(panic("die"));
+_via_param :: (fn(c : i32, f : (fn(code : i32) -> never)) -> i32)(
+  cond(
+    (c == i32(0)) => i32(7),
+    true => f(c)
+  )
+);
+_Stop :: struct(n : i32);
+impl(_Stop, stop : (fn(self : &Self) -> never)(panic("stop")));
+_or_stop :: (fn(w : &_Stop, r : Option(i32)) -> i32)(
+  match(
+    r,
+    .Some(v) => v,
+    .None => w.stop()
+  )
+);
+test("a never call in an arm takes the other arm's type", {
+  assert(_via_param(i32(0), _die) == i32(7), "through a function value");
+  w := _Stop(n : i32(1));
+  assert(_or_stop(&w, .Some(i32(3))) == i32(3), "a method");
+});
+_Meters :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_Host :: struct(k : i32);
+impl(
+  _Host,
+  take : (fn(generic(A : Type), self : &Self, m : _Meters(A), scale : A) -> A)({
+    v := m.v;
+    _s := scale;
+    v
+  }),
+  lend : (fn(generic(A : Type), self : &Self, m : &_Meters(A), scale : A) -> i32)({
+    _s := scale;
+    self.k
+  }),
+  of : (fn(generic(A : Type), m : _Meters(A), scale : A) -> A)({
+    v := m.v;
+    _s := scale;
+    v
+  }),
+  some : (fn(generic(A : Type), self : &Self, o : Option(A), other : A) -> A)(
+    match(o, .Some(v) => v, .None => other)
+  ),
+  last : (fn(generic(A : Type), self : &Self, scale : A, m : _Meters(A)) -> A)({
+    _m := m;
+    scale
+  })
+);
+_take :: (fn(generic(A : Type), m : _Meters(A), scale : A) -> A)({
+  v := m.v;
+  _s := scale;
+  v
+});
+_nothing :: (fn(generic(A : Type), u : unit, scale : A) -> A)(scale);
+_first :: (fn(generic(A : Type), a : A, b : A) -> A)({
+  _b := b;
+  a
+});
+_later :: (fn(left : i32) -> i32)({
+  h := _Host(k : i32(5));
+  cond(
+    (left == i32(1)) => h.take(panic("one"), i32(1)),
+    (left == i32(2)) => h.lend(panic("two"), i32(1)),
+    (left == i32(3)) => h.last(i32(1), panic("three")),
+    (left == i32(7)) => _Host.of(panic("seven"), i32(1)),
+    (left == i32(8)) => h.some(panic("eight"), i32(1)),
+    (left == i32(9)) => _Host.take(&h, panic("nine"), i32(1)),
+    (left == i32(4)) => _take(panic("four"), i32(1)),
+    (left == i32(5)) => _nothing(panic("five"), i32(1)),
+    (left == i32(6)) => _first(i32(1), panic("six")),
+    true => (h.take(_Meters(i32)(v : i32(2)), i32(1)) + _take(_Meters(i32)(v : i32(3)), i32(1)))
+  )
+});
+test("a panic is an argument for a parameter built over a type variable", {
+  assert(_later(i32(0)) == i32(5), "the calls that do not panic");
+});
+
+// A `never` call inside `unsafe(...)` in a match arm
+// (issues/fixed/2026-12-08-a-never-call-inside-unsafe-is-rejected-in-a-match-arm.md).
+_libc :: import("std/libc/stdlib");
+_value_or_exit :: (fn(r : Result(i32, i32)) -> i32)(match(r, .Ok(v) => v, .Err(_) => unsafe(_libc.exit(int(1)))));
+test("a never call inside unsafe is an arm of a value match", {
+  assert(_value_or_exit(.Ok(i32(3))) == i32(3), "the Ok arm");
+});

@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a `//` comment above a definition breaks the module when loaded as a dependency (bogus unify error)
 
+**2026-12-31:** not reproduced; the report has no program. `generate_tls_runtime` and `_load_module_at_abs`, where it was seen, are still in the tree.
+
 **Status: OPEN.** Found 2026-08-31 building the TLS runtime backend
 (fix/tls-runtime-backend): a `//` comment block placed directly above a new
 `fn` in `src/codegen/async/runtime_io_common.yo` made the module fail with

@@ -62,4 +62,4 @@ One of, in the order the repo's own logic suggests:
 Direction 1/2 are CI config; 3 is a std/FV-campaign call.
 
 Related: the same run's GATE 7 showed five stale CLI goldens —
-[`five-cli-goldens-are-stale-against-the-current-compiler.md`](five-cli-goldens-are-stale-against-the-current-compiler.md).
+[`five-cli-goldens-are-stale-against-the-current-compiler.md`](../retired/five-cli-goldens-are-stale-against-the-current-compiler.md).

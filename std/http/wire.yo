@@ -43,7 +43,7 @@
 /// reading" rather than "empty headers" (a real message spells a start line
 /// first, so the terminator can never sit at offset 0). O(n) over `data`;
 /// pure, so it neither reads from the stream nor blocks.
-find_header_end :: (fn(data : &ArrayList(u8)) -> usize)(
+find_header_end :: (fn(data : &ArrayList(u8), ensures((r == usize(0)) || (r <= (data.len() - usize(4))))) -> (r : usize))(
   _find_header_end_from(data, usize(0))
 );
 // `find_header_end`, searching only from index `from` on: the framer's
@@ -53,7 +53,7 @@ find_header_end :: (fn(data : &ArrayList(u8)) -> usize)(
 // `find_header_end(data)` whenever no terminator starts before `from`,
 // including the offset-0 case: a section that opens with `CRLFCRLF` never
 // ends, as the full search's first match at 0 says.
-_find_header_end_from :: (fn(data : &ArrayList(u8), from : usize) -> usize)({
+_find_header_end_from :: (fn(data : &ArrayList(u8), from : usize, ensures((r == usize(0)) || (r <= (data.len() - usize(4))))) -> (r : usize))({
   len := data.len();
   cond(
     (len < usize(4)) => {
@@ -107,7 +107,8 @@ _ascii_lower :: (fn(b : u8) -> u8)(
 //   - the OWS after the colon is OPTIONAL and is any run of SP/HTAB, so
 //     `Content-Length:5` is as legal as `Content-Length:  5`;
 //   - trailing OWS is stripped too.
-_header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &str) -> ArrayList(String))({
+_header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &str, requires(header_end <= data.len())) -> ArrayList(String))({
+  bytes := data.as_slice();
   mut(out) := ArrayList(String).new();
   key := name.as_bytes();
   klen := key.len();
@@ -119,12 +120,12 @@ _header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &str) ->
     // section — `header_end` is the index of the CR opening the terminating
     // CRLFCRLF — so the scan also has to stop at `header_end` itself.
     mut(lf) := line_start;
-    while((lf < header_end) && (data(lf) != u8(10)), {
+    while((lf < header_end) && (bytes(lf) != u8(10)), {
       lf = (lf + usize(1));
     });
     mut(line_end) := lf;
     cond(
-      ((line_end > line_start) && (data(line_end - usize(1)) == u8(13))) => {
+      ((line_end > line_start) && (bytes(line_end - usize(1)) == u8(13))) => {
         line_end = (line_end - usize(1));
       },
       true => ()
@@ -133,12 +134,12 @@ _header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &str) ->
       on_start_line => {
         on_start_line = false;
       },
-      (((line_start + klen) < line_end) && (data(line_start + klen) == u8(58))) => {
+      (((line_start + klen) < line_end) && (bytes(line_start + klen) == u8(58))) => {
         mut(matched) := true;
         mut(k) := usize(0);
         while(matched && (k < klen), {
           cond(
-            (_ascii_lower(data(line_start + k)) != key(k)) => {
+            (_ascii_lower(bytes(line_start + k)) != key(k)) => {
               matched = false;
             },
             true => ()
@@ -148,17 +149,17 @@ _header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &str) ->
         cond(
           matched => {
             mut(value_start) := (line_start + klen + usize(1));
-            while((value_start < line_end) && _is_ows(data(value_start)), {
+            while((value_start < line_end) && _is_ows(bytes(value_start)), {
               value_start = (value_start + usize(1));
             });
             mut(value_end) := line_end;
-            while((value_end > value_start) && _is_ows(data(value_end - usize(1))), {
+            while((value_end > value_start) && _is_ows(bytes(value_end - usize(1))), {
               value_end = (value_end - usize(1));
             });
             mut(value_bytes) := ArrayList(u8).new();
             mut(j) := value_start;
             while(j < value_end, {
-              value_bytes.push(data(j));
+              value_bytes.push(bytes(j));
               j = (j + usize(1));
             });
             out.push(String.from_bytes(value_bytes));
@@ -224,7 +225,7 @@ _parse_content_length :: (fn(value : &str) -> Option(usize))({
 });
 /// The `Content-Length` framing declared by the header section (bytes
 /// `[0, header_end)`).
-find_content_length :: (fn(data : &ArrayList(u8), header_end : usize) -> ContentLength)({
+find_content_length :: (fn(data : &ArrayList(u8), header_end : usize, requires(header_end <= data.len())) -> ContentLength)({
   values := _header_values(data, header_end, "content-length");
   cond(
     (values.len() == usize(0)) => {
@@ -269,7 +270,7 @@ find_content_length :: (fn(data : &ArrayList(u8), header_end : usize) -> Content
 /// last field line carries the final coding. A caller reaches for this before
 /// `find_content_length`, because chunked framing wins over a
 /// `Content-Length` that arrives with it.
-is_chunked :: (fn(data : &ArrayList(u8), header_end : usize) -> bool)({
+is_chunked :: (fn(data : &ArrayList(u8), header_end : usize, requires(header_end <= data.len()), ensures(!r || (header_end > usize(0)))) -> (r : bool))({
   values := _header_values(data, header_end, "transfer-encoding");
   cond(
     (values.len() == usize(0)) => false,
@@ -342,21 +343,22 @@ _DechunkStep :: enum(
 // frame a chunked body in time linear in its size. Offsets in `.Malformed`
 // are relative to `body_start`, the body's first byte.
 _dechunk_from :: (fn(body : &ArrayList(u8), at : usize, body_start : usize, out : &mut ArrayList(u8)) -> _DechunkStep)({
-  n := body.len();
+  src := body.as_slice();
+  n := src.len();
   mut(i) := at;
   while(true, {
     chunk_start := i;
     // chunk-size: at least one hex digit, then optional ";ext" up to CRLF.
     mut(size) := usize(0);
     mut(digits) := usize(0);
-    while((i < n) && (_hex_digit(body(i)) >= i32(0)), {
+    while((i < n) && (_hex_digit(src(i)) >= i32(0)), {
       cond(
         (size > usize(0x0FFFFFFF)) => {
           return(_DechunkStep.Malformed(`chunk size overflows`));
         },
         true => ()
       );
-      size = ((size * usize(16)) + usize(_hex_digit(body(i))));
+      size = ((size * usize(16)) + usize(_hex_digit(src(i))));
       digits = (digits + usize(1));
       i = (i + usize(1));
     });
@@ -365,19 +367,19 @@ _dechunk_from :: (fn(body : &ArrayList(u8), at : usize, body_start : usize, out 
         return(_DechunkStep.NeedMore(chunk_start));
       },
       (digits == usize(0)) => {
-        return(_DechunkStep.Malformed(`chunk size is not hex (byte ${body(i).to_string()} at offset ${(i - body_start).to_string()})`));
+        return(_DechunkStep.Malformed(`chunk size is not hex (byte ${src(i).to_string()} at offset ${(i - body_start).to_string()})`));
       },
       true => ()
     );
     // Skip a chunk extension: everything up to CRLF.
-    while((i < n) && (body(i) != u8(13)), {
+    while((i < n) && (src(i) != u8(13)), {
       i = (i + usize(1));
     });
     cond(
       ((i + usize(1)) >= n) => {
         return(_DechunkStep.NeedMore(chunk_start));
       },
-      (body(i + usize(1)) != u8(10)) => {
+      (src(i + usize(1)) != u8(10)) => {
         return(_DechunkStep.Malformed(`chunk size line not terminated by CRLF`));
       },
       true => ()
@@ -392,13 +394,13 @@ _dechunk_from :: (fn(body : &ArrayList(u8), at : usize, body_start : usize, out 
             ((i + usize(1)) >= n) => {
               return(_DechunkStep.NeedMore(chunk_start));
             },
-            ((body(i) == u8(13)) && (body(i + usize(1)) == u8(10))) => {
+            ((src(i) == u8(13)) && (src(i + usize(1)) == u8(10))) => {
               return(_DechunkStep.Done(i + usize(2)));
             },
             true => ()
           );
           // skip one trailer line
-          while((i < n) && (body(i) != u8(10)), {
+          while((i < n) && (src(i) != u8(10)), {
             i = (i + usize(1));
           });
           cond(
@@ -417,13 +419,13 @@ _dechunk_from :: (fn(body : &ArrayList(u8), at : usize, body_start : usize, out 
     );
     mut(k) := usize(0);
     while(k < size, {
-      out.push(body(i + k));
+      out.push(src(i + k));
       k = (k + usize(1));
     });
     i = (i + size);
     cond(
-      ((body(i) != u8(13)) || (body(i + usize(1)) != u8(10))) => {
-        return(_DechunkStep.Malformed(`chunk of ${size.to_string()} bytes at offset ${(i - body_start).to_string()} not followed by CRLF (got bytes ${body(i).to_string()}, ${body(i + usize(1)).to_string()})`));
+      ((src(i) != u8(13)) || (src(i + usize(1)) != u8(10))) => {
+        return(_DechunkStep.Malformed(`chunk of ${size.to_string()} bytes at offset ${(i - body_start).to_string()} not followed by CRLF (got bytes ${src(i).to_string()}, ${src(i + usize(1)).to_string()})`));
       },
       true => ()
     );
@@ -555,9 +557,10 @@ derive(MessageKind, Copy, Clone);
 // The status code on a response's status line (`HTTP-version SP 3DIGIT ...`),
 // or `.None` when the line is not that shape — a defect `parse_response`
 // reports; the framing decision just falls back to the header rules.
-_status_code :: (fn(data : &ArrayList(u8), header_end : usize) -> Option(u16))({
+_status_code :: (fn(data : &ArrayList(u8), header_end : usize, requires(header_end <= data.len())) -> Option(u16))({
+  bytes := data.as_slice();
   mut(sp) := usize(0);
-  while((sp < header_end) && (data(sp) != u8(0x20)), {
+  while((sp < header_end) && (bytes(sp) != u8(0x20)), {
     sp = (sp + usize(1));
   });
   start := (sp + usize(1));
@@ -570,7 +573,7 @@ _status_code :: (fn(data : &ArrayList(u8), header_end : usize) -> Option(u16))({
   mut(code) := u16(0);
   mut(i) := usize(0);
   while(i < usize(3), {
-    d := data(start + i);
+    d := bytes(start + i);
     cond(
       ((d < u8(48)) || (d > u8(57))) => {
         return(Option(u16).None);
@@ -586,7 +589,7 @@ _status_code :: (fn(data : &ArrayList(u8), header_end : usize) -> Option(u16))({
 // framing headers say. Any `Content-Length` or `Transfer-Encoding` on such a
 // message describes the body the request WOULD have had, so honouring it
 // would frame the next message's bytes as this one's body.
-_is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usize) -> bool)(
+_is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usize, requires(header_end <= data.len()), ensures(match(kind, .Request => !r, .HeadResponse => r, .Response => true))) -> (r : bool))(
   match(
     kind,
     .Request => false,
@@ -623,7 +626,7 @@ _is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usiz
 /// bytes no earlier search could see whole, a `Content-Length` body is a
 /// count, and a chunked body is decoded one complete chunk at a time, so a
 /// message that arrives in many pieces costs time linear in its size.
-message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := Framed)))(
+message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&ArrayList(u8))(Yield :: unit, Return :: Framed)))(
   coro({ kind, max_bytes }(carried : &ArrayList(u8)) => {
     // The message's bytes in hand; past its boundary, the next message's.
     mut(data) := ArrayList(u8).new();

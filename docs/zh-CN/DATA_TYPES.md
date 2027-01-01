@@ -201,7 +201,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-模块就是这样的类型：`import(...)` 给出一个值，它的各个定义就是它的常量。常量也可以在 `impl` 中给出：`impl(S, NAME : value)`，读取方式相同。在结构体中写 `name := value` 是错误 E0647。
+模块就是这样的类型：`import(...)` 给出一个值，它的各个定义就是它的常量。常量也可以在 `impl` 中给出：`impl(S, NAME : value)`，读取方式相同。编译器必须知道这个值：在这里写 C 头文件中的常量、模块变量或在程序中运行的调用是错误 E1111。在结构体中写 `name := value` 是错误 E0647。
+
+没有值的字段不是类型的成员，因此 `impl` 可以用它的名字命名一个方法或常量：`c.count` 是字段，而 `c.count()` 和 `Counter.count(&c)` 是方法。
 
 ### 修改部分字段
 
@@ -281,7 +283,7 @@ MyTuple :: (
 i32_array := [i32 ; _](1, 2, 3); // i32_array: [i32; 3]
 // 对应 C 代码：int i32_array[3] = {1, 2, 3};
 i32_array.len(); // 3，编译期已知
-(i32_array2 : [i32 ; _]) = [1, 2, 3]; // i32_array2: [i32; 3]
+(i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
 Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬空的视图从构造上就被排除了：
@@ -350,6 +352,8 @@ len := arr.len(); // 5（运行时读取；长度也在类型里）
 // 适用于泛型数组
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // 返回 n
 ```
+
+类型中的长度在编译期已知：字面量、`::` 常量、编译期参数，或对编译期函数的调用。只有运行时才知道的长度是 E1101；这种情况请使用 `ArrayList(T)`。
 
 ### 数组长度推断
 
@@ -497,8 +501,9 @@ MyNumber :: union(
   i : i32,
   j : f32
 );
-(my_number : MyNumber) = MyNumber(i : 10);
+(mut(my_number) : MyNumber) = MyNumber(i : 10);
 my_number.j = 1.2;
+j := unsafe(my_number.j);
 ```
 
 编译为 C

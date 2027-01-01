@@ -414,7 +414,7 @@ lists that agree on `[0, n)` have the same members there", is stated once as a
 
 ```yo
 member :: logic(
-  (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
+  (fn(xs : &ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
       true => (member(xs, n - usize(1), v) || (xs(n - usize(1)) == v))
@@ -425,8 +425,8 @@ member :: logic(
 member_frame :: lemma(
   (
     fn(
-      a : ArrayList(i32),
-      b : ArrayList(i32),
+      a : &ArrayList(i32),
+      b : &ArrayList(i32),
       n : usize,
       v : i32,
       requires(n <= a.len()),
@@ -586,7 +586,7 @@ the parameters the generator captures as themselves, and anything else through
 
 ```yo
 below :: (
-  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item :: i32)))
 )(
   gen({ limit }() => {
     mut(i) := i32(0);
@@ -630,7 +630,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -717,6 +717,28 @@ step such as `ghost(xs.push(v))` would state a length the program never has. A g
 name. A value that changes across a loop is stated by an `invariant` over the
 loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
+
+An `assert` may read a ghost name, quantify or call a `logic` function. It is then
+specification as a whole and nothing of it runs, also where a part of its condition
+could; the run counts it `unchecked` and names the `assert` and the reason. Write two
+asserts to keep the part that runs:
+
+```yo
+{ assert } :: import("std/assert");
+
+bump :: (fn(x : i32) -> i32)({
+  ghost(before := x);
+  y := (x + i32(1));
+  assert(y == (before + i32(1)));
+  assert(y > i32(0));
+  y
+});
+```
+
+```text
+contracts: 1 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/bump.yo:3 assert@6:3: `before` is a ghost name
+```
 
 ### std's trusted contracts: `assumed()`
 
@@ -816,8 +838,10 @@ function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
 `decreases` measure, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
-unchecked too. Each of these is type-checked, and the run counts it and
-names the first five by function (file and line) and clause:
+unchecked too. An `assert` in a body follows the same rule, and one that
+reads a ghost name cannot run either. Each of these is type-checked, and the run counts it and
+names the first five by function (file and line) and clause, an `assert` by its own place and
+the reason too:
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
@@ -882,12 +906,41 @@ Each check has one line and one of four statuses:
 | `nothing to prove` | a `requires` that is true whatever the arguments are, so it says nothing of the call. The `requires` of a map's `index` is one: a missing key is a panic inside `index`, and no check |
 | `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
 
-A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
-and has no line. Neither has a function whose body the compiler cannot hand to the prover
+A `panic` that a function calls is no check and has no line. An `unwrap` or an `expect`
+has one: `requires of unwrap`. No line stands for a function whose body the compiler cannot hand to the prover
 yet: its checks run, and the summary does not count them. The checks of a body that
-suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved. A coroutine's
+suspends (`io.async`, `gen`, `coro`) are among them. Its own locals keep their values over an
+`await` or a `yield`; what an `await` gives is any value to the prover. A coroutine's
 `accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.
 A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
+A generic function has none when nothing in the files of the command uses it, and the summary
+does not count it: check it together with a file that calls it.
+
+A `proved` line says that this check never fails. It does not say that the function returns:
+a line with `runs`, a `panic`, an allocation that fails and a loop that does not end can each
+stop it. Where a `panic` stands because the place cannot be reached, write
+`assert(false, "why")` there. It has a line, and the line is `proved` when no call gets there.
+
+A proof is about one call in one thread. The prover takes nothing for granted about a value
+that another thread may write, such as an atomic or what a `Mutex` guards, and it believes
+nothing of a C function's result. State what you need there as a check that runs.
+
+A proof takes almost nothing from `unsafe(...)` code on trust about names. Such code may keep a pointer in a private
+field or a global, make two `&mut` of one place, or copy a `&mut` out of memory and write through it later: after
+a call that may do so, the prover knows nothing of any place whose address was ever taken. An allocator is such code: one that is given as
+`alloc : .Some(a)`, or the root module's `global_allocator`, runs at each creation and at each release of a block. So are
+the initializer of a `thread_local`, which runs at the first use on each thread, and a name of a C header, which may be a macro. A proof does rest
+on five promises that every `unsafe(...)` makes, and so does each C function and each `asm` it calls. Where one is broken, a
+`proved` line can be wrong:
+
+- it writes only memory that is alive, and inside the value or the block that the pointer was made for. A local that has
+  gone out of scope is not alive, and neither is a block that was freed. A `::` constant is never written;
+- a value it makes is a value of its type: a `bool` is `true` or `false`, an enum is one of its variants, a reference points at
+  a value of its type, a slice has as many elements as it says, and what a `Box` or an `Rc` owns is a block of the heap;
+- it writes nothing that another thread reads or writes at the same time, unless an atomic or a lock orders the two;
+- a signal handler writes nothing that the code it interrupts keeps, except through an atomic;
+- while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`
+  ([Memory safety](MEMORY_SAFETY.md)). This is the one promise about names. Code without `unsafe(...)` cannot break it.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a
@@ -921,6 +974,23 @@ long callee, memory that was written through a reference, and a product of two v
 An extra branch that returns some value where "this cannot happen" does get the check behind
 it proved, and it turns a mistake into a wrong answer. Write the clause that says why it cannot happen, or a `panic`.
 
+A call that may write through a raw pointer, `out.push(x)` for one, may have changed what any
+reference points at, the length of a list behind a `&ArrayList(T)` included. The length of a
+slice is a part of the reference itself and stays known. So a loop that reads one list and
+fills another is proved to stay in bounds when it reads through `xs.as_slice()`:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
+
 A function's own `requires` is always `runs`: any caller can break it. The same
 clause is a check of its own at each call, named `requires of <callee>`, and there it
 can be proved. An `ensures` has a line for each way out of the function. A generic
@@ -930,7 +1000,9 @@ function has its lines once for each instance whose checks differ.
   functions whose bodies a proof read.
 - `--format json` prints one object: `summary` (`checks`, `proved`,
   `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
-  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
+  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown`, `through`
+  and `obligation`, the hash of what the prover was asked. Several hashes are joined with `+`, and it is `null`
+  where the prover was not asked.
 
 Both are flags of `yo check`. `yo compile --report` and `yo build --report` print the same
 lines as `yo check --report`, one for each check, and the summary. `yo build` prints one
@@ -1148,8 +1220,8 @@ entry assert, with the clause in the message, rather than at the division.
 `yo` contains a proof kernel for the type theory of Lean 4: a small program that
 checks a finished proof and trusts nothing that produced it. It reads the file
 [`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
-from Lean v4.38 on). It never reads Yo source, and no Yo contract is proved with
-it.
+from Lean v4.38 on). The command reads no Yo source.
+The same kernel accepts the proofs that `--report` finds ([What is proved](#what-is-proved)).
 
 ```bash
 yo kernel check Nat.ndjson

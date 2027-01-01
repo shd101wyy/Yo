@@ -51,6 +51,7 @@
 { canonical_module_path, debug_knob, set_current_owner, owner_logs_enabled, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -641,24 +642,35 @@ get_type_trait_methods_for_type :: (
 bound_method_site :: (fn(method_tok : &Token, ensures(site.len() > usize(3))) -> (site : String))(
   `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
 );
+/// The key of `site` in a default member of the trait `trait_id`. A trait with
+/// parameters is made once for each of its arguments, from one text, so what a site
+/// records differs between the traits. It is recorded under `site` too: a read looks
+/// here first, and then there.
+site_in_default :: (fn(site : &String, trait_id : &String, ensures(key.len() > site.len())) -> (key : String))(`${site}@${trait_id}`);
+/// The trait whose default is lowered (`trait_of_default_in_progress`), or `""`.
+(g_lowered_default : RefCell(String)) = RefCell(String).new(String.new());
+/// Set it, and return what it was.
+set_lowered_default :: (fn(trait_id : String, ensures(before.len() == old(g_lowered_default.with(now => now.len())))) -> (before : String))(g_lowered_default.with_mut({ trait_id }(now) => replace(now, trait_id)));
 /// Per site of `g_bound_method_sites` (calls/function.yo), the member's signature as the one bound
-/// that has it gives it (`Iterator(Item := T)`'s `next` returns `Option(T)`);
+/// that has it gives it (`Iterator(Item :: T)`'s `next` returns `Option(T)`);
 /// `.None` where two bounds do.
 (g_bound_member_sigs : RefCell(HashMap(String, Option(TypeValue)))) = RefCell(HashMap(String, Option(TypeValue))).new(HashMap(String, Option(TypeValue)).new());
 /// The signature of the member that the call of the method named at `method_tok`
 /// reaches through a bound, over the variables of the generic body the call is
 /// in. `.None` for a receiver whose type is no type parameter, and where two
 /// bounds have the member.
-bound_member_sig :: (fn(method_tok : &Token, ensures(sig.is_none() || !g_bound_member_sigs.with(m => m.is_empty()))) -> (sig : Option(TypeValue)))(
-  g_bound_member_sigs.with({ site : bound_method_site(method_tok) }(m) => m.get(site.clone()).cloned()).unwrap_or(.None)
-);
+bound_member_sig :: (fn(method_tok : &Token, ensures(sig.is_none() || !g_bound_member_sigs.with(m => m.is_empty()))) -> (sig : Option(TypeValue)))({
+  site := bound_method_site(method_tok);
+  own := g_lowered_default.with({ &site }(of) => if(of.is_empty(), site.clone(), site_in_default(site, of)));
+  g_bound_member_sigs.with({ &site, &own }(m) => match(m.get(own), .Some(sig) => sig.clone(), .None => m.get(site).cloned().unwrap_or(.None)))
+});
 /// Record what `bound_member_sig` answers for the call at `site`.
 note_bound_member_sig :: (fn(site : String, sig : Option(TypeValue), ensures(!g_bound_member_sigs.with(m => m.is_empty()))) -> unit)(
   g_bound_member_sigs.with_mut({ site, sig }(m) => {
     _ := m.insert(site.clone(), sig.clone());
   })
 );
-export(bound_method_site, bound_member_sig, note_bound_member_sig);
+export(bound_method_site, site_in_default, set_lowered_default, bound_member_sig, note_bound_member_sig);
 /// PROVISIONAL (in-flight) trait-method entries. While
 /// `try_to_implement_trait_with_arguments_by_trait_type` evaluates an impl's
 /// member expressions, a member body that calls back into the impl's own
@@ -999,8 +1011,8 @@ note_default_member :: (fn(member : &EvalValue, trait_ty : &TypeValue) -> unit)(
 );
 default_member_trait :: (fn(def : &FuncId) -> Option(TypeValue))(_default_member_traits.with({ def }(m) => m.get(def).cloned()));
 /// A bound that a trait's own `where` puts on one of its associated types:
-/// `where(Self.X <: Bound)`.
-_AssocTypeBound :: struct(label : String, bound : TypeValue);
+/// `where(Self.X <: Bound)`, or `where(Self.X <: !Bound)` when `denied`.
+_AssocTypeBound :: struct(label : String, bound : TypeValue, denied : bool);
 derive(_AssocTypeBound, Clone);
 /// Those bounds by trait id, which `TraitT` stores nowhere and an impl of the
 /// trait must meet (`_check_associated_type_bounds`, impl.yo). They are not read
@@ -1013,26 +1025,28 @@ derive(_AssocTypeBound, Clone);
 reset_trait_assoc_bounds :: (fn(trait_id : &String) -> unit)({
   _ := _trait_assoc_bounds.with_mut({ trait_id }(m) => m.remove(trait_id));
 });
-register_trait_assoc_bound :: (fn(trait_id : &String, label : &String, bound : &TypeValue) -> unit)({
+register_trait_assoc_bound :: (fn(trait_id : &String, label : &String, bound : &TypeValue, denied : bool) -> unit)({
   owned_keys_record(&_trait_assoc_bound_owned, trait_id);
-  entry := _AssocTypeBound(label : label.clone(), bound : Rc.clone(bound));
+  entry := _AssocTypeBound(label : label.clone(), bound : Rc.clone(bound), denied : denied);
   _trait_assoc_bounds.with_mut({ trait_id, entry }(m) => {
     bounds := m.remove(trait_id).unwrap_or(ArrayList(_AssocTypeBound).new());
     bounds.push(entry);
     _ := m.insert(trait_id.clone(), bounds);
   });
 });
-/// The bounds that the trait `trait_id` puts on its associated type `label`.
+/// The bounds that the trait `trait_id` puts on its associated type `label`;
+/// with `denied`, those it must not meet.
 trait_assoc_bounds :: (
   fn(
     trait_id : &String,
     label : &String,
+    denied : bool,
     ensures(_trait_assoc_bounds.with({ trait_id }(m) => m.contains_key(trait_id)) || r.is_empty())
   ) -> (r : ArrayList(TypeValue))
 )({
   out := ArrayList(TypeValue).new();
   all := _trait_assoc_bounds.with({ trait_id }(m) => m.get(trait_id).cloned()).unwrap_or(ArrayList(_AssocTypeBound).new());
-  for(&all, b => if(b.label == label.*, out.push(Rc.clone(b.bound))));
+  for(&all, b => if((b.label == label.*) && (b.denied == denied), out.push(Rc.clone(b.bound))));
   out
 });
 /// Registered trait defaults (the B2 plateau test's probe).

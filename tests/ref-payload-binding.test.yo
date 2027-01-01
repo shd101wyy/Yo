@@ -681,3 +681,92 @@ comptime_expect_error(
   }),
   "`rest` is a reference (`&str`)"
 );
+
+// A field write through a `&mut` match's binding of a `&mut` payload writes the
+// referent
+// (issues/fixed/2026-11-30-a-field-write-through-a-mut-match-binding-of-a-mut-payload-has-no-error-code.md).
+_MpX :: struct(n : i32);
+_MpE :: enum(V(r : &mut _MpX), Z);
+_mp_poke :: (fn(e : &mut _MpE) -> unit)(
+  match(
+    e,
+    .V(r) => {
+      r.n = i32(5);
+    },
+    .Z => ()
+  )
+);
+test("a field write through a matched mut payload", {
+  mut(x) := _MpX(n : i32(1));
+  {
+    mut(e) := _MpE.V(r : &mut x);
+    _mp_poke(&mut e);
+  };
+  assert(x.n == i32(5), "the referent is written");
+});
+
+// A call that returns a reference is the result of a function that returns one
+// (issues/fixed/2026-12-11-e0901-at-a-projection-call-in-a-reference-results-tail-does-not-name-the-lend.md,
+// issues/fixed/2026-11-10-a-bare-call-of-an-impl-fn-callable-as-a-projection-body-is-e0601.md).
+_fw_id :: (fn(a : &String) -> &String)(a);
+_fw_pass :: (fn(a : &String) -> &String)(_fw_id(a));
+_fw_apply :: (fn(f : Impl(Fn(x : &i32) -> &i32), v : &i32) -> &i32)(f(v));
+test("a reference result forwarded by a bare call", {
+  s := String.from("abc");
+  assert(_fw_pass(&s).len() == usize(3), "a named function");
+  o := i32(3);
+  r := _fw_apply(x => &x.*, &o);
+  assert(r.* == i32(3), "an Impl(Fn) parameter");
+});
+
+// issues/fixed/2026-11-23-box-new-of-a-reference-holding-payload-reports-an-e0911-from-inside-box-new.md
+test("Box.new of a payload that holds a reference", {
+  s := String.from("abc");
+  b := Box.new(Option(&String).Some(&s));
+  n := match(
+    &b.*,
+    .Some(held) => held.len(),
+    .None => usize(0)
+  );
+  assert(n == usize(3), "the box reads its referent");
+});
+
+// A reference payload copied to a local in its arm
+// (issues/fixed/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md).
+_copied_in_the_arm :: (fn(o : Option(&i32), d : &i32) -> i32)({
+  (v : &i32) = match(
+    o,
+    .Some(s) => {
+      t := s;
+      t
+    },
+    .None => d
+  );
+  v.*
+});
+test("a reference payload copied to a local in its arm", {
+  x := i32(1);
+  y := i32(2);
+  assert(_copied_in_the_arm(.Some(&x), &y) == i32(1), "the payload");
+  assert(_copied_in_the_arm(.None, &y) == i32(2), "the default");
+});
+
+// A reference binding made from another one, and a `&mut` binding moved into a generic slot at its last use
+// (issues/fixed/2026-11-10-a-reference-binding-initialised-from-another-is-e0926.md,
+// issues/fixed/2026-11-10-a-mut-reference-binding-cannot-be-moved-into-a-generic-slot-at-its-last-use.md).
+_read_again :: (fn(y : &i32) -> i32)({
+  q := y;
+  q.*
+});
+_pass :: (fn(generic(T : Type), v : T) -> T)(v);
+_set_three :: (fn(m : &mut i32) -> unit)({
+  q := _pass(m);
+  q.* = i32(3);
+});
+test("a reference binding from another, and a mut one through a generic", {
+  x := i32(1);
+  assert(_read_again(&x) == i32(1), "read through");
+  mut(z) := i32(0);
+  _set_three(&mut z);
+  assert(z == i32(3), "written through");
+});

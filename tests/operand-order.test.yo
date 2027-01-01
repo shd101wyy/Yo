@@ -230,7 +230,7 @@ test("a place lent before a suspension is the last use of its owner", {
   );
 });
 // A receiver lent across a `yield` is E0942, so the operands here are values.
-_echo :: (fn() -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
+_echo :: (fn() -> Impl(Coroutine(i32)(Yield :: i32, Return :: i32)))(
   coro((_start : i32) => {
     x := i32(3);
     first := _by_value(_shared(i64(1), &x).*, yield(_shared(i64(2), &x).*));
@@ -246,4 +246,28 @@ test("an operand that is a call runs before a later one yields", {
   assert(_said() == i64(4), "the operand before the second yield");
   match(c.resume(i32(1)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == i32(372), "the result"));
   assert(_said() == i64(0), "nothing runs again");
+});
+
+_at :: (fn(digit : i64) -> usize)({
+  _say(digit);
+  usize(0)
+});
+_value :: (fn(digit : i64) -> i32)({
+  _say(digit);
+  i32(4)
+});
+// The right side of an assignment runs before its target, an index included
+// (issues/fixed/2026-12-24-an-assignment-to-an-indexed-place-runs-the-index-before-its-right-side.md).
+test("the right side of an assignment runs before the index of its target", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs(_at(i64(2))) = _value(i64(1));
+  assert((_said() == i64(12)) && (xs(usize(0)) == i32(4)), "a list");
+  mut(ar) := Array(i32, usize(2))(i32(1), i32(2));
+  ar(_at(i64(2))) = _value(i64(1));
+  assert((_said() == i64(12)) && (ar(usize(0)) == i32(4)), "an array");
+  mut(rows) := ArrayList(ArrayList(i32)).new();
+  rows.push(xs.clone());
+  rows(_at(i64(2)))(_at(i64(3))) = _value(i64(1));
+  assert((_said() == i64(123)) && (rows(usize(0))(usize(0)) == i32(4)), "a list in a list");
 });

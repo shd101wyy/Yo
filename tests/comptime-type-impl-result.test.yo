@@ -1,0 +1,69 @@
+//! A function with a `comptime(T) : Type` parameter and an `Impl(...)` result
+//! over `T`: a call has the result at its own type, as a `generic(T : Type)`
+//! one does
+//! (issues/fixed/2026-12-31-a-comptime-type-parameter-under-an-impl-result-miscompiles.md,
+//! issues/fixed/2026-12-28-a-comptime-type-parameter-under-a-future-result-is-e0604.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+_held :: (fn(comptime(T) : Type, v : T) -> Impl(Fn() -> T))({ v }() => v);
+_later :: (fn(comptime(T) : Type, v : T, io : Io) -> Impl(Future(T)))(io.async({ v }(_io : Io) => v));
+_times :: (fn(comptime(T) : Type, v : T, n : i32, where(T <: Copy)) -> Impl(Iterator(Item :: T)))(
+  gen({ v, n }() => {
+    (mut(i) : i32) = i32(0);
+    while(i < n, i = (i + i32(1)), {
+      yield(v);
+    });
+  })
+);
+test("a closure", {
+  f := _held(i32, i32(5));
+  g := _held(bool, true);
+  x := f();
+  assert((x == i32(5)) && g(), "at two types");
+});
+test("a future", {
+  v := io.await(_later(i32, i32(5), io));
+  assert(v == i32(5), "at i32");
+  s := io.await(_later(String, String.from("ab"), io));
+  assert(s == "ab", "at a type that owns");
+});
+test("an iterator", {
+  (mut(sum) : i32) = i32(0);
+  for(_times(i32, i32(5), i32(3)), x => {
+    sum = (sum + x);
+  });
+  assert(sum == i32(15), "at i32");
+  (mut(all) : bool) = true;
+  for(_times(bool, true, i32(2)), x => {
+    all = (all && x);
+  });
+  assert(all, "at bool");
+});
+_waited :: (fn(comptime(T) : Type, f : Impl(Future(T)), io : Io) -> Impl(Future(T)))(io.async({ f }(io : Io) => io.await(f)));
+_called :: (fn(comptime(T) : Type, f : Impl(Fn() -> T), io : Io) -> Impl(Future(T)))(io.async({ f }(_io : Io) => f()));
+_wrapped :: (fn(comptime(T) : Type, f : Impl(Fn() -> T), io : Io) -> Impl(Future(Option(T))))(io.async({ f }(_io : Io) => Option(T).Some(f())));
+test("a future over a parameter that is an Impl", {
+  v := io.await(_waited(i32, io.async((_io : Io) => i32(6)), io));
+  assert(v == i32(6), "a future");
+  w := io.await(_called(i64, () => i64(7), io));
+  assert(w == i64(7), "a closure");
+  b := io.await(_called(bool, () => true, io));
+  assert(b, "a closure at a second type");
+  o := io.await(_wrapped(i32, () => i32(8), io));
+  assert(o.unwrap() == i32(8), "in an Option");
+});
+_through :: (fn(generic(U : Type), v : U, io : Io) -> Impl(Future(U)))(_later(U, v, io));
+_twice :: (fn(comptime(T) : Type, v : T) -> Impl(Fn() -> T))(_held(T, v));
+test("called with a type variable", {
+  assert(io.await(_through(i32(9), io)) == i32(9), "of a generic function");
+  assert(_twice(u8, u8(3))() == u8(3), "of another function like it");
+});
+comptime_expect_error(
+  _wrong :: (fn(comptime(T) : Type, f : Impl(Fn() -> T), io : Io) -> Impl(Future(T)))(
+    io.async({ f }(_io : Io) => {
+      _ := f();
+      true
+    })
+  ),
+  "but the declared result type is `Impl(Future(T))`"
+);

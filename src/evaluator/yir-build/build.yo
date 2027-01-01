@@ -12,10 +12,10 @@
 //! and with one line for each body that was not lowered, for each finding
 //! of rule V8 and for each event a walk noted. `dump` and `dump:<name>` go on past a fault too, so
 //! that a program's bodies can be read while another body is refused; a
-//! gate runs `all`, which ends at the first fault. `YO_EMIT_VIA=auto|yir`
-//! (src/codegen/yir/switch.yo prints C from the bodies) is `all` with every
-//! body kept for `yir_take_kept`, and goes on past a fault without printing
-//! it: the body is then kept as one that has no lowered form.
+//! gate runs `all`, which ends at the first fault. A command that writes code
+//! (src/codegen/yir/switch.yo prints it from the bodies) lowers like `all`,
+//! keeps every body for `yir_take_kept`, and goes on past a fault without
+//! printing it: the body is then kept as one that has no lowered form.
 //!
 //! **The dispatch** (`lower_node`) asks of a node, in this order, which is
 //! the order of `generate_func_call` (src/codegen/exprs/generation.yo):
@@ -49,9 +49,8 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
-{ Backend, backend_asked } :: import("../../backend.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
-{ variable_slot_type } :: import("../../env.yo");
+{ variable_slot_type, binding_of_type_variable } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution, unsize_reference_mode } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin, t_slot_pointee } :: import("../../types/definitions.yo");
@@ -61,17 +60,19 @@
 { subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
+{ EvalContext, current_forcing_def, in_ghost_context, enclosing_instance, trait_of_default_in_progress } :: import("../context.yo");
+{ set_lowered_default } :: import("../values/type-trait-methods.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, for_printing, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, measures_an_open_type, for_printing, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { Packed, forget_shared_types, pack, unpack } :: import("../../yir/pack.yo");
 { Given } :: import("../loans/derive.yo");
-{ report_body, drop_lines } :: import("../loans/report.yo");
+{ report_body } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
+{ Token } :: import("../../token.yo");
 { borrow_facts_on, pass_decides, checker_decides_too, note_no_verdict, loan_errors_add, loan_errors_kept, loan_errors_past, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed } :: import("../loans/rejections.yo");
 { ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
 { YoError, error_message_text } :: import("../../error.yo");
@@ -103,25 +104,14 @@ derive(YirMode, Copy, Clone, Eq(YirMode));
 /// (`YO_YIR=loans`, or no knob: what the loans pass judges), 0 for off
 /// (`YO_BORROW_FACTS=off` with no `YO_YIR`), 2 for `All`
 /// (`dump`, `dump:<name>`, `all` and any other value of `YO_YIR`, so that a
-/// typing mistake does not pass for a clean run). A program printed from its
-/// lowered bodies needs all of them, whatever the other two say.
+/// typing mistake does not pass for a clean run). A command that writes code
+/// needs all of them, whatever the two say (`yir_emit_c`).
 _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
-  if(
-    _emit_via_yir(),
-    u8(2),
-    match(
-      debug_knob(`YO_YIR`),
-      .Some(v) => if(v == "loans", u8(1), u8(2)),
-      .None => if(match(debug_knob(`YO_BORROW_FACTS`), .Some(v) => (v == "off"), .None => false), u8(0), u8(1))
-    )
+  match(
+    debug_knob(`YO_YIR`),
+    .Some(v) => if(v == "loans", u8(1), u8(2)),
+    .None => if(match(debug_knob(`YO_BORROW_FACTS`), .Some(v) => (v == "off"), .None => false), u8(0), u8(1))
   )
-);
-/// Whether a knob or the backend asks for a printer of lowered bodies:
-/// `YO_EMIT_VIA` is set, and to something other than `tree`, or the backend
-/// that was asked for is not C. With neither, a command that writes code asks
-/// for it (`yir_emit_c`).
-_emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || (backend_asked() != Backend.C))) -> (on : bool))(
-  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || (backend_asked() != Backend.C)
 );
 /// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
@@ -160,17 +150,14 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// Whether somebody asked for the counts of the run (`yir_print_report`), and
 /// for the lines that name a fault or a body without a verdict.
 (g_counts_asked : bool) = _counts_asked_at_start();
-/// `YO_DROP_TRACE`: each lowered body prints what it says of its drops
-/// (`drop_lines`), beside the emitter's trace (LOAN_FACTS_PASS §8.2).
-(g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
 /// Whether what became of each body is kept for `yir_take_kept`.
-(mut(g_keep) : bool) = _emit_via_yir();
+(mut(g_keep) : bool) = false;
 /// Whether a reader asked for the bodies (`yir_keep_bodies`,
 /// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
 /// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
 (mut(g_whole) : bool) = false;
 /// Whether codegen prints functions from what is kept.
-(mut(g_emits) : bool) = _emit_via_yir();
+(mut(g_emits) : bool) = false;
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -219,17 +206,12 @@ yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
 yir_reset_mode :: (fn(ensures(g_level <= u8(2))) -> unit)({
   g_level = if(g_emits, u8(2), _level_at_start());
 });
-/// Whether codegen prints functions from their lowered bodies.
-yir_emits :: (fn(ensures(on == g_emits)) -> (on : bool))(g_emits);
-/// The command writes code (`yo compile`). Decided here and nowhere else, in
-/// this order: `YO_EMIT_VIA`; then the backend (`--backend`, else
-/// `YO_BACKEND`), whose LLVM printer reads lowered bodies; then the default,
-/// which lowers and keeps every body for the printer. A `check` lowers what the
-/// loans pass judges and no more. A compile asks after `set_backend_option`.
-yir_emit_c :: (fn(ensures(g_emits || debug_knob(`YO_EMIT_VIA`).is_some())) -> unit)({
-  g_emits = (debug_knob(`YO_EMIT_VIA`).is_none() || _emit_via_yir());
-  g_keep = (g_emits || g_whole);
-  g_level = if(g_emits, u8(2), _level_at_start());
+/// The command writes code (`yo compile`), so every body is lowered and kept
+/// for the printer. A `check` lowers what the loans pass judges and no more.
+yir_emit_c :: (fn(ensures(g_emits)) -> unit)({
+  g_emits = true;
+  g_keep = true;
+  g_level = u8(2);
 });
 /// Keep what becomes of every body from now on: for codegen, which prints a
 /// body, and for a test that compares its dump with a golden. While bodies are
@@ -246,11 +228,6 @@ yir_keep_bodies_to_prove :: (fn(ensures(g_keep && g_whole)) -> unit)({
   g_keep = true;
   g_whole = true;
 });
-/// Whether codegen prints every function from its lowered body, and leaves none
-/// to the old emitter.
-yir_emits_all :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some())) -> (on : bool))(
-  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v == "yir"), .None => false)
-);
 /// The proofs are done: codegen gets `entries` where it prints from them, and
 /// otherwise nothing is kept any more.
 yir_give_back :: (fn(entries : ArrayList(Kept), ensures(g_keep == g_emits)) -> unit)({
@@ -868,7 +845,7 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
   mut(types) := ArrayList(TypeValue).new();
   (mut(b) : usize) = usize(0);
   while(b < binders.len(), b = (b + usize(1)), {
-    known := match(scope_variables(ast_expr_id(root), &info.env(), &binders(b)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None);
+    known := match(binding_of_type_variable(&scope_variables(ast_expr_id(root), &info.env(), &binders(b))), .Some(v) => v.*.value().get(usize(0)), .None => .None);
     match(
       &known,
       .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(ty)), {
@@ -995,7 +972,7 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
   name := match(variable, Rc(.SomeT({ name })) => name.clone(), _ => return(.None));
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
   match(
-    scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
+    binding_of_type_variable(&scope_variables(ast_expr_id(root), &info.env(), &name)).and_then(v => v.*.value().get(usize(0))),
     // A function bound to it may have the future of an `async` body as its
     // result: codegen knows that one (`_closed_over_futures`).
     .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)) || (g_emits && is_function_type(&ty) && _open_ends(&ty).iter().all(end => is_future_value_type(end))), .Some(Rc.clone(ty)), .None),
@@ -1421,7 +1398,7 @@ _count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_count
 /// none: an open body is judged at each of its instances.
 _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejects : bool, detail : &Option(String), ensures(g_counted > old(g_counted))) -> unit)({
   if(pass_decides(), {
-    _no_verdict(root, loans, &text);
+    _no_verdict(root, loans, &text, &ast_expr_token(root));
     return(());
   });
   word := cond(
@@ -1460,10 +1437,11 @@ _is_swallowed_trial :: (fn(spec : &BodySpec, loans : &Option(String), ensures(!y
   match(loans, .Some(instance) => loan_body_is_swallowed(ast_expr_id(&spec.root), instance), .None => false)
 );
 /// The pass decides and has no verdict on the body rooted at `root`. The
-/// checker's first rejection of the body is then its error; where the checker is
-/// off, the lack of a verdict is one (`note_no_verdict`). A line on stderr
-/// names the body when a knob asks for the counts (`g_counts_asked`).
-_no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensures(g_counted > old(g_counted))) -> unit)({
+/// checker's first rejection of the body is then its error; where the checker is off
+/// (`YO_BORROW_FACTS=pass`), the lack of a verdict is one (`note_no_verdict`),
+/// and stands at `at`.
+/// A line on stderr names the body when a knob asks for the counts (`g_counts_asked`).
+_no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, at : &Token, ensures(g_counted > old(g_counted))) -> unit)({
   _count(String.from("pass: no verdict"));
   refused := match(loans, .Some(instance) => loan_body_checker_error(ast_expr_id(root), instance), .None => Option(YoError).None);
   if(g_counts_asked, {
@@ -1479,7 +1457,7 @@ _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensu
     .None => ()
   );
   match(loans, .Some(instance) => loan_body_settled(ast_expr_id(root), instance), .None => ());
-  if(pass_decides() && !checker_decides_too(), note_no_verdict(root, why));
+  if(pass_decides() && !checker_decides_too(), note_no_verdict(at, why));
 });
 /// The line of the survey for the local `l` that keeps `body` open.
 _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensures(body.locals.len() == old(body.locals.len()))) -> unit)(
@@ -1488,8 +1466,8 @@ _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensur
   })
 );
 /// Under what a built body whose locals are not closed is counted:
-/// "skipped: abstract trial" when a local's type names an open type
-/// variable, a binder bound to nothing, or a parameter's type an
+/// "skipped: abstract trial" when it measures an open type or a local's type
+/// names an open type variable, a binder bound to nothing, or a parameter's type an
 /// `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
 /// every open variable is an `Impl(...)` in a local that is no parameter
 /// and whose hidden type is not known yet (listed by the survey).
@@ -1498,6 +1476,7 @@ _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensur
 /// types the local before its own hidden type is known. The walk is
 /// `body_is_closed`'s: a hidden type is read for the variables it names.
 _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason : String))({
+  if(body.consts.iter().any({ body }(row) => measures_an_open_type(&row.kind, &body.future_instances)), return(String.from("skipped: abstract trial")));
   // The types to read, and the local each is found in.
   mut(work) := ArrayList(TypeValue).new();
   mut(from) := ArrayList(usize).new();
@@ -1608,8 +1587,8 @@ _judge_loans :: (fn(spec : &BodySpec, loans : &Option(String), body : &Body, lit
           loan_errors_add(errors);
           stores
         }),
-        .Err(why) => {
-          _no_verdict(&spec.root, loans, &why);
+        .Err(stopped) => {
+          _no_verdict(&spec.root, loans, &stopped.why, &stopped.at);
           .None
         }
       )
@@ -1659,11 +1638,11 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
       match(
         decide(&built.body, &_given(spec, &literals)),
         .Ok(decision) => loan_errors_add(decision.errors.clone()),
-        .Err(why) => _no_verdict(&spec.root, &Option(String).None, &why)
+        .Err(stopped) => _no_verdict(&spec.root, &Option(String).None, &stopped.why, &stopped.at)
       );
     },
-    .Ok(.None) => _no_verdict(&spec.root, &Option(String).None, &String.from("open with the argument of a comptime_expect_error")),
-    .Err(stop) => _no_verdict(&spec.root, &Option(String).None, &match(stop, .Unlowered(head) => `unlowered with the argument of a comptime_expect_error: ${head}`, .Fault(rule, what, _) => `fault with the argument of a comptime_expect_error: ${rule}, ${what}`))
+    .Ok(.None) => _no_verdict(&spec.root, &Option(String).None, &String.from("open with the argument of a comptime_expect_error"), &ast_expr_token(&spec.root)),
+    .Err(stop) => _no_verdict(&spec.root, &Option(String).None, &match(stop, .Unlowered(head) => `unlowered with the argument of a comptime_expect_error: ${head}`, .Fault(rule, what, _) => `fault with the argument of a comptime_expect_error: ${rule}, ${what}`), &ast_expr_token(&spec.root))
   );
   g_keep = keeps;
   mut(texts) := ArrayList(String).new();
@@ -1825,9 +1804,6 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           );
           _count(String.from("lowered"));
           asks = _judge_loans(spec, loans, &built.body, &literals);
-          if(g_drop_lines, {
-            eprint(&drop_lines(&built.body));
-          });
           if(_holds_opaque(&built.body), {
             _count(String.from("holds opaque"));
           });
@@ -2139,7 +2115,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     _count_none(&spec, String.from("skipped: mistyped body"));
     return(());
   });
+  before := set_lowered_default(trait_of_default_in_progress(ctx));
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
+  _mine := set_lowered_default(before);
 });
-export(YirMode, CountRow, yir_on, yir_emits, yir_emit_c, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_emit_c, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

@@ -38,8 +38,7 @@ json :: import("std/encoding/json");
 } :: import("./encode.yo");
 { VerifyFnInput, verify_function_body, probe_assumed_contract, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check, _calls_without_check_into, _names_any_atom } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
-{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause, body_is_a_definition, ensures_is_runtime_checkable } :: import("../evaluator/builtins/contracts.yo");
-{ get_current_target } :: import("../target.yo");
+{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause, body_is_a_definition, ensures_is_runtime_checkable, why_assert_cannot_run } :: import("../evaluator/builtins/contracts.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
 { ExprInfoTable } :: import("../expr-info.yo");
 { AstExpr, ast_expr_to_string, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_text, ast_expr_token, ast_call_args_unmarked, BF_DECREASES, BF_INVARIANT, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN, BK_MUT } :: import("../expr.yo");
@@ -47,7 +46,7 @@ json :: import("std/encoding/json");
 { coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run, coro_body_call } :: import("../evaluator/builtins/gen.yo");
 { parse } :: import("../parser.yo");
 { source_text } :: import("../lexer.yo");
-{ canonical_module_file } :: import("../utils.yo");
+{ canonical_module_file, line_of_row } :: import("../utils.yo");
 { is_test_harness_module } :: import("../evaluator/memory-safety.yo");
 { get_func_refined_params, get_func_decreases_expr } :: import("../evaluator/types/function.yo");
 { is_fn_rejected } :: import("../function-value.yo");
@@ -1402,35 +1401,6 @@ _ens_obligation_index :: (fn(name : &String) -> Option(usize))({
 /// qualifies (`_proved_ensures`) are stripped from the function body: the
 /// report's verdicts map onto the wrapper's splice order through
 /// `VerifyTask.ensures_spliced`.
-/// Record every guard these reports license codegen to remove
-/// (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.1): the
-/// function's outcome is `ok` (all-or-nothing, rule 2); the obligation is
-/// `Proved`, folded proofs included (rule 1); it has a guard site and no
-/// unenforced assumption on its path (rule 3); and the target's pointer width
-/// is 64 (rule 4, conservative until the wasm32 twin case is validated).
-/// Returns how many sites were recorded.
-record_elidable_guard_sites :: (fn(reports : &ArrayList(VerifyFnReport)) -> usize)({
-  if(get_current_target().pointer_size_bits != u32(64), {
-    return(usize(0));
-  });
-  (n : usize) = usize(0);
-  for(&reports, rp => {
-    if(rp.outcome == "ok", {
-      for(&rp.obligations, obl => {
-        proved := match(&obl.verdict, .Proved(_) => true, _ => false);
-        match(
-          &obl.site,
-          .Some(gs) => if(proved && obl.elidable, {
-            record_proved_guard_site(ProvedGuardSite(node_id : gs.node_id, module : gs.module.clone(), row : gs.row, column : gs.column, class : gs.class.clone()));
-            n = (n + usize(1));
-          }),
-          .None => ()
-        );
-      });
-    });
-  });
-  n
-});
 /// A `logic` function that does not recurse claims nothing, so it has no task
 /// (plans/reference/SPEC_AND_PROOF.md §4.3); a recursive one owes its
 /// termination.
@@ -3954,6 +3924,22 @@ _invariants_that_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut Arr
     }
   )
 );
+/// Each `assert(...)` of `e` that cannot run (`why_assert_cannot_run`), in written
+/// order: `assert@<row>:<column>: <why>`, the position as a diagnostic says it.
+_asserts_that_cannot_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    e,
+    Rc(.Atom(..)) => (),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, "assert", Option(usize).None), {
+        tok := ast_expr_token(e);
+        match(why_assert_cannot_run(e, table), .Some(why) => out.push(`assert@${line_of_row(usize(tok.*.row))}:${tok.*.column + u32(1)}: ${why}`), .None => ());
+      });
+      recur(f, table, out);
+      for(args, a => recur(a, table, out));
+    }
+  )
+);
 /// A report id (`fn@<file>.yo:<row>`, `law@<file>.yo:<row>:<column>`) with its
 /// position counted from 1, as every diagnostic counts it; the id itself
 /// counts from 0.
@@ -3983,8 +3969,8 @@ _fn_id_as_read :: (fn(fn_id : &String, ensures((fn_id.len() == usize(0)) || (r.l
 /// coroutine that cannot run, each call whose callee's `requires` nothing
 /// checks (an `assumed()` body is trusted), each refined parameter's
 /// predicate (`refine(T, p)` erases), a written `decreases`, each loop's
-/// `decreases`, and each loop's `invariant` that cannot run
-/// (`_invariants_that_run`).
+/// `decreases`, and each loop's `invariant` and each `assert` that cannot run
+/// (`_invariants_that_run`, `_asserts_that_cannot_run`).
 unchecked_clause_ids :: (
   fn(
     tasks : &ArrayList(VerifyTask),
@@ -4061,6 +4047,9 @@ unchecked_clause_ids :: (
               out.push(`${at} invariant#${iv.to_string()}`);
             });
           });
+          mut(asserts) := ArrayList(String).new();
+          _asserts_that_cannot_run(&t.body, &t.table, &mut asserts);
+          for(&asserts, a => out.push(`${at} ${a}`));
         }
       );
     });
@@ -4135,7 +4124,6 @@ export(
   WalkedFn,
   walk_registered_functions,
   verify_and_strip_tasks,
-  record_elidable_guard_sites,
   unmangle_for_display,
   small_budget_config,
   runs_small_budget,

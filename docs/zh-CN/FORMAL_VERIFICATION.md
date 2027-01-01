@@ -352,7 +352,7 @@ is_odd :: (fn(n : i32, requires(n >= i32(0)), decreases(n)) -> (r : bool))(
 
 ```yo
 member :: logic(
-  (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
+  (fn(xs : &ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
       true => (member(xs, n - usize(1), v) || (xs(n - usize(1)) == v))
@@ -363,8 +363,8 @@ member :: logic(
 member_frame :: lemma(
   (
     fn(
-      a : ArrayList(i32),
-      b : ArrayList(i32),
+      a : &ArrayList(i32),
+      b : &ArrayList(i32),
       n : usize,
       v : i32,
       requires(n <= a.len()),
@@ -504,7 +504,7 @@ append_all :: (
 
 ```yo
 below :: (
-  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item :: i32)))
 )(
   gen({ limit }() => {
     mut(i) := i32(0);
@@ -540,7 +540,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -615,6 +615,27 @@ next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
 `ghost(mut(g) := e)` 都是 `E0929`，新值取新名字。跨循环变化的值由关于循环变量的
 `invariant` 或它们的 `logic` 函数陈述。在规约或证明内部，代码本身已经是幽灵代码，在那里
 写 `ghost(...)` 也是 `E0929`。
+
+`assert` 可以读取幽灵名字、使用量词或调用 `logic` 函数。这时它整体都是规约，任何部分都不会运行，
+即使其条件中有一部分本可以运行；本次运行把它计为 `unchecked`，并指出该 `assert` 与原因。
+要保留能运行的部分，请写成两个 `assert`：
+
+```yo
+{ assert } :: import("std/assert");
+
+bump :: (fn(x : i32) -> i32)({
+  ghost(before := x);
+  y := (x + i32(1));
+  assert(y == (before + i32(1)));
+  assert(y > i32(0));
+  y
+});
+```
+
+```text
+contracts: 1 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/bump.yo:3 assert@6:3: `before` is a ghost name
+```
 
 ### std 的受信契约：`assumed()`
 
@@ -691,7 +712,8 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 函数（包括精化参数的谓词）的子句。从不运行的东西也不会成为断言：`law`、`lemma`、递归
 `logic` 函数的终止性、`decreases` 测度，以及 impl 的契约与其 trait
 契约之间的对照。被调用者的 `requires` 无法运行时，调用也把该子句作为未检查的子句欠下。
-这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个：
+函数体中的 `assert` 遵循同一规则，读取幽灵名字的 `assert` 也不能运行。
+这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个，`assert` 则列出其自身位置与原因：
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
@@ -751,11 +773,35 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 | `nothing to prove` | 无论实参是什么都成立的 `requires`，因此它对该调用没有说明任何东西。映射的 `index` 的 `requires` 就是一例：键不存在是 `index` 内部的 panic，不是检查 |
 | `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
 
-函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。编译器还不能把
+函数自己调用的 `panic` 不是检查，没有对应的行。`unwrap` 和 `expect` 有一行：`requires of unwrap`。编译器还不能把
 函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
-`coro`）的检查有对应的行，但都不会被证明。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
+`coro`）的检查也在其中：函数体自己的局部变量在 `await` 或 `yield` 前后保持原值；`await` 得到的值，对证明器
+来说可以是任何值。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
 `ensures`。`logic` 函数和 `lemma`
-的函数体同样没有对应的行，因为它们从不运行。
+的函数体同样没有对应的行，因为它们从不运行。泛型函数如果在该命令的文件中没有被任何代码使用，也没有对应的行，
+汇总不计入它：把它和一个调用它的文件一起检查。
+
+`proved` 的意思是这个检查永远不会失败，并不是说函数一定会返回：带 `runs` 的行、`panic`、失败的内存分配以及
+不结束的循环都可能让它停下。如果某处写 `panic` 是因为那里不可能到达，就在那里写 `assert(false, "why")`：它有
+对应的行，当没有任何调用能到达那里时，这一行是 `proved`。
+
+一个证明只针对一个线程中的一次调用。对于其他线程可能写入的值（例如原子变量，或 `Mutex` 所保护的数据），证明器不作
+任何假定；对 C 函数的返回值也一样。在这些地方，请把需要的事实写成会运行的检查。
+
+关于“哪些名字指向同一处内存”，证明对 `unsafe(...)` 代码几乎不作任何假定。这样的代码可以把指针保存在私有字段或全局变量中，
+可以对同一处内存创建两个 `&mut`，也可以从内存中复制出一个 `&mut` 并在以后通过它写入：在一次可能这样做的调用之后，凡是曾被取过地址的
+内存，证明器都不再知道其内容。分配器也是这样的代码：以 `alloc : .Some(a)` 给出的分配器，或根模块的
+`global_allocator`，在每次创建和每次释放内存块时都会运行。`thread_local` 的初始化代码（在每个线程第一次使用它时运行）
+和 C 头文件中的名字（可能是宏）也是如此。但是，证明依赖每个 `unsafe(...)`（以及它所调用的每个 C 函数和每段 `asm`）都要遵守的五条承诺。违反其中任何一条，
+`proved` 的行就可能是错的：
+
+- 它只写仍然有效的内存，并且不超出创建该指针时所指的值或内存块。已离开作用域的局部变量不再有效，已释放的内存块也是如此。`::` 常量永远不会被写入；
+- 它创建的值是其类型的合法值：`bool` 是 `true` 或 `false`，枚举是它的某个变体，引用指向一个该类型的值，切片的元素个数与它所说的一致，
+  `Box` 或 `Rc` 拥有的是堆上的一个内存块；
+- 如果另一个线程同时在读或写某处内存，它不会写那里，除非有原子操作或锁规定了两者的先后；
+- 信号处理函数不会写入被它中断的代码所保存的任何内容，除非通过原子操作；
+- 在一个得到 `&T` 的函数运行期间，没有人会通过其他途径写入那处内存，`UnsafeCell` 中的内容除外（见[内存安全](MEMORY_SAFETY.md)）。
+  这是唯一一条关于名字的承诺。不含 `unsafe(...)` 的代码无法违反它。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
@@ -780,6 +826,22 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 在“不可能发生”的地方多写一个返回某个值的分支，确实能让它后面的检查得到证明，但也会把错误变成一个错误的结果。请写出说明它为何不可能发生的子句，
 或者写 `panic`。
 
+一次可能通过裸指针写入的调用（例如 `out.push(x)`），可能改变任何引用所指的内容，包括 `&ArrayList(T)`
+背后那个列表的长度。切片的长度是引用本身的一部分，因此始终已知。所以，一个循环读取一个列表并填充另一个
+列表时，通过 `xs.as_slice()` 读取，就能证明它不越界：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
+
 函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为
 `requires of <被调用者>`，在那里它可以被证明。`ensures` 对函数的每个出口各占一行。泛型函数对检查
 不同的每个实例各列一次。
@@ -787,8 +849,8 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 - `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
 - `--format json` 打印一个对象：`summary`（`checks`、`proved`、`nothing_to_prove`、`set`、`unchecked`、
   `not_proving`）与
-  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
-  `through`。
+  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown`、
+  `through` 与 `obligation`。`obligation` 是向证明器所提问题的哈希；多个哈希以 `+` 连接，未向证明器提问时为 `null`。
 
 两者都是 `yo check` 的标志。`yo compile --report` 与 `yo build --report` 打印与 `yo check --report` 相同的
 内容：每个检查一行，再加汇总。`yo build` 为其所有产物打印一份列表和一个汇总，两个产物共享的检查只计一次。
@@ -978,7 +1040,7 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 `yo` 内含一个 Lean 4 类型论的证明内核：一个小程序，它检查已经完成的证明，
 而不信任产生该证明的任何东西。它读取
 [`lean4export`](https://github.com/leanprover/lean4export) 写出的文件（格式 3.2，
-Lean v4.38 起）。它从不读取 Yo 源码，也没有任何 Yo 契约由它证明。
+Lean v4.38 起）。这个命令不读取 Yo 源码。`--report` 找到的证明由同一个内核接受（[证明了什么](#证明了什么)）。
 
 ```bash
 yo kernel check Nat.ndjson

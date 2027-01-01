@@ -1,7 +1,7 @@
 #!/bin/bash
 # warm_compile_gate.sh — Phase 4 (§7 step 1) gate: `yo compile --warm-selfcheck`
 # compiles each fixture twice in one process (pass 2 holding pass 1's evaluator
-# state) and requires byte-identical C with zero "Failed to transpile" markers.
+# state) and requires byte-identical C.
 #   BIN=<built yo> bash scripts/bootstrap/warm_compile_gate.sh
 #
 # The expectation table is a RATCHET: `must_pass` fixtures fail the script when

@@ -87,7 +87,7 @@
   lookup_method_callee_value,
   scope_variables
 } :: import("../../expr-info.yo");
-{ closure_param_slot_trait, fv_last_capture_named } :: import("../../env.yo");
+{ closure_param_slot_trait, fv_last_capture_named, binding_of_type_variable } :: import("../../env.yo");
 { EvalValue, EvalValueNode, c_function_known_as, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, fn_result_spells_static, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee, t_value_slot } :: import("../../types/definitions.yo");
@@ -102,6 +102,7 @@
   may_be_a_bit_field,
   none_is_open,
   type_carries_origin,
+  type_is_bitwise_copy,
   type_is_sized,
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
@@ -119,10 +120,10 @@
 { call_default_arg, open_instance_base_of, specialized_base_of } :: import("../builtins/contracts.yo");
 { bound_member_sig, default_member_trait, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
-{ type_implements_future } :: import("../trait-checking.yo");
+{ is_callable_value_type, type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
@@ -595,6 +596,22 @@ _untyped_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, ensures(lx
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `an untyped constant has no known value`, node))));
   .Ok(Operand.Const(id : lx.b.add_const(ast_expr_id(node), ty, text)))
 });
+/// The operand `value` of type `ty` as a by-value parameter takes it. A
+/// closure moves into one whatever it captures (the evaluator marks its
+/// variable moved, `is_callable_value_type`), also where its type alone, all
+/// of whose captures are `Copy`, asks for a copy.
+_taken_by_value :: (fn(lx : &Lower, value : Operand, ty : &TypeValue, ensures(match(value, .Copy(p) => match(taken, .Copy(q) => (q == p), .Move(q) => (q == p), _ => false), _ => (taken == value)))) -> (taken : Operand))(
+  match(
+    value,
+    .Copy(place) => {
+      at := lx.b.body.places(usize(place));
+      kind := lx.b.body.locals(usize(at.local)).kind;
+      owned := ((at.step_count == u32(0)) && ((kind == LocalKind.Param) || (kind == LocalKind.Named) || (kind == LocalKind.Temp)));
+      if(owned && is_callable_value_type(ty) && !type_is_bitwise_copy(Rc.clone(ty.*)), Operand.Move(place : place), value)
+    },
+    _ => value
+  )
+);
 /// The operands of the arguments `args`, in order, each as its slot takes
 /// it. An argument past the slots is one of a C variadic: it is read.
 _lower_args :: (
@@ -624,7 +641,7 @@ _lower_args :: (
         // A future's value at a slot that holds a cell is started here.
         value := try(lower_operand_before(lx, &args(i), args, i + usize(1)));
         cond(
-          lx.reachable => try(lx.start_future(value, &arg_ty, &slot, &args(i))),
+          lx.reachable => try(lx.start_future(_taken_by_value(lx, value, &arg_ty), &arg_ty, &slot, &args(i))),
           true => value
         )
       }
@@ -782,7 +799,7 @@ _captured :: (fn(value : &EvalValue, name : &String, ensures(found.is_none() || 
 _in_scope :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(found.is_none() || (name.len() > usize(0)))) -> (found : Option(EvalValue)))(
   match(
     lx.info_opt(node),
-    .Some(info) => match(scope_variables(ast_expr_id(node), &info.env(), name).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None),
+    .Some(info) => match(binding_of_type_variable(&scope_variables(ast_expr_id(node), &info.env(), name)), .Some(v) => v.*.value().get(usize(0)), .None => .None),
     .None => .None
   )
 );
@@ -1587,8 +1604,9 @@ _trait_of_slot :: (
     ensures(match(&found, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
   ) -> (found : Option(TypeValue))
 )({
-  // A by-value slot of a binder is a `ValueSlot` around it.
-  held := if(t_slot_is_borrow(slot), Rc.clone(slot.*), t_slot_pointee(slot));
+  // A by-value slot of a binder is a `ValueSlot` around it, and a callee that
+  // calls more than once takes a `&mut Impl(FnMut(...))`.
+  held := t_slot_pointee(slot);
   bounds := match(&held, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
   (mut(only) : Option(TypeValue)) = .None;
   (mut(i) : usize) = usize(0);
@@ -1606,11 +1624,24 @@ _trait_of_slot :: (
   });
   only
 });
+/// What `&x` or `&mut x`, written as an argument, lends; another argument is itself.
+_lent_literal :: (fn(arg : &AstExpr) -> AstExpr)(
+  match(
+    arg,
+    Rc(.FnCall(_, _, Rc(inner), _, _)) => if(
+      ast_expr_is_fn_call_of(arg, BK_BORROW_MUT, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(arg, "&", Option(usize).Some(usize(1))),
+      Rc.clone(&inner(usize(0))),
+      Rc.clone(arg.*)
+    ),
+    Rc(.Atom(..)) => Rc.clone(arg.*)
+  )
+);
 /// Tell the body of each closure literal written as an argument of the call of
 /// `f` which slot it fills. The callee's definition says what the literal is
 /// called with and what its result holds, and a program writes neither in a
 /// literal; one that is bound to a name first is judged by its own type. A
-/// literal's record is a temporary of its own, which nothing else calls.
+/// literal's record is a temporary of its own, which nothing else calls; a
+/// `&mut Impl(FnMut(...))` is given a reference to it.
 _fill_slots :: (
   fn(lx : &mut Lower, args : &ArrayList(AstExpr), operands : &ArrayList(Operand), f : FnRefId, requires((args.len() == operands.len()) && (usize(f) < lx.b.body.fns.len())), ensures(lx.literals.len() == old(lx.literals.len()))) -> Result(unit, Stop)
 )({
@@ -1623,11 +1654,12 @@ _fill_slots :: (
   });
   (mut(i) : usize) = usize(0);
   while((i < args.len()) && (i < slots.len()), i = (i + usize(1)), {
-    if(!ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), {
+    literal := _lent_literal(&args(i));
+    if(!ast_expr_is_fn_call_of(&literal, "=>", Option(usize).Some(usize(2))), {
       continue;
     });
     slot := match(_trait_of_slot(&slots(i)), .Some(t) => t, .None => continue);
-    info := try(lx.info(&args(i)));
+    info := try(lx.info(&literal));
     root := match(literal_function(&info), .Some(Rc(.FuncVal(data, _))) => Rc.clone(data.*.body), _ => continue);
     held := match(&operands(i), .Move(at) => usize(at.*), .Copy(at) => usize(at.*), _ => continue);
     if(lx.literal_fills(&root, &slot, &bound), {
@@ -2103,7 +2135,7 @@ _written_by_bound :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensure
   found
 });
 /// The signature of a call whose receiver hides its type, `seen` being the
-/// call's own: `it.next()` with `it : Impl(Iterator(Item := &i32))`, with a
+/// call's own: `it.next()` with `it : Impl(Iterator(Item :: &i32))`, with a
 /// generator in `it`, or with `it` of a type parameter `I`. It is the member as
 /// the trait of the `Impl(...)` writes it, as `of` does, the trait of the member
 /// that the call was resolved to, or as the bound of `I` does
@@ -2130,7 +2162,7 @@ _hidden_member :: (
     true => ()
   );
   // `at_bound` is read for a type parameter alone: what is recorded for an
-  // `Impl(Iterator(Item := &i32))` is `Option(&i32)`, with the item filled in.
+  // `Impl(Iterator(Item :: &i32))` is `Option(&i32)`, with the item filled in.
   written := match(_written_by_bound(&traits, &member.label), .Some(t) => t, .None => match(at_bound, .Some(t) => Rc.clone(t), .None => return(.None)));
   slots := sig_params(&written);
   insts := sig_params(seen);
@@ -2322,6 +2354,17 @@ _member_sig :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), res
     )
   )
 );
+/// Whether the evaluator resolved the call `node` to a method that a reference
+/// type implements, `fn(self : & &Dyn(Tr))`: `b.m()` in a generic body, with
+/// `b : T` at `T := &Dyn(Tr)`, is that `T`'s and not the object's
+/// (issues/fixed/2027-01-01-a-generic-body-at-a-reference-to-a-dyn-calls-the-objects-method.md).
+_is_member_of_a_reference :: (fn(node : &AstExpr, ensures(!r || lookup_method_callee_type(ast_expr_id(node)).is_some())) -> (r : bool))(
+  match(lookup_method_callee_value(ast_expr_id(node)), .Some(value) => is_func_val(&value), .None => false) && match(
+    lookup_method_callee_type(ast_expr_id(node)),
+    .Some(ty) => match(sig_params(&ty).get(usize(0)).cloned(), .Some(slot) => (t_slot_is_borrow(&step_base(&slot)) && t_slot_is_borrow(&step_base(&t_slot_pointee(&step_base(&slot))))), .None => false),
+    .None => false
+  )
+);
 /// `recv.label(…)` where `recv` is a `Dyn` and `label` a slot of its vtable:
 /// `.None` when it is not, and the call is an ordinary one. `args` are the
 /// node's run-time arguments, of which the first is the receiver's.
@@ -2338,6 +2381,9 @@ _try_dyn_member :: (
 )({
   recv_ty := match(lx.info_opt(&member.recv), .Some(info) => info.ty(), .None => return(.Ok(.None)));
   dyn_ty := match(dyn_dispatch_receiver_type(&recv_ty), .Some(t) => t, .None => return(.Ok(.None)));
+  if(_is_member_of_a_reference(node), {
+    return(.Ok(.None));
+  });
   mut(nodes) := _tail(args);
   nodes.insert(usize(0), Rc.clone(member.recv));
   // `clone` returns the erased `Self`: a new `Dyn` of the receiver's type.
@@ -2800,12 +2846,22 @@ lower_call :: (
           recv := lx.info_opt(&_of_witness(&m.recv));
           recv_ty := match(&recv, .Some(i) => step_base(&t_slot_pointee(&step_base(&i.ty()))), .None => t_unit());
           if(field_index(&recv_ty, &m.label).is_none(), {
-            // The operands are lowered for what their types say: the state
-            // argument of `T.alloc(p, …)` is a `*T`, which makes the body one
-            // of an abstract trial.
-            _operands := try(lower_operands(lx, &args));
             of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !none_is_open(kept_some_types(&t)), _ => false), .None => false);
-            return(.Err(if(of_variable && body_is_closed(&lx.b.body), lx.unlowered_as(node, "a member of a type variable"), lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node))));
+            if(!of_variable, {
+              // The operands are lowered for what their types say: the state
+              // argument of `T.alloc(p, …)` is a `*T`, which makes the body
+              // one of an abstract trial.
+              _operands := try(lower_operands(lx, &args));
+              return(.Err(lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node)));
+            });
+            // A member of a type variable is called at the signature its
+            // bound declares. A function literal in the body of a compile-time
+            // function has no other judgement: its instances are made at
+            // compile time, where no body is judged.
+            lx.note("call: a member of a type variable");
+            at_bound := match(&callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => bound_member_sig(&ast_expr_token(&parts(usize(1)))), Rc(.Atom(..)) => Option(TypeValue).None);
+            by_trait := _hidden_member(lx, &callee, &callee_ty, &Option(TypeValue).None, &at_bound);
+            return(_call_named(lx, node, &callee_ty, _member_def(lx, &member, _callee_name(node)), Option(FuncId).None, &by_trait, &args, want));
           });
         },
         .None => ()

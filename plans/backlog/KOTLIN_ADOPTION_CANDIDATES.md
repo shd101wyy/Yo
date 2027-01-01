@@ -2,7 +2,9 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here is adopted. K1 is built in part (`io.spawn_scoped` exists; there is no `TaskScope` and no `try_join_all`), K4 in part (the site and `assert_eq`'s operands; not the condition's source text). K2, K3, K5 and K6 are not built. One row of §3 is false today: `Range.contains`, `RangeInclusive.contains` and `str.is_empty` exist (#2541). §5's `--strict` is deleted, and the "after AFA-6/AFA-7" slots of K1 and K6 are past.
 
-**Status:** BACKLOG — research (Fable, 2026-12-02); nothing here is adopted until the maintainer decides each item. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): the rows that name `derive_rule` and `derive(T, ToJson, FromJson)` (deleted by RM-3: `derive` is a closed builtin over seven traits, E0635; user derivation returns as `EXTENSIBLE_DERIVE` shape forms RF-1, with user `derive` parked, VERDICTS-99) are marked "premise stale, re-decide"; K1's `_Scoped` is replaced by `io.spawn_scoped` (AFA-6); K4's peg to C6 is settled (C6 Generation A in v0.2.88, VERDICTS-108 §4).
+**Changed 2027-01-01 ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B4):** K1 is adopted, and its design is [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10. The section here keeps the evidence.
+
+**Status:** BACKLOG — research (Fable, 2026-12-02); apart from K1, nothing here is adopted until the maintainer decides each item. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): the rows that name `derive_rule` and `derive(T, ToJson, FromJson)` (deleted by RM-3: `derive` is a closed builtin over seven traits, E0635; user derivation returns as `EXTENSIBLE_DERIVE` shape forms RF-1, with user `derive` parked, VERDICTS-99) are marked "premise stale, re-decide"; K1's `_Scoped` is replaced by `io.spawn_scoped` (AFA-6); K4's peg to C6 is settled (C6 Generation A in v0.2.88, VERDICTS-108 §4).
 
 Written at the maintainer's request ("do a research on what we could adopt
 from Kotlin for Yo"). The Kotlin member of the candidate catalogues
@@ -40,7 +42,7 @@ right now. Three are **small and local**.
 
 | # | Candidate | Kotlin's version | Verdict | Size | Touches | Earliest sensible release |
 | --- | --- | --- | --- | --- | --- | --- |
-| K1 | `TaskScope`: children that cannot outlive their parent | structured concurrency, `coroutineScope`, `supervisorScope` | **Adapt** | M, std only | `ALLOCATION_FREE_ASYNC` AFA-6, `USER_DEFINED_IO_EXECUTORS` §9 | after AFA-6 (v0.2.85); not on the 0.3 table, so v0.3.1 unless pulled |
+| K1 | `TaskScope`: children that cannot outlive their parent | structured concurrency, `coroutineScope`, `supervisorScope` | **Adopted 2027-01-01** | | owned by [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10 (CE-1) | v0.3.2 |
 | K2 | A labelled argument may skip defaulted parameters | named arguments with defaults | **Adapt** (skips only, never reordering) | S | the 2026-09-19 ruling on order-free named arguments (not reopened), `FUNCTION_OVERLOADING_POLICY` | v0.3.1; one seed later in `src/` |
 | K3 | `yo check --target`, `--all-targets` | `expect`/`actual` is checked for every target | **Adopt** | S | `TARGET_TRIPLES`, `testing.instructions.md` | any release; a filler from v0.2.85 |
 | K4 | A failed `assert` shows its own source text and site, then its operands | the Power-assert plugin, KEEP-0458 | **Adapt** | S (text and site), M (operand values) | `COMPTIME_METAPROGRAMMING_AUDIT` C6, Jai J3, Zig Z17 | the S half with C6 (Generation A v0.2.88, std's `loc` in v0.2.89); the M half after 0.3 |
@@ -176,70 +178,10 @@ and cooperative cancellation. Yo needs neither:
    must wait on its children without giving them up, which is what
    `timeout` already does with a join wait.
 
-**Proposed surface** (`std/async`, no compiler change):
-
-```yo
-{ TaskScope } :: import("std/async");
-
-fetch_all :: (fn(urls : ArrayList(String), io : Io) -> Impl(Future(Result(ArrayList(Page), HttpError))))(
-  io.async({ urls }(io : Io) => {
-    mut(scope) := TaskScope(Result(Page, HttpError)).new();
-    for(urls, url => {
-      scope.spawn(fetch(url, io), io);
-    });
-    // The first .Err aborts and joins the rest before this resolves.
-    io.await(scope.try_join_all(io))
-  })
-);
-```
-
-| Member | Meaning | Kotlin |
-| --- | --- | --- |
-| `TaskScope(T).new()` | a move-only value that owns its children; `!Send` | `coroutineScope { }` |
-| `scope.spawn(f, io)` | start a child; the scope keeps the handle | `launch`, `async` |
-| `scope.join_all(io)` | consumes the scope; `ArrayList(Option(T))` in spawn order, `.None` for an aborted child | `supervisorScope` |
-| `scope.try_join_all(io)`, for `T = Result(U, E)` | `Result(ArrayList(U), E)`; the first `.Err` aborts and joins the siblings | `coroutineScope` |
-| `scope.abort_all()` | abort every child now | `cancelChildren()` |
-| `Drop` | aborts every child still owned | a cancelled parent |
-
-- **The invariant.** A task spawned through a scope is terminal or aborted
-  by the time the scope value is gone. An early `return`, a failed `try`
-  and the parent's own abort all drop the scope.
-- **Ownership.** Children own what they capture, as with `io.spawn` today
-  (a borrowing future cannot be spawned, E0909). A borrowing child is
-  `io.spawn_scoped`'s business and stays a compile-time count. The scope is
-  a value: returning it hands the children to the caller, which is Kotlin's
-  "pass the `CoroutineScope`" with the transfer visible.
-- **Errors.** After E-5 a child's failure is the `Result` its handle
-  yields, so nothing propagates on its own. The two policies are two method
-  names. There is no mode flag and no default policy to remember.
-- **Cancellation stays D9's abort.** No `CancellationException`, so
-  Kotlin's best-known pitfalls (a `catch` that swallows the cancellation,
-  cleanup that must opt out through `NonCancellable`) *(from memory)* have
-  no Yo counterpart. This candidate is evidence for D9, not against it.
-- **Executors.** Children are same-thread `io.spawn` tasks. A `spawn_send`
-  proxy is a handle too and can be owned by the same scope.
-- **Verifier.** None; the type has no contract beyond its invariant.
-
-**Sketch.** About 200 lines in `std/async/index.yo` over what AFA-6 leaves:
-`io.spawn`, `abort`, a join wait across the children (`_wait_any`'s shape),
-and state reads. Tests: the `sc` probe turned around (aborting the parent
-stops the children), an early `return`, a failed `try`, the first `.Err`
-aborting siblings, result order, nesting, an empty scope. Docs: a section
-in `ASYNC_AWAIT.md` (both languages) and one pack line.
-
-**Risks.** (1) A scope that reaches the end of its block unjoined aborts
-live children silently. `join_all` consuming the scope makes the correct
-path the short one; a debug-build message, like the one for an unobserved
-abort, is the fallback. (2) A child aborted in `Drop` whose operation is in
-flight lingers in state `-4` until the operation retires. That is safe
-because it owns its captures, but "aborted and joined" holds only on the
-awaited paths. (3) AFA-6 rewrites the combinators this sits beside, so it
-must not land before it.
-
-**What would decide it.** Whether the maintainer wants an owning scope in
-`std/async` at all, given that detach-on-drop was chosen twice (Q2); and
-AFA-6 having landed.
+**Adopted 2027-01-01, and the design moved** to [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10 (CE-1), its one owner: the surface, the
+invariant, ownership, tests and release. It adds `join_next` to what stood here, and answers Q2 and Q3 as recommended. Cancellation stays D9's abort:
+with no `CancellationException`, Kotlin's best-known pitfalls (a `catch` that swallows the cancellation, a cleanup that must opt out through
+`NonCancellable`) *(from memory)* have no counterpart in Yo.
 
 ### K2. A labelled argument may skip defaulted parameters
 
@@ -523,7 +465,7 @@ function the task calls, it blocks" (`pack/context.md:479`), and
 blocking await nests the event loop and can deadlock. The check is dynamic:
 `YO_ASYNC_STRICT=1` panics at the first one, `yo test` sets it, and it has a
 known hole
-(`issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md`).
+(`issues/fixed/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md`).
 
 ```yo
 settle :: (fn(io : Io) -> unit)({
@@ -628,8 +570,8 @@ K5 and K4's step 2 wait for their triggers.
 | | Question | Recommendation |
 | --- | --- | --- |
 | **Q1** | Is a forward skip over defaulted parameters (K2) inside the 2026-09-19 rejection of order-free named arguments? | No. Every written argument stays in declaration order. Adopt the skip, keep reordering rejected, and leave constructors as they are |
-| **Q2** | Once `TaskScope` exists, does a dropped `JoinHandle` still detach? | Yes. It is Tokio's rule, std is aligned to Rust, and a fire-and-forget `io.spawn(f);` stays correct. *Judgment:* `USER_DEFINED_IO_EXECUTORS.md` §9 reads as abort-on-drop for a `spawn_send` proxy ("aborting or dropping the proxy fires a `Waker`"); if that is intended the two handles differ, and that plan should say which |
-| **Q3** | One scope type with a policy flag, or two method names (K1)? | Two names, `join_all` and `try_join_all`. A policy a reader must look up at the constructor is the hidden state the house filter rejects |
+| **Q2** | Once `TaskScope` exists, does a dropped `JoinHandle` still detach? | **Answered 2027-01-01:** yes. It is Tokio's rule, std is aligned to Rust, and a fire-and-forget `io.spawn(f);` stays correct. *Still open, for EX-2:* `USER_DEFINED_IO_EXECUTORS.md` §9 reads as abort-on-drop for a `spawn_send` proxy; that plan should say which it is |
+| **Q3** | One scope type with a policy flag, or two method names (K1)? | **Answered 2027-01-01:** two names, `join_all` and `try_join_all` |
 | **Q4** | Should the blocking bridge have its own name, `io.block_on(f)`, leaving `io.await` legal only in an `io.async` body (K6)? | *Judgment:* yes in principle. It is Rust's split and Kotlin's, and it turns the pack's sentence into a rule. Do not fold it into E-6b, which is in flight; run it as its own `yo fix` migration after E-6c, and adopt K6's static rule either way |
 | **Q5** | Operand values in `assert` (K4 step 2): a compiler feature, or teach `assert_eq`? | Step 1 and the pack idiom first; step 2 only on eval evidence |
 | **Q6** | `yo check --all-targets` in Tier 1 (K3)? | Yes, for a PR that touches a file naming `platform` or `arch`, once its time is measured |

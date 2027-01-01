@@ -237,7 +237,7 @@ impl(
   /// panics with the same message), and on allocation failure. A zero-sized
   /// element type takes the one-byte anchor buffer instead of allocating
   /// `cap` of nothing.
-  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0)), assumed()) -> (r : Self))(
+  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0), cap <= r._cap()), assumed()) -> (r : Self))(
     unsafe(
       match(
         alloc,
@@ -275,7 +275,7 @@ impl(
   ),
   // The placed form of `new` / `with_capacity`: an empty list with room for
   // `cap` elements, its buffer (at least the owner prefix) in `a`.
-  _placed : (fn(a : Allocator, cap : usize) -> Self)(
+  _placed : (fn(a : Allocator, cap : usize, ensures(r._length == usize(0), cap <= r._cap())) -> (r : Self))(
     cond(
       (size_would_overflow(T, cap) || (cap > _CAP_MASK)) =>
         __yo_panic("ArrayList.with_capacity: capacity overflow"),
@@ -289,7 +289,9 @@ impl(
             Self(
               _ptr : .Some((*T)(p)),
               _length : usize(0),
-              _capacity : (tagged_cap | _CAP_TAG)
+              // The tag is the bit above every capacity, so the sum sets it;
+              // the prover follows a sum where it does not follow `|`.
+              _capacity : (tagged_cap + _CAP_TAG)
             ),
           .None => __yo_panic("ArrayList.with_capacity: allocation failed")
         )
@@ -331,10 +333,19 @@ impl(
   /// O(1) — the buffer doubles (4 elements first), so a growth INVALIDATES
   /// every pointer previously handed out by `ptr()`, `iter_raw()` or the `Index`
   /// impl.
-  try_push : (fn(self : &mut Self, value : T) -> Result(unit, ArrayListError))(
+  try_push : (
+    fn(
+      self : &mut Self,
+      value : T,
+      ensures(match(&r, .Ok(_) => (self._length == (old(self._length) + usize(1))), .Err(_) => true))
+    ) -> (r : Result(unit, ArrayListError))
+  )({
+    // Read once: the length is a count of its own from here on, whatever is
+    // written through the buffer's pointer below.
+    n := self._length;
     // Check if we need to grow
     cond(
-      (self._length >= self._cap()) => {
+      (n >= self._cap()) => {
         // Need to grow - calculate new capacity. A zero-sized element type
         // takes the anchor buffer and the largest capacity instead (see
         // `_zst_anchor`), so this branch runs once for it and never again.
@@ -344,8 +355,13 @@ impl(
           (cap == usize(0)) => usize(4),
           true => (cap * usize(2))
         );
-        // Allocate or reallocate, through the allocator that owns the buffer
-        new_some_ptr := self._buf_resize(cond((size_of(T) == usize(0)) => usize(1), true => (size_of(T) * new_capacity)));
+        // Allocate or reallocate, through the allocator that owns the buffer.
+        // More bytes than `usize` counts are more than any allocator has.
+        (new_some_ptr : ?*void) = cond(
+          ((n >= _CAP_MASK) || size_would_overflow(T, new_capacity)) => .None,
+          (size_of(T) == usize(0)) => self._buf_resize(usize(1)),
+          true => self._buf_resize(size_of(T) * new_capacity)
+        );
         match(
           new_some_ptr,
           .Some(new_ptr) => {
@@ -353,9 +369,9 @@ impl(
             self._ptr = .Some(typed_ptr);
             self._set_cap(new_capacity);
             // Now add the element at position length
-            target_ptr := unsafe(typed_ptr.add(self._length));
+            target_ptr := unsafe(typed_ptr.add(n));
             unsafe(consume(target_ptr.* = value));
-            self._length = (self._length + usize(1));
+            self._length = (n + usize(1));
             .Ok(())
           },
           .None => .Err(.AllocError(.OutOfMemory))
@@ -366,15 +382,15 @@ impl(
         match(
           self._ptr,
           .Some(_ptr) => {
-            target_ptr := unsafe(_ptr.add(self._length));
+            target_ptr := unsafe(_ptr.add(n));
             unsafe(consume(target_ptr.* = value));
-            self._length = (self._length + usize(1));
+            self._length = (n + usize(1));
             .Ok(())
           },
           .None => __yo_panic("ArrayList has capacity but no ptr")
         )
     )
-  ),
+  }),
   /// Append an element — amortized O(1).
   ///
   /// PANICS on allocation failure: Rust's `Vec::push` aborts, and so do this
@@ -529,7 +545,8 @@ impl(
     ) -> Self
   )(
     unsafe({
-      if((r.start > r.end) || (r.end > self._length), {
+      n := self._length;
+      if((r.start > r.end) || (r.end > n), {
         __yo_panic("ArrayList.drain: invalid range for this length");
       });
       count := (r.end - r.start);
@@ -549,15 +566,15 @@ impl(
                 out.push(__yo_ptr_read(_ptr.add(r.start + ci)));
               });
               // Shift the tail left over the gap — a bitwise move as well.
-              elements_after := (self._length - r.start - count);
+              elements_after := (n - r.start - count);
               if(elements_after > usize(0), {
                 // SAFETY: both ranges lie inside the list's buffer:
-                // `elements_after = self._length - (r.start + count)` elements
+                // `elements_after = n - (r.start + count)` elements
                 // start at `r.start + count`, and memmove handles the overlap.
                 unsafe(memmove((*void)(_ptr.add(r.start)), (*void)(_ptr.add(r.start + count)), elements_after * size_of(T)));
               });
               // Update length
-              self._length = (self._length - count);
+              self._length = (n - count);
               out
             }
           )
@@ -648,8 +665,9 @@ impl(
     )
   ),
   /// The elements as a `&[T]` that borrows the list — Rust's `as_slice`
-  /// (`&list.*`).
-  as_slice : (fn(self : &Self) -> &[T])(&self.*.*),
+  /// (`&list.*`). A list holds at most `usize.MAX / 2` elements, so `len() + 1`
+  /// of the view does not overflow.
+  as_slice : (fn(self : &Self, ensures(r.len() <= _CAP_MASK)) -> (r : &[T]))(&self.*.*),
   /// Reserve room for `additional` MORE elements.
   ///
   /// Rust's spelling. `ensure_total_capacity` takes a TOTAL, which is the same
@@ -757,7 +775,8 @@ impl(
     ) -> (r : T)
   )(
     unsafe({
-      if(idx >= self._length, {
+      n := self._length;
+      if(idx >= n, {
         __yo_panic("ArrayList.remove: index out of bounds");
       });
       match(
@@ -767,13 +786,13 @@ impl(
           // nothing is copied or dropped (a move-only `T` works).
           hole := _ptr.add(idx);
           elem := __yo_ptr_read(hole);
-          tail := (self._length - idx - usize(1));
+          tail := (n - idx - usize(1));
           if(tail > usize(0), {
             // SAFETY: `hole + 1 .. hole + 1 + tail` is the in-bounds tail
-            // (`idx < self._length`); memmove handles the overlap.
+            // (`idx < n`); memmove handles the overlap.
             unsafe(memmove((*void)(hole), (*void)(hole.add(usize(1))), tail * size_of(T)));
           });
-          self._length = (self._length - usize(1));
+          self._length = (n - usize(1));
           elem
         },
         .None => __yo_panic("ArrayList.remove: no buffer after bounds check")
@@ -851,17 +870,18 @@ impl(
   /// per-element dup, so for a refcounted `T` this MOVES the source elements:
   /// the caller must not also release them. Reaching for it on a plain-data
   /// element type is the point — that is where it beats a `push` loop.
-  extend_from_ptr : (fn(self : &mut Self, src : &*T, count : usize) -> unit)({
+  extend_from_ptr : (fn(self : &mut Self, src : &*T, count : usize, ensures(self._length == (old(self._length) + count))) -> unit)({
     cond(
       (count == usize(0)) => (),
       true => {
-        self.ensure_total_capacity(self._length + count);
+        n := self._length;
+        self.ensure_total_capacity(n + count);
         match(
           self._ptr,
           .Some(dst_base) => {
-            dst := (*void)(unsafe(dst_base.add(self._length)));
+            dst := (*void)(unsafe(dst_base.add(n)));
             unsafe(memcpy(dst, (*void)(src.*), count * size_of(T)));
-            self._length = (self._length + count);
+            self._length = (n + count);
           },
           .None => __yo_panic("ArrayList.extend_from_ptr: no ptr after ensure_total_capacity")
         );
@@ -898,8 +918,9 @@ impl(
   /// only; `resize(new_len, value)` is the type-safe form. Growing may
   /// reallocate and can panic on allocation failure.
   resize_with_byte : (fn(self : &mut Self, new_len : usize, byte_val : int) -> unit)({
+    n := self._length;
     cond(
-      (new_len <= self._length) => {
+      (new_len <= n) => {
         self._length = new_len;
       },
       true => {
@@ -907,8 +928,8 @@ impl(
         match(
           self._ptr,
           .Some(_ptr) => {
-            start := (*void)(unsafe(_ptr.add(self._length)));
-            fill_count := ((new_len - self._length) * size_of(T));
+            start := (*void)(unsafe(_ptr.add(n)));
+            fill_count := ((new_len - n) * size_of(T));
             unsafe(memset(start, byte_val, fill_count));
             self._length = new_len;
           },
@@ -1883,13 +1904,12 @@ impl(
   // A deep copy whose buffer lives in `alloc` (`.None`: the global
   // allocator).
   _clone_placed : (fn(self : &Self, alloc : Option(Allocator)) -> Self)({
-    n := self.len();
-    mut(result) := Self.with_capacity(n, alloc : alloc);
+    mut(result) := Self.with_capacity(self.len(), alloc : alloc);
     // Each element is cloned in place through the `&T` projection
     // `self(i)`; copying it out first (`self.get(i)`) is E0901 for a
     // move-only `T` (issues/fixed/arraylist-clone-copies-elements-out-through-get.md).
     mut(i) := usize(0);
-    while(i < n, i = (i + usize(1)), {
+    while(i < self.len(), i = (i + usize(1)), {
       result.push(self(i).clone());
     });
     result
@@ -2153,7 +2173,7 @@ impl(
       generic(I : Type),
       self : &mut Self,
       iterable : I,
-      where(I <: IntoIterator(Item := T))
+      where(I <: IntoIterator(Item :: T))
     ) -> unit
   )({
     mut(it) := iterable.into_iter();

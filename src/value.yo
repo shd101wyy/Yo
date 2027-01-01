@@ -1039,23 +1039,23 @@ value_waits_for_compile_time :: (fn(v : &EvalValue, ensures(!r || value_contains
     _ => false
   )
 );
+/// Is `v`, or a part of it, known only when the program runs?
+value_holds_run_time_part :: (fn(v : &EvalValue, ensures(!r || value_contains_unknown(v))) -> (r : bool))(
+  match(
+    v,
+    Rc(.UnknownVal(_, run_time_only)) => run_time_only.*,
+    Rc(.LentVal(target, _)) => value_holds_run_time_part(&target.*),
+    Rc(.EnumVal(_, fields)) => fields.*.*.items.iter().any(f => value_holds_run_time_part(f)),
+    // A module is a set of names, not a value with parts: `m :: import("std/libc/fcntl")`.
+    Rc(.StructVal(_, _, field_values)) => (!is_module_val(v) && field_values.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f)))),
+    Rc(.TupleVal(fields)) => fields.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
+    Rc(.ArrayVal(elements)) => elements.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
+    _ => false
+  )
+);
 /// Is `v` a RUNTIME-ONLY unknown (see `UnknownVal.is_runtime_only`)?
 is_runtime_only_unknown_val :: (fn(v : &EvalValue) -> bool)(
   match(v, Rc(.UnknownVal(_, ro)) => ro.*, _ => false)
-);
-/// Check if `v` is a numeric literal (int or float). Numerics are stored as
-/// `IntLit` / `FloatLit` raw
-/// text; this helper is the disjunction of those two checks.
-is_number_val :: (fn(v : &EvalValue) -> bool)(
-  match(v, Rc(.IntLit(_)) => true, Rc(.FloatLit(_)) => true, _ => false)
-);
-/// Check if `v` is a compile-time string literal (`StrLit`).
-/// Runtime-`str` and comptime-string are not distinguished at the EvalValue
-/// level — the lexer-stored `StrLit(raw)` is the comptime-string
-/// representation; runtime `str` values are constructed via
-/// `convert_comptime_type_to_runtime_type`.
-is_comptime_string_value :: (fn(v : &EvalValue) -> bool)(
-  match(v, Rc(.StrLit(_)) => true, _ => false)
 );
 /// Check if an `Option(EvalValue)` contains a `TypeVal`.
 is_type_value :: (fn(opt : &Option(EvalValue)) -> bool)(
@@ -1160,16 +1160,13 @@ export(is_enum_val, is_func_val, is_type_val, is_struct_val, is_module_val);
 export(is_tuple_val, is_array_val, is_ptr_val, is_trait_val);
 export(is_comptime_list_val, is_unknown_val, value_contains_unknown, value_waits_for_compile_time);
 export(
-  is_number_val,
-  is_comptime_string_value
-);
-export(
   is_type_value,
   create_unknown_val,
   create_runtime_unknown_val,
   create_unknown_val_with_name,
   create_runtime_unknown_val_with_name,
   is_runtime_only_unknown_val,
+  value_holds_run_time_part,
   stands_for_compile_time_value
 );
 export(eval_value_eq);

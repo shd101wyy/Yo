@@ -267,12 +267,16 @@ Downloaded versions are stored in the global Yo cache directory, each one a plai
 │   ├── bin/yo
 │   ├── std/
 │   ├── vendor/
+│   ├── docs/en-US/
+│   ├── pack/
 │   ├── LICENSE.md
 │   └── THIRD-PARTY-NOTICES.txt
 └── 0.2.9/
     ├── bin/yo
     ├── std/
     ├── vendor/
+    ├── docs/en-US/
+    ├── pack/
     ├── LICENSE.md
     └── THIRD-PARTY-NOTICES.txt
 ```
@@ -290,4 +294,4 @@ The cache location can be customized with environment variables:
 - Version dispatch is skipped for the `yo version`, `yo upgrade` and `yo lsp` subcommands and for `--help` / `--version`.
 - Versions are downloaded from [GitHub Releases](https://github.com/shd101wyy/Yo/releases) as the native bundle for the host platform. Set `$YO_REPO` to point at a fork.
 - Releases from `0.2.1` on can be installed; earlier ones have no native bundle.
-- The download needs `tar` on the `PATH`. The HTTP itself is spoken by the compiler through `std/http` and the compiler-emitted TLS backend, so `curl` is not needed. **Windows speaks TLS through Schannel** (SSPI), which ships with the OS — nothing to install. On a unix machine without OpenSSL the remote subcommands report `TLS is unavailable in this build` with install guidance (`brew install openssl@3`, or your distribution's `libssl-dev`). Node.js and Bun are **not** required.
+- The download needs `tar` on the `PATH`. The HTTP itself is spoken by the compiler through `std/http` and the compiler-emitted TLS backend, so `curl` is not needed. **Windows speaks TLS through Schannel** (SSPI), which ships with the OS — nothing to install. On a unix machine without OpenSSL the remote subcommands report `TLS is unavailable in this build` with install guidance (`brew install openssl@3`, or your distribution's `libssl-dev`).

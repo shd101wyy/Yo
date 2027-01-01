@@ -1,6 +1,6 @@
 # 内存安全
 
-Yo **默认是内存安全的**。作为普通用户编写的代码无法解引用悬空指针、越界访问数组、双重释放或以其他方式触发未定义行为。这个保证分两部分。引用在编译期检查，与 Rust 相同，但大多数代码省略了它们的来源，因此你很少需要写出来（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)）。其余部分是结构性的：导致 C 语言出现内存不安全的操作（经原始指针读取、取地址、指针算术、FFI、内联汇编）写在 `unsafe(...)` 之外就是编译错误。在静态分析到达极限的地方，受检单元（`RefCell(T)`、`Mutex(T)`）会把冲突访问转为确定性 panic 或等待，而非静默内存破坏。
+Yo 的**设计是默认内存安全**：作为普通用户编写的代码不应能够解引用悬空指针、越界访问数组、双重释放或以其他方式触发未定义行为。编译器在这方面仍有漏洞，它们是已知的，并作为编译器的 bug 处理（[见下文](#这个模型不保证什么)）。这个设计分两部分。引用在编译期检查，与 Rust 相同，但大多数代码省略了它们的来源，因此你很少需要写出来（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)）。其余部分是结构性的：导致 C 语言出现内存不安全的操作（经原始指针读取、取地址、指针算术、FFI、内联汇编）写在 `unsafe(...)` 之外就是编译错误。在静态分析到达极限的地方，受检单元（`RefCell(T)`、`Mutex(T)`）会把冲突访问转为确定性 panic 或等待，而非静默内存破坏。
 
 标准库内部使用原始指针来构建你调用的安全抽象。其中每一个这样的操作都写在 `unsafe(...)` 里，这些被标记的代码作为可信基础进行审计。你的代码保持干净。
 
@@ -12,7 +12,7 @@ Yo **默认是内存安全的**。作为普通用户编写的代码无法解引�
 `unsafe(...)` 之外的代码无法表达未定义行为。
 ```
 
-这是设计目标。目前没有对它的证明；编译器尚未做到的情形是已知的，并有清单（[见下文](#这个模型不保证什么)）。它通过拒绝每一个写在 `unsafe(...)` 之外的原始操作来强制，而不是通过证明这些操作无害。这个模型与 Swift、Go、Java 一致：面向用户的安全表面，加上一个小型可信基础（主要是标准库），它只在被标记的位置使用原始内存。
+这是设计目标。目前没有对它的证明；编译器尚未做到的情形是已知的，并有清单（[见下文](#这个模型不保证什么)）。它通过拒绝每一个写在 `unsafe(...)` 之外的原始操作来强制，而不是通过证明这些操作无害。这个模型与 Swift、Go、Java 一致：面向用户的安全表面，加上一个可信基础（主要是标准库），它只在被标记的位置使用原始内存。
 
 ## 安全代码能做什么
 
@@ -147,7 +147,7 @@ main :: (fn() -> unit)({
 `ArrayList(T)`、`HashMap(K, V)`、`String` 等在它们的内部表示中都携带了原始指针。它们能安全使用是因为实现把指针藏起来了：
 
 1. **没有公共方法的签名中包含 `*(T)`。** 方法的入参和返回值都是安全类型。
-2. **所有索引都经过边界检查。** `str` 上的 `s.as_bytes()(i)`、`arr.get(i)`、`list(usize(0))` 在越界时要么 trap 要么返回 `Option(T)`。背后的指针算术位于 `unsafe(...)` 块中，并伴随已验证的边界不变式。
+2. **所有索引都经过边界检查。** `str` 上的 `s.as_bytes()(i)` 和 `list(usize(0))` 在索引越界时终止程序，`list.get(i)` 则返回值为 `.None` 的 `Option(&T)`。背后的指针算术位于 `unsafe(...)` 块中，并伴随已验证的边界不变式。
 3. **没有原始构造。** 你无法用任意指针构造 `ArrayList(T)`；构造器是安全的。
 
 语言层面还从构造上关闭了**悬空视图漏洞** —— 即其他使用原始指针抽象的语言需要手动管理的那种：
@@ -160,7 +160,7 @@ main :: (fn() -> unit)({
 
 ## 显式分配器
 
-显式分配器决定一块内存**放在哪里**，引用计数仍然决定它**何时释放**。由显式分配器放置的对象和其他对象一样，最后一个引用消失时立即释放，释放会被路由回分配它的那个分配器：每个块在 16 字节前缀中记录自己的所有者，所以不可能被释放到错误的分配器。
+显式分配器决定一块内存**放在哪里**，所有权仍然决定它**何时释放**。由显式分配器放置的对象和其他对象一样，所有者丢弃它时立即释放（`Rc` 或 `Arc` 单元则在最后一个句柄消失时），释放会被路由回分配它的那个分配器：每个块在 16 字节前缀中记录自己的所有者，所以不可能被释放到错误的分配器。
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -236,7 +236,23 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 
 **区域就是括号之间写下的代码。** 调用者的 `unsafe(...)` 从不放行被调用函数体内的原始操作，泛型函数也不例外。函数体包含 `unsafe(...)` 的函数是*不安全函数*：`yo unsafe-report` 会列出它，它的契约在运行时检查。
 
-`unsafe(...)` 不会关闭借用检查。经由原始指针得到的引用（`x := unsafe(&mut p.*)`）不被跟踪，因为指针没有可供检查器持有的所有者。由同一个指针得到、指向同一位置的两个 `&mut` 引用，即 `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`，同样被接受：不把其中任何一个当作唯一的引用来使用，是 `unsafe(...)` 所作承诺的一部分。其他所有引用都按同样的规则检查：经由引用的重新借用（`r := &a.*`、`r := &mut a.*`、`r := &a.*.field`）借用 `a`，在 `r` 存活期间经由 `a` 写入是 E0911。
+`unsafe(...)` 不会关闭借用检查。经由原始指针得到的引用（`x := unsafe(&mut p.*)`）不被跟踪，因为指针没有可供检查器持有的所有者。由同一个指针得到、指向同一位置的两个 `&mut` 引用，即 `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`，同样被接受：不把其中任何一个当作唯一的引用来使用，是 `unsafe(...)` 所作承诺的一部分。下面这一条也是：**在一个得到 `&T` 的函数运行期间，没有人会通过其他途径写入那处内存**，`UnsafeCell`（`Cell`、`RefCell`、`Mutex`、`std/sync/atomic` 的原子类型）中的内容除外。没有 `unsafe(...)` 时，编译器会拒绝每一次这样的写入（E0910、E0911、E0916）。其他所有引用都按同样的规则检查：经由引用的重新借用（`r := &a.*`、`r := &mut a.*`、`r := &a.*.field`）借用 `a`，在 `r` 存活期间经由 `a` 写入是 E0911。
+
+编译器会利用这条承诺：它把较小的 `&T` 作为值的副本传递。在下面的程序中，被调用的函数持有 `&` 时通过原始指针写入了同一处内存，因此 `read_after` 看到的内容取决于 `P` 的大小和形状。这是程序的错误，`yo check --report` 标为 `proved` 的检查在其中也可能失败：
+
+```yo
+P :: struct(a : usize);
+read_after :: (fn(r : &P, p : *P) -> usize)({
+  unsafe((p.*).a = usize(9)); // 错误：`r` 指向同一处内存
+  r.a
+});
+main :: (fn() -> unit)({
+  mut(x) := P(a : usize(5));
+  p := unsafe(addr_of(x));
+  _out := unsafe(read_after(&x, p)); // 5 或 9
+});
+export(main);
+```
 
 ## `unsafe(...)`：哪些操作写在里面
 
@@ -330,9 +346,8 @@ export(main);
 match(
   self._ptr,
   // SAFETY: the clause `requires(self.has_index(&idx))` is idx < self._length;
-  // _ptr points at the Rc-managed heap buffer, alive while self
-  // holds the Rc.
-  .Some(_ptr) => _ptr.add(idx),
+  // _ptr points at the buffer that self owns, alive while self is.
+  .Some(_ptr) => unsafe(_ptr.add(idx)),
   .None => panic("ArrayList: index on empty list")
 )
 ```
@@ -343,35 +358,47 @@ match(
 
 ### `yo unsafe-report [path]`
 
-列出某路径下所有 unsafe 相关的构造：
+列出某路径下所有 unsafe 相关的构造。对于只有下面这一个模块的包：
+
+```yo
+// src/ascii.yo
+{ toupper } :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+
+upper :: (fn(b : u8) -> u8)(
+  // SAFETY: toupper is defined for 0..=255, every value of a u8.
+  u8(unsafe(toupper(i32(b))))
+);
+export(upper);
+```
 
 ```
-$ yo unsafe-report ./std
+$ yo unsafe-report ./src
 Unsafe surface report
 =====================
 
-Scanned 148 .yo file(s).
-  unsafe(...) sites: 78
-    extern-call: 64
-    deref:       4
-    arith:       2
-    addr-of:     7
-    other:       1
+Scanned 1 .yo file(s).
+  unsafe(...) sites: 1
+    extern-call: 1
+    deref:       0
+    arith:       0
+    addr-of:     0
+    other:       0
   asm(...) sites:    0
-  extern(...) sites: 20
+  extern(...) sites: 0
+  unsafe functions:  1 in 1 module(s)
 
 Top extern callees (by unsafe-wrapped call-site count):
-    26  snprintf
-    12  memcpy
-     8  fwrite
-     7  memcmp
-     2  memset
-     ...
+     1  toupper
 
 Findings (file:line:col):
-  std/collections/array-list.yo:521:24: unsafe(arith) — .Some(_ptr) => unsafe(_ptr.add(pos)),
-    SAFETY: assert above bounds `pos < self._length` and the
-  ...
+  src/ascii.yo:6:6: unsafe(extern-call:toupper) — u8(unsafe(toupper(i32(b))))
+    SAFETY: toupper is defined for 0..=255, every value of a u8.
+
+Unsafe functions (file:line:col):
+  src/ascii.yo:4:1: upper — 1 unsafe(...) site(s)
+
+Unsafe functions per module:
+  1  src/ascii.yo
 ```
 
 分类（extern-call / deref / arith / addr-of / other）和 top-callees 摘要让报告变成审计清单：一名审计者扫描一个发布版本时，能看到调用量最高的 C 函数有哪些、哪些 `unsafe(...)` 是指针操作而哪些是 FFI、以及哪些站点有明确的 SAFETY: 说明。
@@ -453,8 +480,8 @@ compute :: (fn(input : i32) -> i32)(unsafe(mylib_compute(input)));
 main :: (fn() -> unit)({
   match(
     init(),
-    .Ok(_) => println("result: ${compute(i32(42))}"),
-    .Err(e) => println("init failed: ${e}")
+    .Ok(_) => println(`result: ${compute(i32(42))}`),
+    .Err(e) => println(`init failed: ${e}`)
   );
 });
 ```

@@ -29,7 +29,7 @@
   BK_C_INCLUDE
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_set, expr_info_table_get, register_extern_c_global, register_extern_c_module_id } :: import("../../expr-info.yo");
-{ stable_module_id, fnv1a64, debug_knob } :: import("../../utils.yo");
+{ stable_module_id, fnv1a64, debug_knob, note_c_declaration } :: import("../../utils.yo");
 { Environment, Frame, new_frame, add_variable_to_env, get_variables_from_env, frame_truncate_variables, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_runtime_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
@@ -590,7 +590,7 @@ evaluate_c_include :: (
         // consider using \":=\" instead of \"::\"" diagnostic; a plain unknown
         // reads as a comptime value there, so the binding was accepted and
         // codegen then emitted a C name that was never declared.
-        // See issues/c-include-global-accepted-by-comptime-binding.md.
+        // See issues/fixed/c-include-global-accepted-by-comptime-binding.md.
         true => create_runtime_unknown_val_with_name(&field_ty_with_extern, result.label.clone())
       )
     );
@@ -636,6 +636,7 @@ evaluate_c_include :: (
   // its C symbol (expr-info.yo, plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md §3.4).
   sns_id := stable_module_id(`source_namespace_extern_${fnv1a64(&env.module_path().*).to_string()}_`, &env.module_path().*);
   register_extern_c_module_id(sns_id.clone());
+  note_c_declaration(&env.module_path().*);
   module_type := Rc.new(
     TypeValueNode.Struct(
       sns_id.clone(),

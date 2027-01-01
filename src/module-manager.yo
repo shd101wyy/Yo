@@ -42,13 +42,13 @@ env_mod :: import("std/env");
   BK_COLON,
   BK_IMPORT
 } :: import("./expr.yo");
-{ fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
+{ fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, project_module_root, PRELUDE_MODULE_KEY, is_prelude_module } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry, take_module_level_init_exprs, restore_module_level_init_exprs } :: import("./expr-info.yo");
-{ parse_from_row } :: import("./parser.yo");
+{ parse, parse_from_row } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { check_type_binder_names } :: import("./expr-traversal.yo");
-{ Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
+{ Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment, compile_time_writes_pause, compile_time_writes_resume } :: import("./env.yo");
 {
   EvalContext,
   eval_context_new,
@@ -100,10 +100,10 @@ env_mod :: import("std/env");
 { set_flip_prelude_env } :: import("./evaluator/trait-checking.yo");
 { purge_function_side_tables } :: import("./evaluator/types/function.yo");
 { purge_function_value_tables } :: import("./function-value.yo");
-{ purge_generic_impls_owned_by, purge_concrete_trait_impls_owned_by, purge_ifc_memo_owned_by } :: import("./evaluator/values/impl.yo");
+{ purge_generic_impls_owned_by, purge_concrete_trait_impls_owned_by, purge_ifc_memo_owned_by, judge_member_misses } :: import("./evaluator/values/impl.yo");
 { purge_gen_types_owned_by } :: import("./evaluator/builtins/gen.yo");
 { purge_type_intern_owned_by } :: import("./types/intern.yo");
-{ purge_comptime_calls_with_types_of } :: import("./evaluator/calls/comptime-fn.yo");
+{ purge_comptime_calls_of } :: import("./evaluator/calls/comptime-fn.yo");
 { purge_specialization_caches_owned_by, specialization_recording_begin, specialization_recording_take } :: import("./evaluator/calls/helper.yo");
 { purge_match_arms } :: import("./pattern.yo");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
@@ -345,14 +345,17 @@ resolve_std_path :: (fn() -> String)({
   );
   _std_canonicalize(String.from("./std"))
 });
-/// True when `dir` is a std ROOT: it directly holds a `prelude.yo`. That
-/// file is the one artifact every std tree must have (`mm_preload_prelude`
-/// reads exactly `<std>/prelude.yo`), so its presence is the test for "this
-/// directory IS somebody's std" — as opposed to a project that merely uses
-/// one.
+/// True when `dir` is a std ROOT: it directly holds a `prelude.yo` that skips
+/// the prelude. That file is the one artifact every std tree must have
+/// (`mm_preload_prelude` reads exactly `<std>/prelude.yo`), and it cannot start
+/// from itself. A program may have a module of that name, which does; its
+/// directory taken for a std lost every `import("std/…")`
+/// (issues/fixed/2026-12-31-a-file-whose-name-ends-in-prelude-is-not-checked.md).
 _dir_holds_prelude :: (fn(dir : &String) -> bool)(
-  file_exists_sync(
-    Path.new(dir.as_str()).join(Path.new("prelude.yo")).to_string()
+  match(
+    read_file_sync(Path.new(dir.as_str()).join(Path.new("prelude.yo")).to_string()),
+    .Ok(bytes) => String.from("\n").concat(String.from_bytes(bytes).as_str()).contains("\npragma(Pragma.SkipPrelude);"),
+    .Err(_) => false
   )
 );
 /// The std root that contains `entry`, if any: the NEAREST ancestor of the
@@ -881,15 +884,16 @@ mm_definitions_changed :: (fn(fs_path : &String) -> Option(bool))(
     .Some(diff) => Option(bool).Some(diff.fallback || (diff.changed.len() > usize(0)))
   )
 );
-/// Drop the cached type calls that name a type of a module in `removed`. A type
+/// Drop the cached type calls that a module in `removed` made or that name a type of
+/// one. A type
 /// records its module as its tokens spell it: an entry module's without `file://`.
-_purge_calls_with_types_of :: (fn(removed : &ArrayList(String)) -> unit)({
+_purge_calls_of :: (fn(removed : &ArrayList(String)) -> unit)({
   mut(modules) := HashSet(String).new();
   for(removed, m => {
     _p := modules.insert(m.replace("file://", ""));
     _k := modules.insert(m.clone());
   });
-  purge_comptime_calls_with_types_of(&modules);
+  purge_comptime_calls_of(&modules);
 });
 /// LSP invalidation entry (Phase B1, plans/reference/INCREMENTAL_COMPILATION.md):
 /// drop the module cached for this FILESYSTEM path and every transitive
@@ -903,7 +907,7 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
     return(ArrayList(String).new());
   });
   removed := invalidate_module(&key);
-  _purge_calls_with_types_of(&removed);
+  _purge_calls_of(&removed);
   // Phase B2: each removed module's registry entries go with it — its
   // re-evaluation re-registers them (under fresh type ids). Without this,
   // every LSP edit leaked a registry generation, and stale generic-impl
@@ -2139,6 +2143,7 @@ mm_revalidate_apply :: (
     oi = (oi + usize(1));
   });
   // The errors the re-forced definitions raised without stopping (E0634).
+  judge_member_misses();
   reval_deferred := take_deferred_errors();
   if(reval_deferred.len() > usize(0), {
     (reval_err : AnyError) = dyn(Box.new(YoError(diagnostics : reval_deferred)));
@@ -2445,8 +2450,11 @@ _eval_module_exprs_capturing_error :: (
     out_tys : &mut ArrayList(TypeValue)
   ) -> bool
 )({
+  writes_kept := compile_time_writes_pause();
+  evaluated := evaluate_anonymous_module_begin_exprs(mod_exprs, env, ctx, false, false, true);
+  compile_time_writes_resume(writes_kept);
   result := match(
-    evaluate_anonymous_module_begin_exprs(mod_exprs, env, ctx, false, false, true),
+    evaluated,
     .Ok(v) => v,
     .Err(err) => {
       _stash_load_error(render_any_error(&err));
@@ -2546,19 +2554,19 @@ _record_static_import_edges :: (
     .Some(p) => p.to_string(),
     .None => String.from(".")
   );
-  (i : usize) = usize(0);
-  while(i < exprs.len(), {
-    match(
-      exprs.get(i).cloned(),
-      .Some(e) => _scan_import_literals(&e, importer.clone(), current_dir.clone(), std_path.clone()),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
+  specs := ArrayList(String).new();
+  for(exprs, e => _import_literals_in(e, &mut specs));
+  for(
+    &specs,
+    spec => match(
+      resolve_module_path_ex(spec, &current_dir, std_path, true),
+      .Found(p) => record_import_edge(importer.clone(), &p),
+      _ => ()
+    )
+  );
 });
-_scan_import_literals :: (
-  fn(e : &AstExpr, importer : &String, current_dir : &String, std_path : &String) -> unit
-)({
+/// The path of every `import("<literal>")` in `e`, in the order written.
+_import_literals_in :: (fn(e : &AstExpr, specs : &mut ArrayList(String), ensures(specs.len() >= old(specs.len()))) -> unit)(
   match(
     e,
     Rc(.Atom(..)) => (),
@@ -2566,37 +2574,54 @@ _scan_import_literals :: (
       is_import := match(func, Rc(.Atom(_, ft)) => (ft.*.*.value.* == BK_IMPORT), _ => false);
       if(is_import && (args.len() == usize(1)), {
         match(
-          args.get(usize(0)).cloned(),
-          .Some(arg) => match(
-            arg,
-            Rc(.Atom(_, at)) => {
-              raw := at.*.value.*.clone();
-              n := raw.len();
-              if((n >= usize(2)) && raw.starts_with(String.from("\"")) && raw.ends_with(String.from("\"")), {
-                match(
-                  resolve_module_path_ex(raw.substring(usize(1), n - usize(1)), current_dir.clone(), std_path.clone(), true),
-                  .Found(p) => record_import_edge(importer.clone(), &p),
-                  _ => ()
-                );
-              });
-            },
-            _ => ()
-          ),
-          .None => ()
+          &args(usize(0)),
+          Rc(.Atom(_, at)) => {
+            raw := at.*.*.value.*.clone();
+            if((raw.len() >= usize(2)) && raw.starts_with("\"") && raw.ends_with("\""), {
+              specs.push(raw.substring(usize(1), raw.len() - usize(1)));
+            });
+          },
+          _ => ()
         );
       });
-      _scan_import_literals(&func.*, importer.clone(), current_dir.clone(), std_path.clone());
-      (ai : usize) = usize(0);
-      while(ai < args.len(), {
-        match(
-          args.get(ai).cloned(),
-          .Some(a) => _scan_import_literals(&a, importer.clone(), current_dir.clone(), std_path.clone()),
-          .None => ()
-        );
-        ai = (ai + usize(1));
-      });
+      recur(func, specs);
+      for(args, a => recur(a, specs));
     }
-  );
+  )
+);
+/// The files that the module file `root` reaches by the imports written in
+/// them, `root` first and the standard library's not among them. `import_lines`
+/// are the `name=/abs/root.yo` lines that the names of packages mean. Nothing is
+/// evaluated: a file that cannot be read or parsed has no imports here, and the
+/// compile reports it.
+mm_files_imported_from :: (fn(root : &String, import_lines : &ArrayList(String), std_path : &String, ensures(r.len() >= usize(1))) -> (r : ArrayList(String)))({
+  clear_import_roots();
+  for(import_lines, line => match(line.find("="), .Some(k) => set_import_root(line.substring(usize(0), k), line.substring(k + usize(1), line.len())), .None => ()));
+  files := ArrayList(String).new();
+  files.push(module_fs_path(&module_key_of_path(root)));
+  (i : usize) = usize(0);
+  while(i < files.len(), i = (i + usize(1)), invariant(files.len() >= usize(1)), {
+    file := files(i).clone();
+    dir := Path.new(file.as_str()).parent().map(p => p.to_string()).unwrap_or(String.from("."));
+    exprs := match(read_file_sync(&file), .Ok(bytes) => parse(&String.from_bytes(bytes), &file).unwrap_or(ArrayList(AstExpr).new()), .Err(_) => ArrayList(AstExpr).new());
+    specs := ArrayList(String).new();
+    for(&exprs, e => _import_literals_in(e, &mut specs));
+    for(
+      &specs,
+      spec => match(
+        resolve_module_path_ex(spec, &dir, std_path, true),
+        .Found(key) => if(!is_std_module_key(&key), {
+          found := module_fs_path(&key);
+          if(!files.contains(&found), files.push(found));
+        }),
+        _ => ()
+      )
+    );
+  });
+  // The next module that is loaded registers the names of its own manifest.
+  clear_import_roots();
+  g_manifest_roots_for = Option(String).None;
+  files
 });
 /// Every module that is evaluated becomes dormant, except those of the prelude: a program that
 /// is evaluated from here on has none of them before it imports it.
@@ -2645,7 +2670,7 @@ _wake_module :: (
   )
 );
 _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
-  if(abs.ends_with(String.from("prelude.yo")), {
+  if(is_prelude_module(abs), {
     return(Option(String).None);
   });
   if(module_cache_has(abs.clone()), {
@@ -3243,6 +3268,7 @@ mm_eval_entry_exprs :: (
   // fails with them, its env and ctx kept as for any other failure.
   // The entry-level rejections run as they do without them, and their error
   // is stashed behind the deferred ones.
+  judge_member_misses();
   deferred := take_deferred_errors();
   match(
     out_vals.get(usize(0)).cloned(),
@@ -3379,7 +3405,7 @@ mm_load_file :: (
   // process-wide registries under fresh type identities — which corrupts
   // where-constrained generic-impl resolution for every file checked after it
   // (see issues/fixed/seed-built-stage1-array-fill-method-miss.md).
-  if(input_path.ends_with(String.from("prelude.yo")) && mm_has_prelude_env(), {
+  if(is_prelude_module(&input_path) && mm_has_prelude_env(), {
     if(verbose, {
       emit_chatter(`check: ${shown_path} — evaluator OK`);
     });
@@ -3437,7 +3463,7 @@ mm_load_file :: (
   if(verbose, {
     emit_chatter(`check: parsed ${exprs.len().to_string()} top-level exprs`);
   });
-  if(input_path.ends_with(String.from("prelude.yo")), {
+  if(is_prelude_module(&input_path), {
     g_prelude_expr_count = exprs.len();
     if(verbose, {
       emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);
@@ -3638,6 +3664,7 @@ export(
   mm_resolve_entry_abs,
   mm_resolve_import_abs,
   mm_register_manifest_import_roots,
+  mm_files_imported_from,
   mm_set_project_root,
   mm_is_of_this_project,
   mm_evaluate_std_module,

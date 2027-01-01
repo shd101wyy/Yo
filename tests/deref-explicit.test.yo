@@ -408,7 +408,7 @@ test("explicit: derive over handle fields whose payload derives later", {
 // and keeps its native `.*`.
 _DP :: struct(n : i32);
 impl(_DP, get : (fn(self : &Self) -> i32)(self.n));
-_read_deref :: (fn(generic(D : Type), d : &D, where(D <: Deref(Target := _DP))) -> i32)(d.deref().n);
+_read_deref :: (fn(generic(D : Type), d : &D, where(D <: Deref(Target :: _DP))) -> i32)(d.deref().n);
 test("explicit: the handles implement deref, and Box deref_mut", {
   mut(b) := Box.new(_DP(n : i32(1)));
   r := Rc.new(_DP(n : i32(2)));
@@ -457,3 +457,15 @@ test("explicit: a handle behind a reference a call returns takes its own star", 
   comptime_expect_error(_lend_rc(&r).get(), "does not read through a handle");
   comptime_expect_error(_lend_box(&mut b).n, "does not read through a handle");
 });
+
+// The refusal names the reference the value is read through, not a `&mut` borrow
+// (issues/fixed/2026-10-29-e0920-calls-a-shared-projection-binding-a-mut-borrow.md).
+{ String } :: import("std/string");
+_same_string :: (fn(x : &String) -> &String)(&x.*);
+comptime_expect_error({
+  _copy_out :: (fn() -> unit)({
+    x := String.from("a");
+    r := _same_string(&x);
+    _y := r.*;
+  });
+}, "it is the value a reference points to");

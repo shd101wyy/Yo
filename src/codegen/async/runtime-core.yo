@@ -1308,6 +1308,11 @@ static bool __yo_async_io_cancel(void* p) {
     return false;
   }
   __yo_io_future_t* f = (__yo_io_future_t*)p;
+  // The one awaiter is being aborted, whatever this answers: it will not read
+  // the result (__yo_io_op_slot_free).
+  if (atomic_load(&f->continuation_fn) != __yo_waiters_dispatch) {
+    f->abandoned = true;
+  }
   if (atomic_load(&f->state) != 0) {
     return false;  // already terminal: the completion path owns the wake
   }
@@ -1599,16 +1604,6 @@ static bool __yo_future_abort(void* fut) {
   return retired;
 }
 
-// A pending operation held in a local is in flight like the one in the await
-// slot: the walk aborts it before the local's reference is released, and
-// waits for it when the backend cannot take it back (VERDICTS-83 §3 part 5).
-// Outside a walk the local's reference is only released.
-static void __yo_abort_walk_io_local(void* fut) {
-  if (__yo_abort_walk_on && atomic_load(&((__yo_io_future_t*)fut)->state) == 0) {
-    (void)__yo_future_abort(fut);
-  }
-}
-
 // Run, or continue, the abort walk of the task \`task\`, whose root frame is
 // \`frame\` (plans/backlog/ALLOCATION_FREE_ASYNC.md §3: the walk drops the
 // frame's locals and those of every child frame embedded in it). True when
@@ -1722,6 +1717,12 @@ static inline void* __yo_scoped_slot_place(void* slot, size_t size, size_t align
 // pending operation keeps the operation, and so the block, alive.
 static void __yo_io_op_slot_free(void* ctx, void* raw, size_t size, size_t align) {
   size_t span = align > __YO_RC_CELL_PREFIX_SIZE ? align : __YO_RC_CELL_PREFIX_SIZE;
+  // An open whose awaiter was aborted before it read the result: the
+  // descriptor belongs to nobody, and this is the operation's last reference.
+  __yo_io_future_t* op = (__yo_io_future_t*)((char*)raw + span);
+  if (op->abandoned && op->discard_result && atomic_load(&op->state) == -1 && op->result >= 0) {
+    op->discard_result(op->result);
+  }
   __yo_scoped_slot_empty((char*)raw + span, span, size - span);
   __yo_decr_rc(ctx);
 }
@@ -2146,7 +2147,11 @@ static void __yo_io_spawn_task(void* fut) {
     __yo_incr_rc(fut);
     __YO_ASYNC_STAT(__YO_AS_CELL_STARTS);
     __YO_ASYNC_STAT(__YO_AS_SPAWNS);
+    // The spawner runs on after this, so a blocking await in the inline part
+    // freezes it as one in a resumed task does: count it (__yo_async_poll_step).
+    __yo_async_task_depth++;
     f->vt->resume(fut);
+    __yo_async_task_depth--;
   }
 }
 

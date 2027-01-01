@@ -3,7 +3,8 @@
 **Severity:** S3 — a common mistake (`::` over a runtime expression) is reported with no `E`-code, so `yo explain` has nothing to say and the machine-readable diagnostic has an empty `code`.
 
 - Filed: 2026-12-17 from the Roc study (`plans/backlog/ROC_ADOPTION_CANDIDATES.md` §9, F2).
-- Status: open. Reproduced 2026-12-17 on the tree binary `yo 0.2.89` (a stage 1 of `92858b5c8`).
+- Status: open for the `comptime-list` messages and for the echoed text. The `::` binding of the title has the code E1111 since v0.2.99, with a page in `yo explain`.
+- Reproduced 2026-12-17 on the tree binary `yo 0.2.89` (a stage 1 of `92858b5c8`).
 
 ## Reproducer
 

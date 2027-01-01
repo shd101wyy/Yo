@@ -46,7 +46,8 @@ walk from dropping a value twice; nothing keeps the body from reading one after 
 
 ## Fix
 
-A step printed from its lowered body (`YO_EMIT_VIA=yir`, piece F5 of `plans/backlog/LOWERED_IR.md` §14.4) says in
+Fixed in v0.2.99, with the deletion of the printer that walked the evaluated tree. A step printed from its lowered
+body (piece F5 of `plans/backlog/LOWERED_IR.md` §14.4) says in
 its frame that the body runs (`STATE_RUNNING`, `src/codegen/shared/step.yo`). The walk finds nothing to drop, the
 body runs to its next await or its end and drops what it owns, and the task is released from there. The CLI case
-`emit-via-yir-prints-tasks` has such a task. The tree emitter keeps the fault until step 4 of that plan.
+`emit-via-yir-prints-tasks` has such a task.

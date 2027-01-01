@@ -97,7 +97,7 @@ written with `:`; `name :: value` defines a name in a block or a module and give
 member the trait does not declare is E0602, and so is a trait entry that leaves out a member without a
 default, an associated type included, in a generic `impl` as in any other.
 
-A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
+A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's (E0602). In a generic `impl` the types are compared with the type variables in them: for a trait's `-> T` a member that returns `i64` does not fit, whatever `T` is at the calls. Only the receiver may differ, and only where every call through the trait still works:
 
 | The trait declares | The member may take |
 | --- | --- |
@@ -180,7 +180,7 @@ export(main);
 
 ### Associated types in a trait's `where` clause
 
-A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item := Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:
+A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item :: Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:
 
 ```yo
 Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)));
@@ -189,7 +189,7 @@ Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)))
 Peekable :: trait(
   Item : Type,
   peek : (fn(self : Self) -> Option(Self.Item)),
-  where(Self <: Source(Item := Self.Item))
+  where(Self <: Source(Item :: Self.Item))
 );
 ```
 
@@ -209,7 +209,7 @@ Pullable :: trait(
   Item : Type,
   Iter : Type,
   source : (fn(self : Self) -> Self.Iter),
-  where(Self.Iter <: Source(Item := Self.Item))
+  where(Self.Iter <: Source(Item :: Self.Item))
 );
 ```
 
@@ -312,6 +312,12 @@ impls, as it is on a `Point`. So is a static member, `T.make()`. The qualified
 form names the trait. Bounds of two parameters do not meet: with
 `where(T <: T1), where(U <: T2)`, `t.get_number()` is `T1`'s and `u.get_number()`
 is `T2`'s, also when `T` and `U` are one type.
+
+A constant and an associated type follow the same rule: under `where(T <: T1)`,
+`T.K` is `T1`'s `K`, and so is `Self.K` in a default of `T1` or in an `impl` of
+it. On a type, `Point.K` is the type's own constant, else the one its traits
+agree on; where two of them give it different values it is E0616, and
+`(Point <: T1).K` names the trait.
 
 ## A trait as an interface: handlers and contracts
 
@@ -422,6 +428,8 @@ result := use_id(42); // Prints "i32: 42", returns 42
 RetI32 :: trait(
   return_i32 : (fn(self : &mut Self) -> i32)
 );
+impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
+impl(i32, RetI32(return_i32 : (self -> self.*)));
 
 // `Impl(Trait)` is STATIC dispatch: every path must return the SAME concrete
 // type, which the compiler infers. Returning `bool` from one arm and `i32` from
@@ -445,13 +453,13 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 **Important**: Each return path must return a concrete type, not different types that happen to implement the same trait.
 
 The common case is an iterator. A function that returns
-`Impl(Iterator(Item := T))` writes its body as a `gen` block, with no struct
+`Impl(Iterator(Item :: T))` writes its body as a `gen` block, with no struct
 and no `Iterator` impl ([GENERATORS.md](./GENERATORS.md)); std's
 `HashMap.keys()`, `HashMap.values()`, `Regex.find_iter` and `error_chain` are
 written so.
 
 `Impl(...)` is the whole result, never a part of it: only then does a caller
-know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item := T)), E)`
+know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item :: T)), E)`
 and `-> Tuple(Impl(Fn() -> i32), i32)` are error E0644. Inside another type,
 write a type that has a name:
 
@@ -472,10 +480,12 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
+An iterator is `Box(Dyn(Iterator(Item :: T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
 `q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
 A parameter may be a reference to one, `v : &Impl(Tr)`. A result may not, `-> &Impl(Tr)` is E0644: a function that gives back
 a reference it was given names the type, `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`.
+So do a local, `(o : Option(Impl(Tr))) = v`, and a value, `ArrayList(Impl(Tr)).new()` (E0644): write the type of what goes in,
+`ArrayList(type_of(v)).new()`.
 
 ### Impl with Multiple Traits
 
@@ -513,7 +523,7 @@ The `Index` trait provides a unified interface for accessing elements of a colle
 v := arr(usize(1)); // 20
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
-v := list(usize(0)); // 42
+first := list(usize(0)); // 42
 ```
 
 ### The Index Trait
@@ -845,7 +855,7 @@ c := s.get_byte(usize(9)); // .None — the checked form
 
 ### Error Handling
 
-`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
+`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(&T)`, use the `get` method on `ArrayList`:
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

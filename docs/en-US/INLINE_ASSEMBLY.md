@@ -2,7 +2,7 @@
 
 `asm(...)` places machine instructions inside a function; `global_asm(...)` emits assembly at the top level of the generated C file. Both become GNU C `__asm__` statements, so the C compiler allocates the registers and an `asm` block costs no call.
 
-Inline assembly is not available in safe code. The compiler checks the shape of the statement (template, operands, types), not what the instructions do: a wrong clobber list or a stray store is undefined behavior. Keep each block in a small function whose signature is safe to call, and gate it by architecture.
+Inline assembly is an unsafe operation: write each `asm(...)` inside `unsafe(...)` (E1001 without it). `global_asm(...)` needs none, and a call of the function it defines does. The compiler checks the shape of the statement (template, operands, types), not what the instructions do: a wrong clobber list or a stray store is undefined behavior. Keep each block in a small function whose signature is safe to call, and gate it by architecture.
 
 ## 1. A first example
 
@@ -11,8 +11,8 @@ Inline assembly is not available in safe code. The compiler checks the shape of 
 
 add3 :: (fn(x : i32) -> i32)(
   cond(
-    (arch == Arch.X86_64) => asm("addl $3, {0}", inout(reg, x)),
-    (arch == Arch.Aarch64) => asm("add {0:w}, {0:w}, #3", inout(reg, x)),
+    (arch == Arch.X86_64) => unsafe(asm("addl $3, {0}", inout(reg, x))),
+    (arch == Arch.Aarch64) => unsafe(asm("add {0:w}, {0:w}, #3", inout(reg, x))),
     true => (x + i32(3))
   )
 );
@@ -77,17 +77,17 @@ What the last argument of an `out` is decides where the result goes:
 
 ```yo
 // A type: the output is the value of the asm expression.
-count := asm("popcntq {n}, {count}", out("count", reg, u64), in("n", reg, bits));
+count := unsafe(asm("popcntq {n}, {count}", out("count", reg, u64), in("n", reg, bits)));
 
 // Several types: a tuple, in the order written.
-(lo, hi) := asm("rdtsc", out("eax", u32), out("edx", u32));
+(lo, hi) := unsafe(asm("rdtsc", out("eax", u32), out("edx", u32)));
 
 // A variable: the block writes to it. An uninitialized one is initialized by it.
 total : i32;
-asm("movl $7, {0}", out(reg, total));
+unsafe(asm("movl $7, {0}", out(reg, total)));
 
 // `_`: the register is overwritten and the value is dropped.
-asm("cpuid", inout("eax", u32(0)), out("ebx", _), inout("ecx", u32(0)), out("edx", _));
+unsafe(asm("cpuid", inout("eax", u32(0)), out("ebx", _), inout("ecx", u32(0)), out("edx", _)));
 ```
 
 The values of the operands are computed in the order written, before the block runs.
@@ -99,19 +99,21 @@ An `inout` always contributes to the value of the expression; the variable that 
 An `out` has a register of its own, so the block may write it before it has read every input:
 
 ```yo
-sum := asm(
-  "movl {a}, {sum}",
-  "addl {b}, {sum}", // `b` is read after `sum` is written
-  out("sum", reg, i32),
-  in("a", reg, a),
-  in("b", reg, b)
+sum := unsafe(
+  asm(
+    "movl {a}, {sum}",
+    "addl {b}, {sum}", // `b` is read after `sum` is written
+    out("sum", reg, i32),
+    in("a", reg, a),
+    in("b", reg, b)
+  )
 );
 ```
 
 A `lateout` may be given the register of an input. It saves a register, and it is correct only if the block reads every input before it writes the output:
 
 ```yo
-triple := asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in("n", reg, n));
+triple := unsafe(asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in("n", reg, n)));
 ```
 
 `inout` and `inlateout` differ in the same way: an `inlateout` may share its register with an input that has the same value. The names and their meaning are Rust's; the generated constraints are `=&` for `out`, `=` for `lateout`, `+&` for `inout` and `+` for `inlateout`. A `mem` output has no register, so it takes no `&`. When in doubt, write `out` and `inout`.
@@ -133,14 +135,16 @@ An x86 register can be named by a string: `"rax"`, `"rbx"`, `"rcx"`, `"rdx"`, `"
 
 ```yo
 // write(1, buf, len) on x86_64 Linux
-written := asm(
-  "syscall",
-  lateout("ret", "rax", i64),
-  in("nr", "rax", i64(1)),
-  in("rdi", i64(1)),
-  in("rsi", buf),
-  in("rdx", len),
-  clobber("rcx", "r11", "memory")
+written := unsafe(
+  asm(
+    "syscall",
+    lateout("ret", "rax", i64),
+    in("nr", "rax", i64(1)),
+    in("rdi", i64(1)),
+    in("rsi", buf),
+    in("rdx", len),
+    clobber("rcx", "r11", "memory")
+  )
 );
 ```
 
@@ -178,7 +182,7 @@ A block has at most one `asm_options(...)`, which lists all its flags: a second 
 A block with `noreturn` has the result type of the enclosing function, so it can be the function's tail:
 
 ```yo
-trap :: (fn() -> i32)(asm("ud2", asm_options(noreturn)));
+trap :: (fn() -> i32)(unsafe(asm("ud2", asm_options(noreturn))));
 ```
 
 ## 7. `global_asm`

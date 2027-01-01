@@ -208,7 +208,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-A module is such a type: `import(...)` gives a value whose definitions are its constants. A constant can also be given in an `impl`, `impl(S, NAME : value)`, which is read the same way. `name := value` in a struct is error E0647.
+A module is such a type: `import(...)` gives a value whose definitions are its constants. A constant can also be given in an `impl`, `impl(S, NAME : value)`, which is read the same way. The compiler has to know the value: a constant of a C header, a module variable or a call that runs in the program is error E1111 there. `name := value` in a struct is error E0647.
+
+A field without a value is no member of the type, so an `impl` may give a method or a constant its name: `c.count` is then the field, and `c.count()` and `Counter.count(&c)` are the method.
 
 ### Changing some fields
 
@@ -288,7 +290,7 @@ A tuple of 2, 3 or 4 elements implements `Eq`, `Ord` (lexicographic), `Hash`, `D
 i32_array := [i32 ; _](1, 2, 3); // i32_array: [i32; 3]
 // In C: int i32_array[3] = {1, 2, 3};
 i32_array.len(); // 3, compile-time known
-(i32_array2 : [i32 ; _]) = [1, 2, 3]; // i32_array2: [i32; 3]
+(i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
 There is no heap-backed slice type in Yo. Views that could dangle when
@@ -363,6 +365,9 @@ len := arr.len(); // 5 (a runtime value; the length is in the TYPE, reachable
 // Works with generic arrays
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // Returns n
 ```
+
+The length in the type is known at compile time: a literal, a `::` constant, a compile-time parameter or a
+call of a compile-time function. A length that only a run knows is E1101; use an `ArrayList(T)` for it.
 
 ### Array Length Inference
 
@@ -512,8 +517,9 @@ MyNumber :: union(
   i : i32,
   j : f32
 );
-(my_number : MyNumber) = MyNumber(i : 10);
+(mut(my_number) : MyNumber) = MyNumber(i : 10);
 my_number.j = 1.2;
+j := unsafe(my_number.j);
 ```
 
 Compiles to C

@@ -6,8 +6,8 @@ value the compiler lays out where the body is written:
 
 | Head | Takes at each step | Hands out | Ends with | The value implements |
 | --- | --- | --- | --- | --- |
-| `gen(() => body)` | nothing | `yield(v)` | nothing | `Iterator(Item := Y)` |
-| `coro((first : R) => body)` | a value of type `R` | `yield(v)` | a value of type `T` | `Coroutine(R)(Yield := Y, Return := T)` |
+| `gen(() => body)` | nothing | `yield(v)` | nothing | `Iterator(Item :: Y)` |
+| `coro((first : R) => body)` | a value of type `R` | `yield(v)` | a value of type `T` | `Coroutine(R)(Yield :: Y, Return :: T)` |
 
 A generator is a sequence a consumer **pulls** with `next` or `for`. A
 coroutine is a conversation: the body asks with `yield(request)` and
@@ -30,7 +30,7 @@ it, and a finished generator answers `.None` every time.
 { ArrayList } :: import("std/collections/array-list");
 
 // A generator function: an ordinary function whose result is the generator.
-evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+evens :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     mut(i) := i32(0);
     while(i < n, {
@@ -43,7 +43,7 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 // A local the body walks is consumed, so no borrow of a place that moves
 // with the generator is held across a `yield`. `split`'s pieces are views of
 // `text`, so the generator owns its words: it yields each `to_owned()`.
-words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
+words :: (fn(text : String) -> Impl(Iterator(Item :: String)))(
   gen({ text }() => {
     // The split iterator borrows the capture `text`, and a suspended
     // generator is a value that can move (E0942): own the words first.
@@ -56,7 +56,7 @@ words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
 
 // A captured reference points outside the generator: it may be walked
 // across a `yield`.
-flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item := i32)))(
+flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item :: i32)))(
   gen({ rows }() => {
     for(rows, row => {
       for(row, x => {
@@ -97,8 +97,8 @@ export(main);
 ```
 
 - The value is an anonymous, move-only type that implements
-  `Iterator(Item := Y)`. A function returns it as `Impl(Iterator(Item := Y))`.
-  `for`, every adapter, `next` and a `where(I <: Iterator(Item := Y))` bound
+  `Iterator(Item :: Y)`. A function returns it as `Impl(Iterator(Item :: Y))`.
+  `for`, every adapter, `next` and a `where(I <: Iterator(Item :: Y))` bound
   take it as they take a hand-written iterator. It may move before the first
   `next`, between two calls and after it ends. It is not `Clone`.
 - `Y` comes from the slot the `gen` is written in (the function's result), or
@@ -109,7 +109,7 @@ export(main);
   with a value to give back, or one that is told something at each step, is a
   coroutine.
 - A generator that must be stored where only one type fits (two generators at
-  one slot, a struct field) is the erased `Box(Dyn(Iterator(Item := Y)))`.
+  one slot, a struct field) is the erased `Box(Dyn(Iterator(Item :: Y)))`.
 - **What a frame holds.** A local bound before a loop that yields is a field
   of the generator; a value read inside the loop and last used before the
   `yield` is not. A suspended generator moves by `memcpy`, so a borrow of its
@@ -128,7 +128,7 @@ export(main);
   every level.
 - A generator over a borrowed source can yield references into it:
   `for(rows, row => for(row, s => yield(s)))` with
-  `-> Impl(Iterator(Item := &String))` copies no string (`strings` below).
+  `-> Impl(Iterator(Item :: &String))` copies no string (`strings` below).
 - `try(e)` in a `gen` body is for an item that is a `Result`: on `.Err(x)` the
   generator yields `.Err(From.from(x))` as its next item and ends. When the
   item is not a `Result`, `try` is E0946.
@@ -141,7 +141,7 @@ export(main);
 
 // A recursive generator walks its recursive call through a box, so each
 // level's frame is its own allocation.
-countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+countdown :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     if(n > i32(0), {
       yield(n);
@@ -158,7 +158,7 @@ parse :: (fn(s : &String) -> Result(i32, ParseError))(
 );
 
 // `try` yields the failure as the last item and ends the generator.
-numbers :: (fn(a : String, b : String) -> Impl(Iterator(Item := Result(i32, ParseError))))(
+numbers :: (fn(a : String, b : String) -> Impl(Iterator(Item :: Result(i32, ParseError))))(
   gen({ a, b }() => {
     yield(.Ok(try(parse(&a))));
     yield(.Ok(try(parse(&b))));
@@ -191,7 +191,7 @@ Tree :: struct(nodes : ArrayList(Node));
 // A generator that borrows is boxed as one that owns: the box carries the
 // borrow of `t`. Each level is an allocation, and each item passes through
 // every level.
-walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item := i32)))(
+walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ t, at }() => {
     if(at >= i32(0), {
       for(Box.new(walk(t, t.nodes(usize(at)).left)), v => {
@@ -207,7 +207,7 @@ walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item := i32)))(
 
 // The same walk with no box: the path to the next item is on an explicit
 // stack, one frame for the whole walk.
-in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
+in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ t, root }() => {
     mut(stack) := ArrayList(i32).new();
     mut(at) := root;
@@ -231,7 +231,7 @@ in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
 );
 
 // Over a borrowed source, an item may be a reference into it.
-strings :: (fn(rows : &ArrayList(ArrayList(String))) -> Impl(Iterator(Item := &String)))(
+strings :: (fn(rows : &ArrayList(ArrayList(String))) -> Impl(Iterator(Item :: &String)))(
   gen({ rows }() => {
     for(rows, row => {
       for(row, s => {
@@ -293,9 +293,9 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 );
 ```
 
-The bound is spelled apply, then bind: `Coroutine(i64)(Yield := Y, Return := T)`,
+The bound is spelled apply, then bind: `Coroutine(i64)(Yield :: Y, Return :: T)`,
 in an `Impl(...)` result, a parameter or a `where` bound. The one-application
-form `Coroutine(i64, Yield := Y, Return := T)` is E0603.
+form `Coroutine(i64, Yield :: Y, Return :: T)` is E0603.
 
 - The body's parameter is the type `R` and receives the **first** resume's
   argument; the value of each `yield(v)` is the **next** resume's argument.
@@ -312,14 +312,14 @@ form `Coroutine(i64, Yield := Y, Return := T)` is E0603.
   `Clone`, is not an iterator (`for` over it is E0610, and a hand-written
   `Iterator` impl for it is E0612), and is `Send` when its captures and the
   locals it keeps across a `yield` are. A function returns it as
-  `Impl(Coroutine(R)(Yield := Y, Return := T))`.
+  `Impl(Coroutine(R)(Yield :: Y, Return :: T))`.
 
 ```yo
 { assert } :: import("std/assert");
 
 // The first resume's argument is the body's parameter. `yield(v)` hands `v`
 // to the resumer and evaluates to the next resume's argument.
-running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     mut(sum) := i64(0);
     mut(n) := i64(0);
@@ -364,7 +364,7 @@ export(main);
   then `parked = .Some(c);`. A driver in an `io.async` body may hold a coroutine
   across an `await`; the `coro` body itself may not await.
 - A function generic over a coroutine takes it through a bound,
-  `where(C <: Coroutine(i64)(Yield := String, Return := i64))`, as the driver
+  `where(C <: Coroutine(i64)(Yield :: String, Return :: i64))`, as the driver
   in [CAPABILITIES.md](./CAPABILITIES.md#handlers-that-suspend) does.
 - A resume argument is moved into the call and owned by the body; a yielded or
   returned value is moved out. A `yield(v);` written as a statement drops the
@@ -389,7 +389,7 @@ shed :: (fn(w : &mut World) -> unit)({
 
 // `world` is rebound by each `yield`: the argument of the resume in
 // progress is the one read.
-controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
+controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :: unit)))(
   coro({ limit }(first : &World) => {
     mut(world) := first;
     while(true, {
@@ -419,7 +419,7 @@ What the rule rejects, and the repair:
 ```yo expect=E0942
 World :: struct(tick : u64, load : i64);
 
-controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
+controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :: unit)))(
   coro({ limit }(first : &World) => {
     while(true, {
       yield(first.load > limit);
@@ -434,7 +434,7 @@ either: `yield(first)` and `return(first)` are E0923.
 
 ## Ending a coroutine: `return`, `try` and the result
 
-The result is how a coroutine succeeds or fails: `Return := Result(U, E)`.
+The result is how a coroutine succeeds or fails: `Return :: Result(U, E)`.
 `return(v)` ends it early. `try(e)` is legal when `T` is a `Result` (or an
 `Option`) the failure converts into, and the resume then answers
 `.Complete(.Err(...))`: the exit is a `return`, so the result type describes
@@ -454,7 +454,7 @@ expect :: (fn(line : &String, code : &str) -> Result(unit, HandshakeError))(
 );
 
 // `return(v)` ends the coroutine early; `try` completes it with the failure.
-handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield :: String, Return :: Result(Session, HandshakeError))))(
   coro({ user }(greeting : String) => {
     cond(greeting.starts_with("220") => (), true => return(.Err(.BadGreeting)));
     hello := yield(`HELO ${user}`);
@@ -494,7 +494,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -511,8 +511,8 @@ export(main);
 ```
 
 - **They run.** Each clause is an assert at its sites, as an `ensures` is,
-  in every build, and a violated one stops the program. No command proves
-  them in this release ([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)).
+  in every build, and a violated one stops the program. `--report`
+  lists them with the other checks of the file ([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#what-is-proved)).
 - **Reading the arguments.** A clause reads the argument of the resume it is
   about. A `&mut` argument, and an owned one the body takes, is read through
   `old(...)`, taken where the resume enters: `old(buf.len())`. A clause reads a

@@ -25,7 +25,7 @@
 //! and user `Eq` impls all come for free.
 //!
 //! Exported symbols: PatternCtx, BindInfo, new_pattern_ctx, compile_pattern,
-//! match_value, arm_is_classic, pattern_const_values
+//! match_value, arm_is_classic
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -41,26 +41,27 @@
   ast_expr_is_atom_of,
   make_err_expr,
   alloc_global_expr_id,
-  BK_TUPLE
+  BK_TUPLE,
+  is_mut_binding
 } :: import("../../expr.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, struct_effective_ctor_fid } :: import("../../expr-info.yo");
-{ Environment, add_variable_to_env, get_variables_from_env } :: import("../../env.yo");
+{ Environment, add_variable_to_env, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { reject_reserved_binder } :: import("../memory-safety.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { replace } :: import("std/mem");
 { EvalValue, is_unknown_val, ValueCell } :: import("../../value.yo");
 { TypeValue, TypeValueNode, no_labels, SharedList } :: import("../../types/definitions.yo");
 { t_bool, resolve_enum_shell } :: import("../../types/creators.yo");
-{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view, is_module_type, type_decl_module } :: import("../../types/guards.yo");
+{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view, is_module_type, type_decl_module, is_type_hierarchy_type, is_function_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { declared_field_value } :: import("../types/field.yo");
 { debug_knob, private_member_blocked } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
-{ suggest_name, E_FIELD_NOT_FOUND, E_INVALID_PATTERN, E_VARIANT_PATTERN_SHAPE, Span, Repair } :: import("../../diagnostics.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, warning_diagnostic_of_token, YoError } :: import("../../error.yo");
+{ suggest_name, E_FIELD_NOT_FOUND, E_INVALID_PATTERN, E_VARIANT_PATTERN_SHAPE, E_MEMBER_BEHIND_DEREF, Span, Repair, emit_warning } :: import("../../diagnostics.yo");
 /// The `did you mean` help for a label among `labels`.
 _did_you_mean :: (fn(lbl : &String, labels : &ArrayList(String)) -> Option(String))(
   match(suggest_name(lbl, labels), .Some(near) => Option(String).Some(`did you mean "${near}"?`), .None => Option(String).None)
@@ -449,16 +450,19 @@ _is_variant_head :: (fn(e : &AstExpr) -> bool)(
 _is_variant_call :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call(e) && match(_func_of(e), .Some(f) => _is_variant_head(&f), .None => false)
 );
-/// A compile-time binding in scope whose value is a comparable constant (a
-/// literal or an enum value) — the only identifiers that are CONSTANT
-/// patterns; every other identifier is a binding (§4.3).
+/// A `::` constant in scope whose value is comparable (a literal or an enum
+/// value) — the only identifiers that are CONSTANT patterns; every other
+/// identifier is a binding (§4.3). A parameter, a name that an outer pattern
+/// binds and a compile-time variable (`mut(c) :: v`) have a known value in
+/// compile-time code too, and are no constants
+/// (issues/fixed/2026-12-31-a-payload-name-of-an-outer-compile-time-match-is-a-constant-in-an-inner-pattern.md).
 _constant_in_scope :: (fn(name : &String, env : &Environment) -> bool)({
   vars := get_variables_from_env(env, name);
   if(vars.len() == usize(0), {
     return(false);
   });
   v := match(vars.last().cloned(), .Some(x) => x, .None => return(false));
-  if(!v.*.is_compile_time_only(), {
+  if(!v.*.is_compile_time_only() || (v.*.is_parameter() || (v.*.is_pattern_binding() || is_mut_binding(&v.*.token, &v.*.name))), {
     return(false);
   });
   if(v.*.value().len() == usize(0), {
@@ -475,6 +479,22 @@ _constant_in_scope :: (fn(name : &String, env : &Environment) -> bool)({
     .None => false
   )
 });
+/// What a binding named `name` hides, when that is a `comptime` parameter or a
+/// compile-time variable with a value a pattern could be compared with. Such a
+/// name is no constant pattern, and a reader can take it for one:
+/// `.B(q) => ...` matches every payload.
+_hidden_compile_time_value :: (fn(name : &String, env : &Environment, ensures(match(&r, .Some(_) => !_constant_in_scope(name, env), .None => true))) -> (r : Option(String)))(
+  match(
+    get_variables_from_env(env, name).last(),
+    .Some(v) => cond(
+      (!v.*.*.is_compile_time_only() || (is_type_hierarchy_type(&variable_value_type(v)) || is_function_type(&variable_value_type(v)))) => .None,
+      v.*.*.is_parameter() => .Some(String.from("`comptime` parameter")),
+      (!v.*.*.is_pattern_binding() && is_mut_binding(&v.*.*.token, &v.*.*.name)) => .Some(String.from("compile-time variable")),
+      true => .None
+    ),
+    .None => .None
+  )
+);
 _enum_variant_names :: (fn(t : &TypeValue) -> SharedList(String))(
   match(t, Rc(.EnumT({ variant_names : vns })) => Rc.clone(vns), _ => no_labels())
 );
@@ -1800,6 +1820,25 @@ _cell_ctor_name :: (fn(t : &TypeValue) -> String)({
   full := type_to_string(t);
   match(full.find(String.from("(")), .Some(i) => full.substring(usize(0), i), .None => full)
 });
+/// E0623 for a `match` or a pattern that would look inside a raw pointer:
+/// `.*` is the only dereference, so none is written for the reader.
+_raw_pointer_match_error :: (
+  fn(
+    tok : &Token,
+    ty : &TypeValue,
+    // One diagnostic.
+    ensures(r.diagnostics.len() == usize(1))
+  ) -> (r : YoError)
+)(
+  with_code(
+    &format_error_message_with_help(
+      tok,
+      &`The value this pattern looks inside has type \`${type_to_string(ty)}\`, a raw pointer, and neither \`match\` nor a pattern reads through one.`,
+      &Option(String).Some(`match the place it points at, inside \`unsafe(...)\`: \`match(p.*, …)\`, or \`match(&p.*, …)\` when the value is not \`Copy\``)
+    ),
+    E_MEMBER_BEHIND_DEREF
+  )
+);
 /// Compile the pattern AST `e` against the type of its position.
 /// `value_opt` is the compile-time value at this position when the scrutinee
 /// is known (bindings then carry it, and constant tests fold).
@@ -1919,9 +1958,26 @@ compile_pattern :: (
         eprintln(`[tmint-bind] name=${nm} id=${bid3} n_ta=${bta3.to_string()} cfid=${bcf3} fields=${fs2}`);
       });
       try(reject_reserved_binder(ast_expr_token(e), ctx));
+      if(!is_mut_binding(&ast_expr_token(e), &nm), {
+        match(
+          _hidden_compile_time_value(&nm, env),
+          .Some(hidden) => emit_warning(
+            warning_diagnostic_of_token(
+              &ast_expr_token(e),
+              `\`${nm}\` is a new name here: the pattern matches every value and does not compare it with the ${hidden} \`${nm}\``,
+              Option(String).Some(`to compare, bind another name and guard the whole pattern: \`(p && (v == ${nm}))\`, where \`p\` binds \`v\`; to bind, take a name that is not in use`)
+            )
+          ),
+          .None => ()
+        );
+      });
       pc.binds.push(BindInfo(name : nm.clone(), ty : Rc.clone(position_ty), value : value_opt.*.clone(), atom : Rc.clone(e.*)));
       return(.Ok(Pattern.Bind(name : nm, token : ast_expr_token(e), atom : Rc.clone(e.*))));
     });
+  });
+  // Everything below looks inside the value at this position.
+  if(is_pointer_type(position_ty), {
+    return(.Err(dyn(Box.new(_raw_pointer_match_error(ast_expr_token(e), position_ty)))));
   });
   // `Rc(p)` / `Arc(p)` — a WRAPPER pattern (plans/reference/VALUES_AND_OWNERSHIP.md
   // decision 31): the callee names the type constructor of the cell at this
@@ -1931,8 +1987,7 @@ compile_pattern :: (
   match(
     _wrapper_pattern_ctor(e, env),
     .Some(ctor) => {
-      // One pointer level is looked through first, as at every position.
-      cell_ty := match(position_ty, Rc(.Pointer(p)) => Rc.clone(p), _ => Rc.clone(position_ty));
+      cell_ty := Rc.clone(position_ty);
       if(!_wrapper_position_matches(&cell_ty, &ctor), {
         article := if(ctor.name == "Box", String.from("a"), String.from("an"));
         return(
@@ -2413,38 +2468,7 @@ arm_is_classic :: (fn(pattern_ast : &AstExpr, p : &Pattern, has_guard : bool, pr
     _ => false
   )
 });
-/// The compile-time values of a primitive-shaped arm (`Const` or an or-pattern
-/// of them), for the pre-IR `switch` emitter's `primitive_pattern_values`.
-pattern_const_values :: (fn(p : &Pattern) -> ArrayList(Option(EvalValue)))({
-  out := ArrayList(Option(EvalValue)).new();
-  match(
-    p,
-    .Const(v, _, _, _, _) => {
-      out.push(Option(EvalValue).Some(Rc.clone(v.*)));
-    },
-    .Or(alts) => {
-      (i : usize) = usize(0);
-      while(i < alts.len(), {
-        inner := recur(&alts(i));
-        (k : usize) = usize(0);
-        while(k < inner.len(), {
-          match(
-            inner.get(k).cloned(),
-            .Some(x) => {
-              out.push(x);
-            },
-            .None => ()
-          );
-          k = (k + usize(1));
-        });
-        i = (i + usize(1));
-      });
-    },
-    _ => ()
-  );
-  out
-});
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure, reject_constant_field);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_name_is_constant, reject_private_destructure, reject_constant_field);

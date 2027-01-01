@@ -34,7 +34,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { error_format, emit_rendered_text } :: import("./diagnostics.yo");
 { join_all } :: import("std/async");
 { starts_with_std, note_read, fits_a_copy, make_copies, compile_in_a_copy } :: import("./build-copies.yo");
-{ mm_load_yo_file, mm_reset, mm_put_modules_to_sleep, mm_awake_modules, mm_set_project_root, mm_is_of_this_project, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
+{ mm_files_imported_from, mm_load_yo_file, mm_reset, mm_put_modules_to_sleep, mm_awake_modules, mm_set_project_root, mm_is_of_this_project, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
@@ -44,6 +44,7 @@ _(env : warm_dbg_env) :: import("std/env");
   BuildDocConfig,
   BuildRegistry,
   BuildSystemLibrary,
+  attach_system_library,
   take_build_registry,
   seed_build_registry,
   clear_build_registry,
@@ -52,6 +53,7 @@ _(env : warm_dbg_env) :: import("std/env");
 } :: import("./evaluator/builtins/build.yo");
 {
   Manifest,
+  ImportRoot,
   ImportRoots,
   MANIFEST_FILENAME,
   find_manifest,
@@ -62,14 +64,18 @@ _(env : warm_dbg_env) :: import("std/env");
   file_exists_sync,
   read_file_sync,
   abs_under,
+  default_module_root,
   LOCK_FILENAME
 } :: import("./manifest.yo");
 { UNSAFE_BASELINE_FILENAME, count_unsafe_functions, parse_unsafe_baseline } :: import("./unsafe-report.yo");
 { ResolveMode, ResolveOptions, resolve_and_fetch } :: import("./resolver.yo");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
+{ module_fs_path, module_key_of_path } :: import("./utils.yo");
 { parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm } :: import("./target.yo");
-{ default_cc } :: import("./toolchain.yo");
+{ BUNDLED_CC, default_cc } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
+{ cc_version } :: import("./cc-answers.yo");
+{ leave_shell_output_out } :: import("./shared-cache.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -641,6 +647,30 @@ _evaluate_dependency_build_file :: (
     .Ok(evaluated)
   })
 });
+/// A `-D<dep>.<opt>` that the dependency's build file does not declare is a typo.
+_reject_undeclared_dependency_options :: (fn(dep_name : &String, dep_registry : &BuildRegistry, build_file : &String, ensures(r.is_ok() == undeclared_options(dep_registry).is_empty())) -> (r : Result(unit, AnyError)))({
+  unknown := undeclared_options(dep_registry);
+  if(unknown.is_empty(), return(.Ok(())));
+  .Err(dyn(Box.new(`Error: -D${dep_name}."${unknown.join("\", \"")}" is not an option of dependency "${dep_name}" (${build_file}).`)))
+});
+/// The system libraries that the build file of the dependency in `dep_dir`
+/// declares are the project's too, except one it declares itself. Their fallback
+/// paths are written relative to the dependency.
+_take_system_libraries :: (fn(registry : &mut BuildRegistry, dep_registry : &BuildRegistry, dep_dir : &String, ensures(registry.system_libraries.len() >= old(registry.system_libraries.len()))) -> unit)(
+  for(
+    &dep_registry.system_libraries,
+    declared => if(!registry.system_libraries.iter().any(known => (known.name == declared.name)), {
+      mut(taken) := declared.clone();
+      if(!taken.fallback_include.is_empty(), {
+        taken.fallback_include = abs_under(dep_dir, &taken.fallback_include);
+      });
+      if(!taken.fallback_lib.is_empty(), {
+        taken.fallback_lib = abs_under(dep_dir, &taken.fallback_lib);
+      });
+      registry.system_libraries.push(taken);
+    })
+  )
+);
 /// §4.5.2: every `dep.artifact("name")` this build file named becomes a REAL
 /// artifact. The dependency's own `build.yo` is evaluated in isolation and the
 /// named artifact is merged into this registry, stamped with the package it
@@ -713,6 +743,19 @@ _evaluate_dependency_builds :: (
             )
           );
         });
+        // Only the artifact itself is taken over, so nothing would run the step.
+        art_name := art.name.clone();
+        match(
+          dep_reg.orders.iter().find({ &art_name }(order) => (order.step_name == art_name.*)),
+          .Some(order) => return(
+            .Err(
+              dyn(
+                Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" depends on the step "${order.dependency_name}" of ${build_file}, and a project does not run the steps of its dependencies. Link the library without the step, or make what the step makes a part of the package.`)
+              )
+            )
+          ),
+          .None => ()
+        );
         _record_package_import_lines(dir.clone(), try(_dependency_import_lines(dir.clone(), lock_text.clone())));
         link_err := registry.register_static_library(
           BuildArtifact(
@@ -741,25 +784,165 @@ _evaluate_dependency_builds :: (
           )
         );
         match(link_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
-        // A `-D<dep>.<opt>` the dependency does not declare is a typo too.
-        dep_unknown := undeclared_options(&dep_reg);
-        if(dep_unknown.len() > usize(0), {
-          dep_joined := dep_unknown.join("\", \"");
-          return(
-            .Err(
-              dyn(
-                Box.new(`Error: -D${r.dependency_name}."${dep_joined}" is not an option of dependency "${r.dependency_name}" (${build_file}).`)
-              )
-            )
-          );
-        });
+        try(_reject_undeclared_dependency_options(&r.dependency_name, &dep_reg, &build_file));
         // The system libraries the dependency's build file declared, so the
         // consumer's link line can resolve what its archive needs.
-        for(&dep_reg.system_libraries, sl => {
-          registry.system_libraries.push(sl.clone());
-        });
+        _take_system_libraries(&mut registry, &dep_reg, &dir);
       });
     });
+    .Ok(registry)
+  })
+});
+/// A system library that a build file attached to a module (`mod.link(sys)`):
+/// what imports the root file `root` links `system_library`.
+_ModuleLibrary :: struct(root : String, system_library : String);
+derive(_ModuleLibrary, Clone);
+/// A package whose modules the project imports by name: `name`, the name it goes
+/// by, and the build file that says what its modules link.
+_ImportedPackage :: struct(name : String, manifest : Manifest, build_file : String);
+derive(_ImportedPackage, Clone);
+/// `path` as the walk over a program's imports names a file.
+_module_file :: (fn(path : &String, ensures(!file.is_empty() || path.is_empty())) -> (file : String))(module_fs_path(&module_key_of_path(path)));
+/// The name and the root file of a `name=/abs/root.yo` line.
+_import_line_parts :: (fn(line : &String, ensures(named.is_some() == line.contains("="))) -> (named : Option(ImportRoot)))(
+  line.find("=").map(k => ImportRoot(name : line.substring(usize(0), k), root : line.substring(k + usize(1), line.len())))
+);
+/// The root file of the module `module_name` of the package of `manifest`.
+_module_root_file :: (fn(manifest : &Manifest, module_name : &String, ensures(root.is_some() || manifest.find_module(module_name).is_none())) -> (root : Option(String)))(
+  match(
+    manifest.find_module(module_name),
+    .Some(m) => .Some(_module_file(&abs_under(&manifest.dir, &m.root))),
+    .None => if(module_name.* == "default", default_module_root(&manifest.dir, &manifest.name).map(f => _module_file(&f)), .None)
+  )
+);
+/// What the build file that filled `registry` attached to the modules of its
+/// own package and of its dependencies.
+_module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, import_lines : &ArrayList(String), ensures(found.is_empty() || ((registry.modules.len() + registry.dependency_module_links.len()) > usize(0)))) -> (found : ArrayList(_ModuleLibrary)))({
+  found := ArrayList(_ModuleLibrary).new();
+  for(
+    &registry.modules,
+    m => match(
+      _module_root_file(manifest, &m.name),
+      .Some(root) => for(&m.linked_system_libraries, library => found.push(_ModuleLibrary(root : root.clone(), system_library : library.clone()))),
+      .None => ()
+    )
+  );
+  for(&registry.dependency_module_links, l => {
+    wanted := if(l.module_name.is_empty() || (l.module_name == "default"), l.dependency_name.clone(), `${l.dependency_name}/${l.module_name}`);
+    for(
+      import_lines,
+      line => match(
+        _import_line_parts(line),
+        .Some(named) => if(named.name == wanted, found.push(_ModuleLibrary(root : _module_file(&named.root), system_library : l.system_library_name.clone()))),
+        .None => ()
+      )
+    );
+  });
+  found
+});
+/// The packages behind the names in `import_lines`, without the project itself,
+/// that have a `yo.toml` and a `build.yo`.
+_imported_packages :: (fn(project : &Manifest, import_lines : &ArrayList(String), ensures(match(&r, .Ok(found) => (found.len() <= import_lines.len()), .Err(_) => true))) -> (r : Result(ArrayList(_ImportedPackage), AnyError)))({
+  packages := ArrayList(_ImportedPackage).new();
+  for(
+    import_lines,
+    line => match(
+      _import_line_parts(line),
+      .Some(named) => match(
+        Path.new(named.root.as_str()).parent().and_then(dir => find_manifest(&dir.to_string())),
+        .Some(path) => if((_module_file(&path) != _module_file(&project.path)) && !packages.iter().any({ &path }(p) => (p.manifest.path == path.*)), {
+          manifest := match(load_manifest(&path), .Ok(m) => m, .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`)))));
+          build_file := abs_under(&manifest.dir, &String.from("build.yo"));
+          if(file_exists_sync(&build_file), {
+            package_name := named.name.split("/").next().map(head => head.to_string()).unwrap_or(named.name.clone());
+            packages.push(_ImportedPackage(name : package_name, manifest : manifest, build_file : build_file));
+          });
+        }),
+        .None => ()
+      ),
+      .None => ()
+    )
+  );
+  .Ok(packages)
+});
+/// Whether the build file `build_file`, or a file it imports, spells `module`,
+/// as every build file that attaches a library to a module does.
+_names_a_module :: (fn(build_file : &String, std_path : &String, ensures(!named || file_exists_sync(build_file))) -> (named : bool))(
+  mm_files_imported_from(build_file, &ArrayList(String).new(), std_path).iter().any(file => match(read_file_sync(file), .Ok(bytes) => String.from_bytes(bytes).contains("module"), .Err(_) => false))
+);
+/// Whether an artifact whose files are one of `files` imports a module of the
+/// package of `manifest`.
+_imports_a_module_of :: (fn(files : &ArrayList(ArrayList(String)), manifest : &Manifest, ensures(!imported || !manifest.modules.is_empty())) -> (imported : bool))({
+  for(&manifest.modules, m => {
+    root := _module_file(&abs_under(&manifest.dir, &m.root));
+    for(files, of_one => if(of_one.contains(&root), return(true)));
+  });
+  false
+});
+/// The indices in `registry.artifacts` of the artifact `name` and of the static
+/// libraries that it links, directly or through one of them.
+_with_linked_static_libraries :: (fn(registry : &BuildRegistry, name : &String, ensures(reached.len() <= registry.artifacts.len())) -> (reached : ArrayList(usize)))({
+  reached := ArrayList(usize).new();
+  pending := ArrayList(String).new();
+  pending.push(name.clone());
+  while(!pending.is_empty(), {
+    next := pending.pop().unwrap();
+    (i : usize) = usize(0);
+    while(i < registry.artifacts.len(), i = (i + usize(1)), {
+      is_static := match(registry.artifacts(i).kind, .StaticLibrary => true, _ => false);
+      if((registry.artifacts(i).name == next) && (is_static || (next == name.*)) && !reached.contains(&i), {
+        reached.push(i);
+        pending.extend(registry.artifacts(i).linked_artifacts.clone());
+      });
+    });
+  });
+  reached
+});
+/// `mod.link(sys)`: each artifact links the system libraries that are attached to
+/// the modules it imports, directly or through other modules. They are the
+/// project's own modules and those of its dependencies, whose build files say it:
+/// one is evaluated when an artifact imports a module of its package. A static
+/// library's are linked by what links the library.
+_link_libraries_of_imported_modules :: (
+  fn(
+    manifest : &Manifest,
+    registry : BuildRegistry,
+    project_dir : &String,
+    defines : &HashMap(String, String),
+    io : Io
+  ) -> Impl(Future(Result(BuildRegistry, AnyError)))
+)({
+  owned_defines := defines.clone();
+  owned_dir := project_dir.clone();
+  owned_manifest := manifest.clone();
+  io.async({ registry, owned_manifest, owned_defines, owned_dir }(e : Io) => {
+    std_path := resolve_std_path();
+    import_lines := _import_lines();
+    module_libraries := _module_libraries_of(&registry, &owned_manifest, &import_lines);
+    imported := try(_imported_packages(&owned_manifest, &import_lines));
+    // The watch builds again when one of them changes.
+    e.await(note_read(&imported.iter().map(p => p.build_file.clone()).collect(ArrayList(String)), e));
+    packages := ArrayList(_ImportedPackage).new();
+    for(imported, p => if(_names_a_module(&p.build_file, &std_path), packages.push(p)));
+    if(module_libraries.is_empty() && packages.is_empty(), return(.Ok(registry)));
+    // The files of each artifact, in the order of `registry.artifacts`.
+    files := ArrayList(ArrayList(String)).new();
+    for(&registry.artifacts, art => {
+      package_dir := if(art.package_dir.is_empty(), owned_dir.clone(), art.package_dir.clone());
+      files.push(mm_files_imported_from(&abs_under(&package_dir, &art.root), &_package_import_lines(&art.package_dir), &std_path));
+    });
+    (pi : usize) = usize(0);
+    while(pi < packages.len(), pi = (pi + usize(1)), {
+      package := packages(pi).clone();
+      if(_imports_a_module_of(&files, &package.manifest), {
+        dep_registry := try(e.await(_evaluate_dependency_build_file(&package.name, &package.manifest.dir, &package.build_file, &owned_defines, e)));
+        try(_reject_undeclared_dependency_options(&package.name, &dep_registry, &package.build_file));
+        module_libraries.extend(_module_libraries_of(&dep_registry, &package.manifest, &import_lines));
+        _take_system_libraries(&mut registry, &dep_registry, &package.manifest.dir);
+      });
+    });
+    names := registry.artifacts.iter().map(a => a.name.clone()).collect(ArrayList(String));
+    for(&names, name => for(_with_linked_static_libraries(&registry, name), i => for(&module_libraries, l => if(files(i).contains(&l.root), attach_system_library(&mut registry, name, &l.system_library)))));
     .Ok(registry)
   })
 });
@@ -985,45 +1168,37 @@ _walk_dag :: (
       missing.push(name.clone());
       return(());
     },
-    .Some(resolved) => match(
-      resolved,
-      .Artifact(artifact) => {
-        deps := ArrayList(String).new();
-        i := usize(0);
-        n := artifact.linked_artifacts.len();
-        while(i < n, {
-          linked := artifact.linked_artifacts(i).clone();
-          deps.push(linked.clone());
-          recur(registry, nodes, visited, &linked, missing);
-          i = (i + usize(1));
+    .Some(resolved) => {
+      deps := ArrayList(String).new();
+      kind := match(
+        resolved,
+        .Artifact(artifact) => {
+          deps = artifact.linked_artifacts.clone();
+          DAGNodeKind.Artifact
+        },
+        .Test(_) => DAGNodeKind.Test,
+        .Run(run_step) => {
+          deps.push(run_step.artifact_name.clone());
+          DAGNodeKind.Run
+        },
+        .Doc(_) => DAGNodeKind.Doc,
+        .Step(step) => {
+          deps = step.dependency_names.clone();
+          DAGNodeKind.Step
+        }
+      );
+      // What `depend_on` added to a node that is no `build.step`. A library
+      // may be both linked and waited for.
+      for(&registry.orders, order => {
+        if((order.step_name == name.*) && !deps.contains(&order.dependency_name), {
+          deps.push(order.dependency_name.clone());
         });
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Artifact, depends_on : deps));
-      },
-      .Test(_t) => {
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Test, depends_on : ArrayList(String).new()));
-      },
-      .Run(run_step) => {
-        deps := ArrayList(String).new();
-        deps.push(run_step.artifact_name.clone());
-        recur(registry, nodes, visited, &run_step.artifact_name, missing);
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Run, depends_on : deps));
-      },
-      .Doc(_d) => {
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Doc, depends_on : ArrayList(String).new()));
-      },
-      .Step(step) => {
-        deps := ArrayList(String).new();
-        i := usize(0);
-        n := step.dependency_names.len();
-        while(i < n, {
-          dep_name := step.dependency_names(i).clone();
-          deps.push(dep_name.clone());
-          recur(registry, nodes, visited, &dep_name, missing);
-          i = (i + usize(1));
-        });
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Step, depends_on : deps));
-      }
-    )
+      });
+      for(&deps, dep => {
+        recur(registry, nodes, visited, dep, missing);
+      });
+      nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : kind, depends_on : deps));
+    }
   );
 });
 /// Build a DAG by walking the step's dependency tree.
@@ -2060,10 +2235,8 @@ compile_artifact :: (
       cmd = cmd.arg("--cc");
       cmd = cmd.arg("emcc");
     }, {
-      // The probed default can still BE "clang" (the probe tries it first);
-      // forwarding it is redundant — the child's own discovery is clang-first
-      // too — so skip and keep the default child argv unchanged.
-      if((ctx.*.c_compiler != "clang") && !_finds_its_own_compiler(&ctx.*, &step_backend), {
+      // Named to the child every time: on its own it would take the bundled toolchain on Linux.
+      if(!_finds_its_own_compiler(&ctx.*, &step_backend), {
         cmd = cmd.arg("--cc");
         cmd = cmd.arg(ctx.*.c_compiler.as_str());
       });
@@ -2361,6 +2534,11 @@ compile_artifact :: (
     // Before the compile, which then says nothing.
     if(!_finds_its_own_compiler(&ctx.*, &step_backend), {
       warn_of_gcc_fault(&if(is_target_wasm(&eff_ti_cc), String.from("emcc"), ctx.*.c_compiler.clone()), e);
+      // Asked here, once: each compile that this build starts has the answer. The bundled toolchain is `yo`'s own: a
+      // small program asks it nothing.
+      if(!is_target_wasm(&eff_ti_cc) && (ctx.*.c_compiler != BUNDLED_CC), {
+        _said := cc_version(&ctx.*.c_compiler, e);
+      });
     });
     // A round of the watch has a copy for it that has evaluated std (build-copies.yo).
     (in_a_copy : Option(i32)) = Option(i32).None;
@@ -3457,6 +3635,7 @@ run_build :: (
     // `_resolve_c_compiler`. The literal "clang" this replaces died with a
     // bare ENOENT on any box whose PATH had no clang
     // (issues/fixed/2026-10-31-yo-build-defaults-to-clang-and-dies-on-clang-less-boxes.md).
+    leave_shell_output_out();
     c_compiler := try(_resolve_c_compiler(&owned_options.c_compiler, e));
     // The project's manifest (yo.toml): its `[package]` table is what
     // `build.manifest` reads during the evaluation below, its dependency
@@ -3504,6 +3683,11 @@ run_build :: (
     registry = match(
       &manifest_opt,
       .Some(m) => try(e.await(_evaluate_dependency_builds(&m.*, registry, &owned_options.defines, e))),
+      .None => registry
+    );
+    registry = match(
+      &manifest_opt,
+      .Some(m) => try(e.await(_link_libraries_of_imported_modules(&m.*, registry, &project_dir, &owned_options.defines, e))),
       .None => registry
     );
     project_name := match(manifest_opt, .Some(m) => m.name.clone(), .None => String.new());

@@ -5222,17 +5222,17 @@ Integer :: trait(
   BITS : u32,
   where(
     Self <: (
-      Add(Self)(Output := Self),
-      Sub(Self)(Output := Self),
-      Mul(Self)(Output := Self),
-      Div(Self)(Output := Self),
-      Rem(Self)(Output := Self),
-      BitAnd(Self)(Output := Self),
-      BitOr(Self)(Output := Self),
-      BitXor(Self)(Output := Self),
-      BitNot(Output := Self),
-      Shl(u32)(Output := Self),
-      Shr(u32)(Output := Self),
+      Add(Self)(Output :: Self),
+      Sub(Self)(Output :: Self),
+      Mul(Self)(Output :: Self),
+      Div(Self)(Output :: Self),
+      Rem(Self)(Output :: Self),
+      BitAnd(Self)(Output :: Self),
+      BitOr(Self)(Output :: Self),
+      BitXor(Self)(Output :: Self),
+      BitNot(Output :: Self),
+      Shl(u32)(Output :: Self),
+      Shr(u32)(Output :: Self),
       Eq(Self),
       Ord(Self),
       Hash,
@@ -5782,7 +5782,7 @@ impl(
 /// covers all ten. It declares unary `-` (`Neg`), which only the signed half
 /// has.
 SignedInteger :: trait(
-  where(Self <: Neg(Output := Self))
+  where(Self <: Neg(Output :: Self))
 );
 export(SignedInteger);
 impl(i8, SignedInteger());
@@ -10874,15 +10874,15 @@ impl(
         true => {
           raw := match(
             cond(
-              (al > _BOX_MALLOC_ALIGN) => __yo_aligned_alloc(al, (((size_of(T) + al) - usize(1)) / al) * al),
+              (al > _BOX_MALLOC_ALIGN) => __yo_aligned_alloc(al, size_of(T)),
               true => __yo_malloc(size_of(T))
             ),
             .Some(b) => b,
             .None => __yo_panic("Box.new: out of memory")
           );
           // SAFETY: `raw` is a fresh block of at least `size_of(T)` bytes
-          // aligned to `max(16, al)` (the aligned family's size is rounded
-          // up to a multiple of `al`, as C11's `aligned_alloc` requires).
+          // aligned to `max(16, al)`. C11's `aligned_alloc` requires a size
+          // that is a multiple of `al`, and the size of a type is one.
           unsafe(unsafe.cast(addr_of(raw), *usize).*)
         }
       )
@@ -11851,7 +11851,7 @@ export(Iterator);
 /// is its own allocation (plans/backlog/GENERATORS.md §4).
 impl(
   generic(I : ?Sized, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   Box(I),
   Iterator(
     Item : A,
@@ -11874,7 +11874,7 @@ export(CoroutineState);
 /// Coroutine trait — a body that takes a value of type `R` at each resume,
 /// hands out a `Yield` at each `yield`, and ends with a `Return`. A
 /// `coro((first : R) => body)` expression is a value of its own type that
-/// implements it; the bound is spelled `Coroutine(R)(Yield := Y, Return := T)`.
+/// implements it; the bound is spelled `Coroutine(R)(Yield :: Y, Return :: T)`.
 Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
   trait(
     /// The type a `yield` hands out.
@@ -11892,11 +11892,11 @@ export(Coroutine);
 /// recursive coroutine holds its recursive call in a box,
 /// `inner := Box.new(depth(n - 1))`, so that each level's frame is its own
 /// allocation, and `C : ?Sized` makes the erased form
-/// `Box(Dyn(Coroutine(R)(Yield := Y, Return := T)))` one too
+/// `Box(Dyn(Coroutine(R)(Yield :: Y, Return :: T)))` one too
 /// (plans/backlog/COROUTINES.md C11, C12).
 impl(
   generic(C : ?Sized, R : Type, Y : Type, T : Type),
-  where(C <: Coroutine(R)(Yield := Y, Return := T)),
+  where(C <: Coroutine(R)(Yield :: Y, Return :: T)),
   Box(C),
   Coroutine(R)(
     Yield : Y,
@@ -11911,7 +11911,7 @@ impl(
 /// Declares its own `Item`, which is how `next_back`'s signature can name it.
 /// It deliberately carries NO where-clause tying it to `Iterator`: a trait
 /// cannot constrain another trait's associated type to its OWN
-/// (`where(Self <: Iterator(Item := Self.Item))` is rejected — the constraint
+/// (`where(Self <: Iterator(Item :: Self.Item))` is rejected — the constraint
 /// value must be a type, not an associated-type projection of `Self`).
 ///
 /// COHERENCE RULE (not compiler-checked): an impl's `DoubleEndedIterator.Item`
@@ -11944,7 +11944,7 @@ IntoIterator :: trait(
   IntoIter : Type,
   into_iter :
     (fn(self : Self) -> Self.IntoIter),
-  where(Self.IntoIter <: Iterator(Item := Self.Item))
+  where(Self.IntoIter <: Iterator(Item :: Self.Item))
 );
 export(IntoIterator);
 /// FromIterator trait — build `Self` from a sequence of `Self.Elem` values.
@@ -12502,7 +12502,7 @@ derive(generic(I : Type, B : Type, F : Type), where(I <: Clone, F <: Clone), Ite
 derive(generic(I : Type, B : Type, F : Type), where(I <: Copy, F <: Copy), IterMap(I, B, F), Copy);
 impl(
   generic(I : Type, A : Type, B : Type, F : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   where(F <: (FnMut(item : A) -> B)),
   IterMap(I, B, F),
   Iterator(
@@ -12533,7 +12533,7 @@ derive(generic(I : Type, F : Type), where(I <: Clone, F <: Clone), IterFilter(I,
 derive(generic(I : Type, F : Type), where(I <: Copy, F <: Copy), IterFilter(I, F), Copy);
 impl(
   generic(I : Type, A : Type, F : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   where(F <: (FnMut(item : &A) -> bool)),
   IterFilter(I, F),
   Iterator(
@@ -12576,7 +12576,7 @@ derive(generic(I : Type), where(I <: Clone), IterTake(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterTake(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterTake(I),
   Iterator(
     Item : A,
@@ -12606,7 +12606,7 @@ derive(generic(I : Type), where(I <: Clone), IterSkip(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterSkip(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterSkip(I),
   Iterator(
     Item : A,
@@ -12644,7 +12644,7 @@ derive(generic(I : Type), where(I <: Clone), IterEnumerate(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterEnumerate(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterEnumerate(I),
   Iterator(
     Item : Tuple(usize, A),
@@ -12677,8 +12677,8 @@ derive(generic(I : Type, J : Type), where(I <: Clone, J <: Clone), IterZip(I, J)
 derive(generic(I : Type, J : Type), where(I <: Copy, J <: Copy), IterZip(I, J), Copy);
 impl(
   generic(I : Type, J : Type, A : Type, B : Type),
-  where(I <: Iterator(Item := A)),
-  where(J <: Iterator(Item := B)),
+  where(I <: Iterator(Item :: A)),
+  where(J <: Iterator(Item :: B)),
   IterZip(I, J),
   Iterator(
     Item : Tuple(A, B),
@@ -12710,8 +12710,8 @@ derive(generic(I : Type, J : Type), where(I <: Clone, J <: Clone), IterChain(I, 
 derive(generic(I : Type, J : Type), where(I <: Copy, J <: Copy), IterChain(I, J), Copy);
 impl(
   generic(I : Type, J : Type, A : Type),
-  where(I <: Iterator(Item := A)),
-  where(J <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
+  where(J <: Iterator(Item :: A)),
   IterChain(I, J),
   Iterator(
     Item : A,
@@ -12755,7 +12755,7 @@ derive(generic(I : Type, F : Type), where(I <: Clone, F <: Clone), IterTakeWhile
 derive(generic(I : Type, F : Type), where(I <: Copy, F <: Copy), IterTakeWhile(I, F), Copy);
 impl(
   generic(I : Type, A : Type, F : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   where(F <: (FnMut(item : &A) -> bool)),
   IterTakeWhile(I, F),
   Iterator(
@@ -12801,7 +12801,7 @@ derive(generic(I : Type, F : Type), where(I <: Clone, F <: Clone), IterSkipWhile
 derive(generic(I : Type, F : Type), where(I <: Copy, F <: Copy), IterSkipWhile(I, F), Copy);
 impl(
   generic(I : Type, A : Type, F : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   where(F <: (FnMut(item : &A) -> bool)),
   IterSkipWhile(I, F),
   Iterator(
@@ -12845,7 +12845,7 @@ derive(generic(I : Type, B : Type, F : Type), where(I <: Clone, F <: Clone), Ite
 derive(generic(I : Type, B : Type, F : Type), where(I <: Copy, F <: Copy), IterFilterMap(I, B, F), Copy);
 impl(
   generic(I : Type, A : Type, B : Type, F : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   where(F <: (FnMut(item : A) -> Option(B))),
   IterFilterMap(I, B, F),
   Iterator(
@@ -12888,7 +12888,7 @@ derive(generic(I : Type), where(I <: Clone), IterCloned(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterCloned(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := &A)),
+  where(I <: Iterator(Item :: &A)),
   where(A <: Clone),
   IterCloned(I),
   Iterator(
@@ -12912,7 +12912,7 @@ derive(generic(I : Type), where(I <: Clone), IterCopied(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterCopied(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := &A)),
+  where(I <: Iterator(Item :: &A)),
   where(A <: Copy),
   IterCopied(I),
   Iterator(
@@ -12940,7 +12940,7 @@ derive(generic(I : Type, A : Type), where(I <: Clone, A <: Clone), IterPeekable(
 derive(generic(I : Type, A : Type), where(I <: Copy, A <: Copy), IterPeekable(I, A), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterPeekable(I, A),
   /// The next element as a `&` place, without consuming it — Rust's
   /// `Peekable::peek`. Repeated calls return the same element until `next()`
@@ -12957,7 +12957,7 @@ impl(
 );
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterPeekable(I, A),
   Iterator(
     Item : A,
@@ -12985,7 +12985,7 @@ derive(generic(I : Type), where(I <: Clone), IterRev(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterRev(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: DoubleEndedIterator(Item := A)),
+  where(I <: DoubleEndedIterator(Item :: A)),
   IterRev(I),
   Iterator(
     Item : A,
@@ -12998,7 +12998,7 @@ impl(
 /// is what makes `.rev().rev()` the identity.
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterRev(I),
   DoubleEndedIterator(
     Item : A,
@@ -13022,7 +13022,7 @@ derive(generic(I : Type), where(I <: Clone), IterStepBy(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterStepBy(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := A)),
+  where(I <: Iterator(Item :: A)),
   IterStepBy(I),
   Iterator(
     Item : A,
@@ -13066,9 +13066,9 @@ IterFlatten :: (fn(comptime(I) : Type, comptime(J) : Type) -> comptime(Type))(
 );
 impl(
   generic(I : Type, U : Type, B : Type, J : Type),
-  where(I <: Iterator(Item := U)),
-  where(U <: IntoIterator(Item := B, IntoIter := J)),
-  where(J <: Iterator(Item := B)),
+  where(I <: Iterator(Item :: U)),
+  where(U <: IntoIterator(Item :: B, IntoIter :: J)),
+  where(J <: Iterator(Item :: B)),
   IterFlatten(I, J),
   Iterator(
     Item : B,
@@ -14077,7 +14077,7 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> B))
     ) -> IterMap(Self, B, F)
   )(
@@ -14091,7 +14091,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> bool))
     ) -> IterFilter(Self, F)
   )(
@@ -14103,7 +14103,7 @@ impl(
       generic(A : Type),
       self : Self,
       n : usize,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> IterTake(Self)
   )(
     IterTake(Self)(_inner : self, _remaining : n)
@@ -14114,7 +14114,7 @@ impl(
       generic(A : Type),
       self : Self,
       n : usize,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> IterSkip(Self)
   )(
     IterSkip(Self)(_inner : self, _to_skip : n)
@@ -14124,7 +14124,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> IterEnumerate(Self)
   )(
     IterEnumerate(Self)(_inner : self, _index : usize(0))
@@ -14135,8 +14135,8 @@ impl(
       generic(A : Type, J : Type, B : Type),
       self : Self,
       other : J,
-      where(Self <: Iterator(Item := A)),
-      where(J <: Iterator(Item := B))
+      where(Self <: Iterator(Item :: A)),
+      where(J <: Iterator(Item :: B))
     ) -> IterZip(Self, J)
   )(
     IterZip(Self, J)(_left : self, _right : other)
@@ -14148,7 +14148,7 @@ impl(
       self : Self,
       init : Acc,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(acc : Acc, item : A) -> Acc))
     ) -> Acc
   )({
@@ -14175,7 +14175,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> unit))
     ) -> unit
   )({
@@ -14197,7 +14197,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> usize
   )({
     mut(n) := usize(0);
@@ -14221,7 +14221,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> bool))
     ) -> bool
   )({
@@ -14252,7 +14252,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> bool))
     ) -> bool
   )({
@@ -14283,7 +14283,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> bool))
     ) -> Option(A)
   )({
@@ -14314,7 +14314,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> bool))
     ) -> Option(usize)
   )({
@@ -14347,7 +14347,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> Option(A)
   )({
     (mut(latest) : Option(A)) = .None;
@@ -14371,7 +14371,7 @@ impl(
       generic(A : Type),
       self : Self,
       n : usize,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> Option(A)
   )({
     (mut(result) : Option(A)) = .None;
@@ -14403,7 +14403,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(A <: (Add(A), Default))
     ) -> A
   )({
@@ -14428,7 +14428,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(A <: Ord(A))
     ) -> Option(A)
   )({
@@ -14461,7 +14461,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(A <: Ord(A))
     ) -> Option(A)
   )({
@@ -14494,8 +14494,8 @@ impl(
       generic(A : Type, J : Type),
       self : Self,
       other : J,
-      where(Self <: Iterator(Item := A)),
-      where(J <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A)),
+      where(J <: Iterator(Item :: A))
     ) -> IterChain(Self, J)
   )(
     IterChain(Self, J)(_first : self, _second : other, _first_done : false)
@@ -14506,7 +14506,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> bool))
     ) -> IterTakeWhile(Self, F)
   )(
@@ -14518,7 +14518,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> bool))
     ) -> IterSkipWhile(Self, F)
   )(
@@ -14530,7 +14530,7 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> Option(B)))
     ) -> IterFilterMap(Self, B, F)
   )(
@@ -14542,7 +14542,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := &A)),
+      where(Self <: Iterator(Item :: &A)),
       where(A <: Clone)
     ) -> IterCloned(Self)
   )(
@@ -14554,7 +14554,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := &A)),
+      where(Self <: Iterator(Item :: &A)),
       where(A <: Copy)
     ) -> IterCopied(Self)
   )(
@@ -14565,7 +14565,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> IterPeekable(Self, A)
   )(
     IterPeekable(Self, A)(_inner : self, _peeked : Option(A).None)
@@ -14619,7 +14619,7 @@ impl(
       generic(A : Type),
       self : Self,
       n : usize,
-      where(Self <: Iterator(Item := A))
+      where(Self <: Iterator(Item :: A))
     ) -> IterStepBy(Self)
   )({
     if(n == usize(0), {
@@ -14634,9 +14634,9 @@ impl(
       generic(A : Type, U : Type, F : Type, B : Type, J : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> U)),
-      where(U <: IntoIterator(Item := B, IntoIter := J))
+      where(U <: IntoIterator(Item :: B, IntoIter :: J))
     ) -> IterFlatten(IterMap(Self, U, F), J)
   )(
     IterFlatten(IterMap(Self, U, F), J)(_inner : IterMap(Self, U, F)(_inner : self, _f : f), _front : .None)
@@ -14647,8 +14647,8 @@ impl(
     fn(
       generic(A : Type, B : Type, J : Type),
       self : Self,
-      where(Self <: Iterator(Item := A)),
-      where(A <: IntoIterator(Item := B, IntoIter := J))
+      where(Self <: Iterator(Item :: A)),
+      where(A <: IntoIterator(Item :: B, IntoIter :: J))
     ) -> IterFlatten(Self, J)
   )(
     IterFlatten(Self, J)(_inner : self, _front : .None)
@@ -14660,7 +14660,7 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : A) -> Option(B)))
     ) -> Option(B)
   )({
@@ -14693,7 +14693,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(acc : A, item : A) -> A))
     ) -> Option(A)
   )({
@@ -14725,7 +14725,7 @@ impl(
       generic(A : Type, K : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> K)),
       where(K <: Ord(K))
     ) -> Option(A)
@@ -14765,7 +14765,7 @@ impl(
       generic(A : Type, K : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> K)),
       where(K <: Ord(K))
     ) -> Option(A)
@@ -14816,7 +14816,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       compare : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
   )({
@@ -14861,7 +14861,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       compare : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
   )({
@@ -14894,7 +14894,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(A <: (Mul(A), One))
     ) -> A
   )({
@@ -14922,7 +14922,7 @@ impl(
       self : Self,
       comptime(C) : Type,
       pred : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (FnMut(item : &A) -> bool)),
       where(C <: FromIterator)
     ) -> Tuple(C, C)
@@ -14968,7 +14968,7 @@ impl(
       self : Self,
       comptime(CA) : Type,
       comptime(CB) : Type,
-      where(Self <: Iterator(Item := Tuple(A, B))),
+      where(Self <: Iterator(Item :: Tuple(A, B))),
       where(CA <: FromIterator),
       where(CB <: FromIterator)
     ) -> Tuple(CA, CB)

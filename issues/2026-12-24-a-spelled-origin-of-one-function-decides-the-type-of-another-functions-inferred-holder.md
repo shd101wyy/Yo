@@ -56,7 +56,7 @@ By reading: the constructor memo compares type arguments with origins erased (`_
 hit is repaired by `_restamp_instance_origins`, which replaces `type_arguments` alone and keeps the first call's
 `field_types`. Whether the wrong origin comes from there or from the specialization of `Box.new` was not tested.
 
-Same family: `issues/2026-12-08-a-tuple-of-references-spelled-with-self-is-conflated-with-the-same-tuple-over-an-impl-origin.md`.
+Same family: `issues/fixed/2026-12-08-a-tuple-of-references-spelled-with-self-is-conflated-with-the-same-tuple-over-an-impl-origin.md`.
 The state shared between files in general is `issues/check-of-the-tests-directory-leaks-state-between-files.md`.
 
 ## Test

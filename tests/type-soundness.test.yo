@@ -448,8 +448,8 @@ test("soundness: two arguments cannot bind one type parameter to two types", {
 // (`generic(N : usize)`, bound through `Array(T, N)`) is held to the same rule.
 _n_of :: (fn(generic(N : usize), a : Array(u8, N), b : Array(u8, N)) -> usize)(N);
 test("soundness: two arguments cannot bind one length parameter to two lengths", {
-  comptime_expect_error(_n_of([u8(1), u8(2)], [u8(3), u8(4), u8(5)]), "Incompatible types for generic parameter");
-  comptime_expect_error(_n_of([u8(3), u8(4), u8(5)], [u8(1), u8(2)]), "Incompatible types for generic parameter");
+  comptime_expect_error(_n_of([u8(1), u8(2)], [u8(3), u8(4), u8(5)]), "Cannot unify incompatible types");
+  comptime_expect_error(_n_of([u8(3), u8(4), u8(5)], [u8(1), u8(2)]), "Cannot unify incompatible types");
   assert(true, "rejected");
 });
 test("soundness canary: arguments that agree on a type parameter", {
@@ -676,24 +676,24 @@ test("soundness canary: two .map chains at different Item types keep their own I
 });
 // ---------------------------------------------------------------------------
 // plans/archive/ASSOC_TYPE_BINDING_IN_FREE_FN_WHERE.md (Phase 2.6): a free
-// function's `where(I <: Iterator(Item := A))` binds `A` from the argument's
+// function's `where(I <: Iterator(Item :: A))` binds `A` from the argument's
 // impl, a self-referential bound on `A` is judged at that binding, and the
 // blanket combinators can be called on the parameter.
 // ---------------------------------------------------------------------------
-_sound_count :: (fn(generic(I : Type, A : Type), it : I, where(I <: Iterator(Item := A))) -> usize)(
+_sound_count :: (fn(generic(I : Type, A : Type), it : I, where(I <: Iterator(Item :: A))) -> usize)(
   it.fold(usize(0), (n, x) => (n + usize(1)))
 );
-_sound_sum :: (fn(generic(I : Type, A : Type), it : &I, zero : &A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
+_sound_sum :: (fn(generic(I : Type, A : Type), it : &I, zero : &A, where(I <: Iterator(Item :: A)), where(A <: Add(A))) -> A)(
   it.fold(zero.*, (acc, x) => (acc + x))
 );
-_sound_collect :: (fn(generic(I : Type, A : Type), it : &I, where(I <: Iterator(Item := A))) -> ArrayList(A))(
+_sound_collect :: (fn(generic(I : Type, A : Type), it : &I, where(I <: Iterator(Item :: A))) -> ArrayList(A))(
   it.collect(ArrayList(A))
 );
 // `J` is fixed only by `F <: (Fn(item : A) -> J)` and the closure's body.
-_sound_map_all :: (fn(generic(I : Type, A : Type, J : Type, F : Type), it : &I, f : &F, where(I <: Iterator(Item := A)), where(F <: (Fn(item : A) -> J))) -> ArrayList(J))(
+_sound_map_all :: (fn(generic(I : Type, A : Type, J : Type, F : Type), it : &I, f : &F, where(I <: Iterator(Item :: A)), where(F <: (Fn(item : A) -> J))) -> ArrayList(J))(
   it.map(f.*).collect(ArrayList(J))
 );
-_sound_sum_i32 :: (fn(generic(I : Type), it : &I, where(I <: Iterator(Item := i32))) -> i32)(
+_sound_sum_i32 :: (fn(generic(I : Type), it : &I, where(I <: Iterator(Item :: i32))) -> i32)(
   it.fold(i32(0), (acc, x) => (acc + x))
 );
 test("soundness: a free fn binds an associated type from its where-clause", {
@@ -1451,6 +1451,23 @@ test("soundness: a function with an Impl parameter is generic, and no value", {
   g :: _takes_callable;
   assert(g(x => (x + i32(1))) == i32(4), "`::` keeps it generic");
 });
+// The same for a function with a `comptime(...)` parameter
+// (issues/fixed/2026-10-27-a-local-function-value-with-a-comptime-type-parameter-is-called-through-a-c-function-pointer.md).
+_at_type :: (fn(comptime(V) : Type, n : V) -> V)(n);
+_plus :: (fn(comptime(k) : i32, n : i32) -> i32)(n + k);
+test("soundness: a function with a comptime parameter is no run-time value", {
+  comptime_expect_error({
+    h := _at_type;
+  }, "takes `V` at compile time, so only a call makes an instance of it");
+  comptime_expect_error({
+    h := (fn(comptime(k) : i32, n : i32) -> i32)(n + k);
+  }, "takes `k` at compile time");
+  g :: _at_type;
+  p :: _plus;
+  assert((g(i32, i32(3)) == i32(3)) && (p(i32(2), i32(3)) == i32(5)), "`::` keeps it");
+  l :: (fn(comptime(V) : Type, n : V) -> V)(n);
+  assert(l(bool, true), "a literal, too");
+});
 _adder :: (fn(k : i32) -> Impl(Fn(x : i32) -> i32))(x => (x + k));
 test("soundness: a closure value fills no function pointer", {
   comptime_expect_error(_i32_callback(_adder(i32(5))), "Incompatible types");
@@ -1531,7 +1548,7 @@ test("soundness: a generic impl must match its trait's members", {
   comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(Kind : T)), "member \"area\" is not provided and has no default");
   comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(area : (self -> i32(1)))), "member \"Kind\" is not provided and has no default");
   comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(next : (fn(self : &mut Self) -> Option(T))(.None))), "member \"Item\" is not provided and has no default");
-  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(Item := T, next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(Item :: T, next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
   f := _GmFull(bool)(v : true);
   assert((f.area() == i32(7)) && (f.sides() == i32(4)), "a default may be left out");
 });
@@ -1633,4 +1650,67 @@ test("soundness: a bound whose trait names its argument in no member is judged a
   }, "does not implement");
   c := _WhBuf(_WhBoth, usize(3))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2), u8(3)]);
   assert(c.go() == i32(3), "a value argument");
+});
+
+// A compile-time-only field in a counted payload is refused by Yo, not by the C compiler
+// (issues/fixed/2026-10-24-a-ref-object-with-a-compile-time-only-field-emits-invalid-c.md).
+_HoldsType :: struct(x : Type);
+comptime_expect_error(Rc.new(_HoldsType(x : i32)), "a cell's payload is a run-time value");
+// An impl whose `where` fails for a receiver is not selected, and another one for it wins
+// (issues/fixed/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md).
+_WhichWrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), where(T <: Clone), _WhichWrap(T), which : (fn(self : &Self) -> i32)(i32(1)));
+_NotClone :: struct(n : i32);
+impl(_WhichWrap(_NotClone), which : (fn(self : &Self) -> i32)(i32(2)));
+test("an impl whose where clause fails is not selected", {
+  w := _WhichWrap(_NotClone)(v : _NotClone(n : i32(1)));
+  assert(w.which() == i32(2), "the impl for this receiver");
+});
+// A bound over a number is judged at the number the receiver has
+// (issues/fixed/2026-12-30-a-where-bound-whose-trait-takes-a-number-is-not-judged-at-the-call.md).
+impl(generic(G : Type, N : usize), where(G <: _WhCap(N)), _WhBuf(G, N), _WhGo(go : (self -> (self.g.cap() + i32(1000)))));
+_WhWrap :: (fn(comptime(G) : Type, comptime(N) : usize) -> comptime(Type))(struct(g : G, a : Array(u8, N)));
+impl(generic(G : Type, N : usize), _WhWrap(G, N), _WhCap(N)(cap : (self -> (i32(N) + i32(70)))));
+impl(generic(T : Type), Rc(T), _WhCap(usize(5))(cap : (self -> i32(5))));
+test("soundness: a bound over a number is judged at the number", {
+  comptime_expect_error({
+    b := _WhBuf(_WhBoth, usize(2))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2)]);
+    b.go();
+  }, "has it only for `where(G <: _WhCap(N))`, which _WhBoth does not meet");
+  comptime_expect_error({
+    b := _WhBuf(_WhBoth, usize(2))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2)]);
+    _wh_go(&b);
+  }, "does not implement");
+  c := _WhBuf(_WhBoth, usize(3))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2), u8(3)]);
+  assert(_wh_go(&c) == i32(1003), "through a bound");
+  w := _WhBuf(_WhWrap(i32, usize(2)), usize(2))(g : _WhWrap(i32, usize(2))(g : i32(0), a : [u8(1), u8(2)]), a : [u8(1), u8(2)]);
+  assert(w.go() == i32(72), "a generic impl at its own number");
+  comptime_expect_error({
+    b := _WhBuf(_WhWrap(i32, usize(2)), usize(3))(g : _WhWrap(i32, usize(2))(g : i32(0), a : [u8(1), u8(2)]), a : [u8(1), u8(2), u8(3)]);
+    b.go();
+  }, "has it only for `where(G <: _WhCap(N))`");
+  r := _WhBuf(Rc(i32), usize(5))(g : Rc.new(i32(1)), a : [u8(1), u8(2), u8(3), u8(4), u8(5)]);
+  assert(r.go() == i32(5), "a generic impl at one number");
+});
+// A generic impl owes what its trait asks of `Self`, as a concrete one does
+// (issues/fixed/2026-12-23-a-generic-impl-is-not-checked-against-its-traits-bound-on-self.md).
+_SbA :: trait(sb_a : (fn(self : &Self) -> i32));
+_SbB :: trait(sb_b : (fn(self : &Self) -> i32), where(Self <: _SbA));
+_SbNone :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbSome :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbUnder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbOpen :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbSized :: (fn(comptime(N) : usize) -> comptime(Type))(struct(a : Array(u8, N)));
+impl(generic(T : Type), _SbSome(T), _SbB(sb_b : (self -> (self.sb_a() + i32(1)))));
+impl(generic(T : Type), _SbSome(T), _SbA(sb_a : (self -> i32(1))));
+impl(generic(T : Type), where(T <: _SbA), _SbUnder(T), _SbB(sb_b : (self -> self.sb_a())), _SbA(sb_a : (self -> (self.v.sb_a() + i32(10)))));
+impl(generic(T : Type), where(T <: _SbA), _SbOpen(T), _SbA(sb_a : (self -> i32(1))));
+test("soundness: a generic impl is judged against its trait's bound on Self", {
+  comptime_expect_error(impl(generic(T : Type), _SbNone(T), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  comptime_expect_error(impl(generic(N : usize), _SbSized(N), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  comptime_expect_error(impl(generic(T : Type), _SbOpen(T), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  s := _SbSome(bool)(v : true);
+  assert(s.sb_b() == i32(2), "the impl that answers it stands below");
+  u := _SbUnder(_SbSome(bool))(v : _SbSome(bool)(v : true));
+  assert(u.sb_b() == i32(11), "both under one where");
 });

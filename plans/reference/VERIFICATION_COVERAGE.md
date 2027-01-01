@@ -9,7 +9,7 @@ CI runs over the same fixtures, so this page has a column for each. A clause tha
 `unchecked`, and no build proves it. From step KE the builds remove a proved check when asked to. That is a
 target, not a promise.
 
-**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 28 proved.
+**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 30 proved.
 
 ## What "proved" means
 
@@ -24,9 +24,10 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
 - **the kernel**, which says yes or no to a proof;
 - **the compiler that prints the C, the C compiler, and the machine**;
 - **C functions, and a function marked `assumed()`.** What they state is believed;
-- **code inside `unsafe(...)`, for memory safety.** A write outside the memory it was given makes every statement about the
-  program void. A proof does not trust it for which names are one place: a call that may write through a raw pointer
-  is taken to write everything that was ever lent.
+- **code inside `unsafe(...)`, for memory safety.** A write to dead memory or outside the memory it was given, a value that is none of
+  its type, a data race and a signal handler that writes what the interrupted code keeps make every statement about the program void. A proof does not trust it for which names are one place: a call
+  is taken to write everything that was ever lent, unless each statement that it can reach is one of those known to write only what
+  the arguments lend ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) §11.3, "Raw pointers").
 
 "Proved" never means:
 
@@ -34,7 +35,10 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
 - **The program ends.** A function that loops for ever satisfies every `ensures`. Only a proved `decreases` speaks
   of ending.
 - **The program never stops early.** An overflow, a failed allocation and a `panic` end the process, and the proof
-  is about calls that return. A check that is itself proved is the exception: it never fires.
+  is about calls that return. A check that is itself proved is the exception: it never fires. To have the place of a `panic`
+  proved unreachable, write `assert(false, "…")` there (OPT-4).
+- **What other threads do is covered.** A proof is about one call in one thread. It assumes nothing of a place that another
+  thread may write, so it proves nothing about one either (THR-1, THR-2).
 - **It is fast, small, or free of deadlocks.** No clause can say so.
 
 And "not proved" does not mean wrong. If the clause can run, its check stays in the program and stops it when the
@@ -71,7 +75,7 @@ clauses are still checked at run time), `assumed` (believed), `not tested`, `non
 | `K5` | The search passes after the first two: small helper functions, bit operations and products, quantified facts. They raise the count release by release |
 | `K6` | Parity with Z3's record. Only then is a clause that cannot run proved or the build fails. Planned for v0.3.4 |
 | `S7` | Proved by default, and the constructs it needs ([`PROVED_BY_DEFAULT`](../backlog/PROVED_BY_DEFAULT.md) PD1). After K6, planned for v0.3.8 |
-| `L6` | Bodies that suspend, once their frames are built in the compiler's IR ([`LOWERED_IR`](../backlog/LOWERED_IR.md)). Then as a call |
+| `L6` | Clauses about what a suspended body gives and is sent. The checks inside such a body are asked in the builds: over a wait it keeps what it knows of its own locals, and nothing of what others can reach |
 | `PROVEN_CORE` | A separate plan. The step that would show this (P4) is outside 0.3.x ([`PROVEN_CORE`](../backlog/PROVEN_CORE.md)) |
 | `no plan`, `never`, `done` | Nobody has planned it; the answer is `cannot`; the compiler does it today |
 
@@ -173,7 +177,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | OWN-1 | can | No use after a move, no dangling or conflicting borrow, in safe code | no clause needed | decided: `tests/ref-borrow-invalidation.test.yo`, `tests/move-only.test.yo` | none | none | done | The borrow checker does this, not the prover. A hole in it is a bug (S1, `issues/`) |
 | OWN-2 | can | What a call did to a `&mut` argument | `ensures(r == (n + i32(2)))` after two calls | runs: `cli/contracts-runtime-old-ensures` | proved: `valid/inout-call-old.yo#twice_bumped`, `prove-yir/contracts.yo#raised` | proved: `valid/inout-call-old.yo#twice_bumped` | KR | |
 | OWN-3 | can | What a call left alone | no clause needed | no clause | proved: `valid/frame-owned-list-survives-a-call.yo#probe` | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | KR | Holds for a value the call was not passed. Not for a shared cell: OWN-5. In a build, what is behind a reference is not known after a call that may write through a raw pointer, whatever the call was passed (`valid/frame-transitive.yo#probe_quiet`) |
-| OWN-4 | not yet | A function that returns a reference | `ensures(r.* > i32(0))` | runs: `cli/contracts-runtime-reference-result` | none | refused: `internal/verifier-negative.test.yo#a call whose result may keep a` | KR | Refused only where the result may keep a `&mut` parameter's borrow |
+| OWN-4 | not yet | A function that returns a reference | `ensures(r.* > i32(0))` | runs: `cli/contracts-runtime-reference-result` | proved: `prove-yir/returns.yo#first_of` | refused: `internal/verifier-negative.test.yo#a call whose result may keep a` | KR | CI: refused only where the result may keep a `&mut` parameter's borrow |
 | OWN-5 | not yet | The value inside a `Box`, `Rc`, `Arc`, `Cell` or `RefCell` | `ensures(c.*.with(v => v.*) == i32(0))` | runs: not tested | runs: `valid/frame-boundary-cell-handle.yo#probe`, `valid/frame-boundary-cell-global.yo#probe` | refused: `valid/frame-boundary-cell-handle.yo#probe`, `valid/frame-boundary-cell-global.yo#probe` | S7 | A call that gets a handle by `&` can change the cell |
 
 ## Suspending code and threads
@@ -185,9 +189,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | SUS-3 | not yet | How many items come | none | no clause | none | none | no plan | A step clause speaks of one step |
 | ASY-1 | not yet | What an async function asks of its caller | `requires(n > i32(0))` | runs: not tested | none | not tested | L6 | |
 | ASY-2 | not yet | What an awaited future gives | `ensures(io.await(r) > n)` | refused: not tested | none | none | no plan | Put the clause on an ordinary function that the async body calls |
-| ASY-3 | not yet | The checks inside an async body | no clause needed | guard: not tested | none | not tested | L6 | |
+| ASY-3 | not yet | The checks inside an async body | no clause needed | guard: not tested | proved: `prove-yir/waits.yo#own_values.async` | not tested | KR | What an `await` gives is any value, and so is a global, or a place whose address the body gave away, after it |
 | THR-1 | not yet | A function's own clauses, when a thread runs it | `ensures(r > n)` | runs: not tested | none | not tested | KR | Nothing will be known of what `join` returns |
-| THR-2 | not yet | Data that threads share | `ensures(m.with_lock(v => v.*) > i32(1))` | runs: not tested | none | not tested | no plan | Another thread may change it right after the check. There is no clause for what a lock guards |
+| THR-2 | not yet | Data that threads share | `ensures(m.with_lock(v => v.*) > i32(1))` | runs: not tested | runs: `prove-yir/shared.yo#locked_twice_wrong`, `prove-yir/shared.yo#read_twice_wrong` | not tested | no plan | Another thread may change it right after the check. There is no clause for what a lock guards |
 | THR-3 | can | No data race in safe code | no clause needed | decided: `tests/send-sync.test.yo`, `cli/check-spawn-reaches-non-send-global-rejected` | none | none | done | By `Send` and `Sync`, not by the prover |
 | THR-4 | cannot | No deadlock; a waiting task runs again; the order of tasks | none | no clause | none | none | never | By design: a clause speaks of one moment in one call. One case is caught at run time: a thread that locks its own mutex again |
 
@@ -196,9 +200,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | FFI-1 | cannot | A contract on a C function | `requires(x > i32(0))` on an `extern` | refused: `invalid/contract-on-c-include.yo` | none | none | never | In principle: there is no Yo body to prove. Write it on the Yo function around the call |
-| FFI-2 | cannot | What a C function does | `ensures(r >= i32(0))` on the function around it | runs: not tested | none | none | never | In principle, as FFI-1. The clause around it is checked at run time |
+| FFI-2 | cannot | What a C function does | `ensures(r >= i32(0))` on the function around it | runs: not tested | runs: `prove-yir/shared.yo#from_c_wrong` | none | never | In principle, as FFI-1. The clause around it is checked at run time |
 | FFI-3 | cannot | Code inside `unsafe(...)` | `requires(unsafe(p.*) > i32(0))` | runs: not tested | none | none | never | By decision D15 of `DEFAULT_ON_VERIFICATION`: such a function keeps its contract as run-time checks |
-| FFI-4 | cannot | A function marked `assumed()` | `ensures(r >= i32(0)), assumed()` | runs: not tested | none | assumed: `valid/assumed-body.yo#assumed_double` | never | By request: the mark says "believe this" |
+| FFI-4 | cannot | A function marked `assumed()` | `ensures(r >= i32(0)), assumed()` | runs: not tested | none | assumed: `valid/assumed-body.yo#assumed_double` | never | By request: the mark says "believe this". The builds' prover believes nothing: a clause that can run is a check of that function, and a caller uses it because the call has passed it; one that cannot run is no premise (`prove-yir/shared.yo#believed_wrong`) |
 | IO-1 | not yet | A function that reads, writes or connects | `ensures(r.is_ok())` | runs: not tested | none | not tested | KR | Nothing will be known of what the call gives, so both `.Ok` and `.Err` must fit the clause |
 | IO-2 | cannot | What a file, the network, the clock or a user gives | none | no clause | none | none | never | In principle: it is not in the program. Check the input, and state what the checked value satisfies |
 | MEM-1 | cannot | An allocation succeeds | none | guard: `cli/global-allocator-tlsf-oom` | none | none | never | A failed one ends the process |

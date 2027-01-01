@@ -48,3 +48,11 @@ Accepted: the closure's result carries `x` of `main` through the `&x` capture, t
 ## Test
 
 With the fix: this program as a positive test beside the closure-capture tests (`tests/closure_capture_list.test.yo`) and a corpus row beside `async-captures-ref-param`.
+
+## Checked again (2027-01-01, v0.2.99 batch)
+
+Still refused, now with E0923 by the loan-facts pass (rule N1): "Cannot return
+`x` from this closure: it is reached through a capture, ...". The tree checker
+refuses it too (E0912), so its removal alone does not accept the program;
+accepting it needs a change of the pass (`src/evaluator/loans/`). The
+reproducer is now spelled with today's `Future(unit)` and `io.await(f)`.

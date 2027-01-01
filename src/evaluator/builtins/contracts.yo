@@ -110,14 +110,13 @@
 { HashSet } :: import("std/collections/hash-set");
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code, primary_diagnostic_code, YoError } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM, with_std_directory } :: import("../../diagnostics.yo");
-{ display_module_path, canonical_module_path, debug_knob, canonical_module_file, row_in_text, is_std_module_key, PRELUDE_MODULE_KEY } :: import("../../utils.yo");
+{ display_module_path, debug_knob, canonical_module_file, row_in_text, is_std_module_key, PRELUDE_MODULE_KEY, canonical_module_path } :: import("../../utils.yo");
 { find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
-{ assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, scope_variables, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -125,7 +124,6 @@
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `HashSet(String)` (1 use)
-_c_len_2 :: (fn(s : &HashSet(String)) -> usize)(s.len());
 /// Evaluate any of the no-op contract markers (`requires` / `ensures` /
 /// `assumed` in expression position). Each argument is evaluated
 /// (so expression-level errors surface), but the call itself returns `unit`.
@@ -243,14 +241,6 @@ set_verifier_walks :: (fn(on : bool, ensures(g_verifier_walks == on)) -> unit)({
 /// `specialized_base_of`'s table (declared here, early: the erased-fn call rules
 /// above its accessors reach it).
 (g_specialized_base : RefCell(HashMap(FuncId, FuncId))) = RefCell(HashMap(FuncId, FuncId)).new(HashMap(FuncId, FuncId).new());
-/// Declared HERE, above `set_verify_target_paths`, which resets it (a runtime
-/// global must be bound before the first definition that reaches it).
-/// 5b container bounds elision
-/// (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md): a subscript node
-/// in a verify-mode target file → the specialized `IndexUnchecked`
-/// `index_unchecked` method of its receiver. Codegen calls it instead of
-/// `index` only when the node's `index-in-bounds` site is proved.
-(g_index_unchecked_twins : RefCell(HashMap(ExprId, EvalValue))) = RefCell(HashMap(ExprId, EvalValue)).new(HashMap(ExprId, EvalValue).new());
 /// A package `yo build` proves: its root and the roots under it that are
 /// not its own (std, the dependency store), all canonical.
 VerifyPackage :: struct(root : String, excluded : ArrayList(String));
@@ -282,11 +272,6 @@ set_verify_target_paths :: (fn(paths : &ArrayList(String)) -> unit)({
   g_verify_target_paths.with_mut({ paths_owned }(xs) => for(&paths_owned, p => {
     _ := xs.insert(p.clone());
   }));
-  // A new verification recording starts: forget the previous compile's
-  // container twins (watch rounds). Unlike the proved-site table, which
-  // `_run_contract_verification` clears AFTER evaluation, twins are recorded
-  // DURING evaluation, so they reset here.
-  g_index_unchecked_twins.with_mut(m => m.clear());
   ()
 });
 _is_verify_target :: (fn(module_path : &String) -> bool)({
@@ -305,8 +290,10 @@ _is_verify_target :: (fn(module_path : &String) -> bool)({
   g_verify_target_memo.with_mut({ memo_key, found }(m) => m.insert(memo_key, found));
   found
 });
+/// The number of its elements, for a clause.
+_path_count :: (fn(s : &HashSet(String), ensures(n == s.len())) -> (n : usize))(s.len());
 /// Does the current recording prove a module of std?
-verifies_a_std_module :: (fn(ensures(!proves || g_verify_package.with(pk => pk.is_some()) || (g_verify_target_paths.with(_c_len_2) > usize(0)))) -> (proves : bool))(
+verifies_a_std_module :: (fn(ensures(!proves || g_verify_package.with(pk => pk.is_some()) || (g_verify_target_paths.with(_path_count) > usize(0)))) -> (proves : bool))(
   g_verify_target_paths.with(xs => xs.iter().any(p => is_std_module_key(canonical_module_path(p)))) || _is_verify_target(&String.from(PRELUDE_MODULE_KEY))
 );
 /// Is the module at `module_path` (any spelling) one of package `p`'s own:
@@ -2592,108 +2579,6 @@ VerifyTask :: struct(
 );
 derive(VerifyTask, Clone);
 (g_verify_tasks : RefCell(ArrayList(VerifyTask))) = RefCell(ArrayList(VerifyTask)).new(ArrayList(VerifyTask).new());
-// ============================================================================
-// Proved guard sites (5b: plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §4.1)
-// ============================================================================
-// The verifier records here each runtime guard it PROVED can never fire and
-// that passed the §5.1 filter; codegen's guard emitters ask
-// `guard_site_is_proved` before splicing their helper. The table lives in the
-// evaluator (beside the task registry) so neither codegen nor the evaluator
-// imports `src/verifier/`. It is filled and drained within one compile.
-/// One proved guard site. The node id is the trust key; the position is a
-/// cross-check against node-id aliasing (the single-expression begin shares
-/// its tail's id). `row`/`column` are 0-based like the token.
-ProvedGuardSite :: struct(
-  node_id : ExprId,
-  module : String,
-  row : usize,
-  column : usize,
-  /// The obligation label: `divisor-nonzero`, `shift-in-width`,
-  /// `index-in-bounds`.
-  class : String
-);
-derive(ProvedGuardSite, Clone);
-(g_proved_guard_sites : RefCell(HashMap(ExprId, ArrayList(ProvedGuardSite)))) = RefCell(HashMap(ExprId, ArrayList(ProvedGuardSite))).new(HashMap(ExprId, ArrayList(ProvedGuardSite)).new());
-/// Node ids whose guard codegen elided (a set: multi-pass emission may ask
-/// twice for one node).
-(g_elided_guard_nodes : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-record_proved_guard_site :: (fn(site : &ProvedGuardSite) -> unit)({
-  // Taken out and stored back (the stored list is not the one `get`
-  // hands out once collections are values); owned captures for the by-value
-  // callback.
-  pgs_key := site.node_id.clone();
-  existing := match(g_proved_guard_sites.with_mut({ pgs_key }(m) => m.remove(&pgs_key)), .Some(l) => l, .None => ArrayList(ProvedGuardSite).new());
-  existing.push(site.clone());
-  pgs_key2 := site.node_id.clone();
-  g_proved_guard_sites.with_mut({ pgs_key2, existing }(m) => m.insert(pgs_key2, existing));
-  ()
-});
-/// Drop every recorded site and the elision count (the start of a compile).
-clear_proved_guard_sites :: (fn() -> unit)({
-  g_proved_guard_sites.with_mut(m => m.clear());
-  g_elided_guard_nodes.with_mut(s => s.clear());
-  ()
-});
-record_index_unchecked_twin :: (fn(node_id : ExprId, twin : &EvalValue) -> unit)({
-  twin_owned := Rc.clone(twin.*);
-  g_index_unchecked_twins.with_mut({ node_id, twin_owned }(m) => m.insert(node_id, twin_owned));
-  ()
-});
-/// Drop the twin recorded for `node_id`: a subscript promoted to `IndexMut`
-/// without an unchecked-write twin keeps its checked `index_mut`.
-forget_index_unchecked_twin :: (fn(node_id : ExprId) -> unit)({
-  _ftw := g_index_unchecked_twins.with_mut(m => m.remove(&node_id));
-  ()
-});
-index_unchecked_twin_of :: (fn(node_id : ExprId) -> Option(EvalValue))(
-  g_index_unchecked_twins.with(m => m.get(&node_id).cloned())
-);
-/// How many distinct guards codegen elided since the last clear.
-elided_guard_count :: (fn() -> usize)(
-  g_elided_guard_nodes.with(_c_len_2)
-);
-/// Did a proof record exactly this node, this class, and this node's own
-/// canonical position? Any mismatch is `false`.
-_guard_site_recorded :: (fn(expr : &AstExpr, class : &(str, static)) -> bool)(
-  match(
-    // The value list is taken by remove-style clone: get copies it (B8).
-    g_proved_guard_sites.with({ expr : &expr.* }(m) => m.get(ast_expr_id(expr)).cloned()),
-    .Some(sites) => {
-      tok := ast_expr_token(expr);
-      canon := canonical_module_path(&tok.*.module_path.*);
-      (i : usize) = usize(0);
-      while(i < sites.len(), {
-        gs := sites(i).clone();
-        if((gs.class == class) && (gs.module == canon) && (gs.row == usize(tok.*.row)) && (gs.column == usize(tok.*.column)), {
-          return(true);
-        });
-        i = (i + usize(1));
-      });
-      false
-    },
-    .None => false
-  )
-);
-/// May codegen emit `expr`'s `class` guard as the raw operation? Counts the
-/// elision when it answers yes.
-guard_site_is_proved :: (fn(expr : &AstExpr, class : &(str, static)) -> bool)({
-  if(_guard_site_recorded(expr, class), {
-    eg_key := `${ast_expr_id(expr).to_string()}/${class}`;
-    g_elided_guard_nodes.with_mut({ eg_key }(s) => s.insert(eg_key));
-    return(true);
-  });
-  false
-});
-/// The same for a guard that needs TWO proofs (the signed division guard:
-/// `divisor-nonzero` and `div-no-overflow`). One guard, counted once.
-guard_site_pair_is_proved :: (fn(expr : &AstExpr, class_a : &(str, static), class_b : &(str, static)) -> bool)({
-  if(_guard_site_recorded(expr, class_a) && _guard_site_recorded(expr, class_b), {
-    eg_key := `${ast_expr_id(expr).to_string()}/${class_a}+${class_b}`;
-    g_elided_guard_nodes.with_mut({ eg_key }(s) => s.insert(eg_key));
-    return(true);
-  });
-  false
-});
 /// V5 honest diagnostics: when a verify-target function's definition-time
 /// body trial SWALLOWS an error (E0902/E0401 class — the load continues,
 /// the body never gets ExprInfo), the real message is recorded here keyed
@@ -5504,8 +5389,8 @@ strip_proved_ensures_asserts :: (
                   // The body is not rewritten: its statement list is the
                   // payload of the call's `Rc` (V4), shared with every holder
                   // of this function and read-only through the handle
-                  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 46). The emitters
-                  // leave a recorded statement out (`emitted_block_statements`).
+                  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 46). The lowering
+                  // leaves a recorded statement out (`is_stripped_statement`).
                   if(proved_here && !is_stripped_statement(ast_expr_id(&arg)), {
                     note_stripped_statement(ast_expr_id(&arg));
                     stripped = (stripped + usize(1));
@@ -5705,6 +5590,19 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
 requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, false)
 );
+/// Why the call `call` of `assert` cannot run, by the rule of an `ensures`: its
+/// predicate or its message mentions something verification-only. It is one check:
+/// no part of it runs then.
+why_assert_cannot_run :: (fn(call : &AstExpr, table : &ExprInfoTable, ensures(!ast_expr_is_atom(call) || why.is_none())) -> (why : Option(String)))(
+  match(
+    call,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      for(args, a => match(_why_unrun(a, table, true), .Some(why) => return(.Some(why)), .None => ()));
+      .None
+    },
+    Rc(.Atom(..)) => .None
+  )
+);
 /// E0956 for the first of `requires_exprs` that carries a message and cannot
 /// run (`checkable`, empty for a `lemma` or a law, which never does): nothing
 /// would print it.
@@ -5796,49 +5694,43 @@ _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
   (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_ACCEPTS) || (name.* == BF_COMPLETES) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
+  _why_unrun(pred, table, allow_old).is_none()
+);
+/// Why `pred` cannot run: the first verification-only thing it mentions.
+_why_unrun :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool, ensures(match(&why, .Some(w) => !w.is_empty(), .None => true))) -> (why : Option(String)))(
   match(
     pred,
     Rc(.Atom(..)) => match(
       expr_info_table_get(table, ast_expr_id(pred)),
       .Some(ai) => match(
         ai.value(),
-        .Some(Rc(.FuncVal(afv, _))) => !is_erased_fn(afv.*.func_id.clone()),
-        // A ghost binding has no storage. Only a loop's `invariant` can name one:
-        // a signature's clause stands outside the body that binds it.
-        _ => match(find_variable_in_env(&ai.env(), &ast_expr_text(pred).*), .Some(v) => !v.*.is_ghost_binding(), .None => true)
+        .Some(Rc(.FuncVal(afv, _))) => if(is_erased_fn(afv.*.func_id.clone()), .Some(_never_runs(&ast_expr_text(pred).*)), .None),
+        // A ghost binding has no storage. A loop's `invariant` and an `assert` can
+        // name one: a signature's clause stands outside the body that binds it.
+        _ => match(
+          scope_variables(ast_expr_id(pred), &ai.env(), &ast_expr_text(pred).*).last().cloned(),
+          .Some(v) => if(v.*.is_ghost_binding(), .Some(`\`${ast_expr_text(pred).*}\` is a ghost name`), .None),
+          .None => .None
+        )
       ),
-      .None => true
+      .None => .None
     ),
     Rc(.FnCall(_, head, Rc(args), _, _)) => {
       if(ast_expr_is_atom(&head.*), {
         hn := ast_expr_text(&head.*).*.clone();
-        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn), {
-          return(false);
-        });
-        // A `logic` function or a `lemma` defined anywhere in this module,
-        // forced yet or not.
-        if(is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
-          return(false);
+        // The last: a `logic` function or a `lemma` defined anywhere in this
+        // module, forced yet or not.
+        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn) || is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
+          return(.Some(_never_runs(&hn)));
         });
       });
-      if(!_contract_clause_runs(&head.*, table, allow_old), {
-        return(false);
-      });
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        match(
-          args.get(i).cloned(),
-          .Some(a) => if(!_contract_clause_runs(&a, table, allow_old), {
-            return(false);
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      true
+      match(_why_unrun(&head.*, table, allow_old), .Some(w) => return(.Some(w)), .None => ());
+      for(args, a => match(_why_unrun(a, table, allow_old), .Some(w) => return(.Some(w)), .None => ()));
+      .None
     }
   )
 );
+_never_runs :: (fn(name : &String, ensures(!why.is_empty())) -> (why : String))(`\`${name.*}\` never runs`);
 /// `VerifyTask.requires_enforced` for a task's requires, mirroring what
 /// `wrap_function_body_with_contracts` splices: in every mode a
 /// runtime-checkable requires is asserted at entry, and nothing in erased
@@ -7020,21 +6912,13 @@ export(
   evaluated_spec_for_verify,
   body_is_a_definition,
   requires_is_runtime_checkable,
+  why_assert_cannot_run,
   reject_message_of_unrun_requires,
   requires_names_runtime_value,
   requires_runtime_names,
   ensures_is_runtime_checkable,
   requires_enforced_flags,
   ensures_spliced_flags,
-  ProvedGuardSite,
-  record_proved_guard_site,
-  clear_proved_guard_sites,
-  elided_guard_count,
-  guard_site_is_proved,
-  guard_site_pair_is_proved,
-  record_index_unchecked_twin,
-  index_unchecked_twin_of,
-  forget_index_unchecked_twin,
   evaluate_seq_unit,
   evaluate_seq_of,
   evaluate_produced,

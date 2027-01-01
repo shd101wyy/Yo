@@ -1,0 +1,202 @@
+//! The trait a member of a type parameter comes from, and that trait as the
+//! environment of a specialization binds its arguments.
+//!
+//! A generic body is evaluated once over its type parameters and once for each
+//! use. Over the parameters, `X.K` and `x.m()` have the bounds of `X` to say
+//! which trait has the member. For a use, `X` is a type that may have a member
+//! of that name from another trait too, so the first evaluation notes the
+//! trait at the member's place in the source.
+//!
+//! The registrations of a type's members are kept by name; the lookups here
+//! take one trait's.
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+{ RefCell } :: import("std/sync/refcell");
+{ Token } :: import("../../token.yo");
+{ Environment, find_variable_in_env } :: import("../../env.yo");
+{ TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
+{ is_type_variable, get_all_some_types, value_parameter_names, resolve_cell_chain } :: import("../../types/utils.yo");
+{ subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
+{ get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
+{ lookup_trait_type_args, lookup_trait_ctor_fid, lookup_trait_instance, lookup_trait_value_args } :: import("../../expr-info.yo");
+{ MethodEntry, type_id_or_empty, bound_method_site, site_in_default, assoc_type_registry_key, get_type_trait_methods_by_name, get_assoc_type_entries } :: import("../values/type-trait-methods.yo");
+/// The type that the innermost binding of `name` in `env` holds.
+_type_bound_to_name :: (fn(name : &String, env : &Environment, ensures(r.is_none() || find_variable_in_env(env, name).is_some())) -> (r : Option(TypeValue)))(
+  match(
+    find_variable_in_env(env, name),
+    .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(resolve_cell_chain(&t)), _ => Option(TypeValue).None),
+    .None => Option(TypeValue).None
+  )
+);
+/// The text of the integer that the innermost binding of `name` in `env` holds: `4`
+/// for the `N` of a specialization at `Array(u8, 4)`.
+_value_bound_to_name :: (fn(name : &String, env : &Environment, ensures(r.is_none() || find_variable_in_env(env, name).is_some())) -> (r : Option(String)))(
+  match(
+    find_variable_in_env(env, name),
+    .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.IntLit(raw))) => Option(String).Some(integer_argument_text(&raw)), _ => Option(String).None),
+    .None => Option(String).None
+  )
+);
+/// The trait `tid` as `env` binds its arguments: the bound `Gate(I)` is
+/// `Gate(bool)` in a specialization at `I := bool`. `tid` itself when it has no
+/// open argument, or names no instance here. `by_name`: a parameter that `env`
+/// binds without its identity is found by its name (`g_bound_sites_by_name`).
+trait_id_in_env :: (fn(tid : &String, env : &Environment, by_name : bool, ensures(lookup_trait_type_args(tid).is_some() || (r == tid.*))) -> (r : String))({
+  args := match(lookup_trait_type_args(tid), .Some(a) => a, .None => return(tid.clone()));
+  ctor := match(lookup_trait_ctor_fid(tid), .Some(c) => c, .None => return(tid.clone()));
+  mut(s) := subst_new();
+  mut(values) := no_value_bindings();
+  for(&args, a => {
+    somes := get_all_some_types(a);
+    for(
+      &somes,
+      v => match(
+        v,
+        Rc(.SomeT({ name : n, frame_level : l })) => {
+          (bound : TypeValue) = get_value_of_some_type_from_env(env, v);
+          if(is_type_variable(&bound) && by_name, {
+            bound = _type_bound_to_name(n, env).unwrap_or(bound);
+          });
+          if(!is_type_variable(&bound), {
+            subst_add(&mut s, &n.*, l.*, &bound);
+          });
+        },
+        _ => ()
+      )
+    );
+    // A value parameter has no identity beside its name.
+    if(by_name, {
+      value_names := value_parameter_names(a, true);
+      for(
+        &value_names,
+        n => match(
+          _value_bound_to_name(n, env),
+          .Some(text) => {
+            values.names.push(n.clone());
+            values.texts.push(text);
+          },
+          .None => ()
+        )
+      );
+    });
+  });
+  bound_args := ArrayList(TypeValue).new();
+  for(&args, a => bound_args.push(substitute(&mut s, a)));
+  lookup_trait_instance(&trait_instance_key(&ctor, &bound_args, &lookup_trait_value_args(tid), &values)).unwrap_or(tid.clone())
+});
+/// Every type variable in the arguments of the traits `tids` is what `env` binds
+/// its name to, and no name of a value parameter in them has a value there: the
+/// binding that has one hides the parameter.
+trait_args_named_in :: (fn(tids : &ArrayList(String), env : &Environment, ensures(!tids.is_empty() || r)) -> (r : bool))({
+  (all : bool) = true;
+  for(tids, tid => {
+    args := lookup_trait_type_args(tid).unwrap_or(ArrayList(TypeValue).new());
+    for(&args, a => {
+      somes := get_all_some_types(a);
+      for(
+        &somes,
+        v => match(
+          v,
+          Rc(.SomeT({ id, name })) => {
+            all = (
+              all && match(_type_bound_to_name(name, env), .Some(Rc(.SomeT({ id : bid }))) => (bid == id.*), _ => false)
+            );
+          },
+          _ => ()
+        )
+      );
+      all = (
+        all && value_parameter_names(a, true).iter().all({ env }(n) => _value_bound_to_name(n, env).is_none())
+      );
+    });
+  });
+  all
+});
+/// Every registration of `label` for `t`: the exact instantiation's and those
+/// under the plain type id.
+all_member_entries :: (fn(t : &TypeValue, label : &String, ensures(entries.len() >= get_assoc_type_entries(t, label).len())) -> (entries : ArrayList(MethodEntry)))({
+  exact := assoc_type_registry_key(t);
+  plain := type_id_or_empty(t);
+  mut(entries) := get_type_trait_methods_by_name(&exact, label);
+  if(plain != exact, {
+    for(get_type_trait_methods_by_name(&plain, label), m => entries.push(m));
+  });
+  entries
+});
+/// The member `label` that an impl of the trait `trait_id` registered for `t`.
+/// A generic impl's member carries the id of the trait's constructor.
+member_entry_of_trait :: (fn(t : &TypeValue, label : &String, trait_id : &String, ensures(match(&r, .Some(m) => ((m.source_trait_id == trait_id.*) || lookup_trait_ctor_fid(trait_id).is_some()), .None => true))) -> (r : Option(MethodEntry)))({
+  entries := all_member_entries(t, label);
+  for(
+    &entries,
+    m => if(m.source_trait_id == trait_id.*, {
+      return(Option(MethodEntry).Some(m.clone()));
+    })
+  );
+  match(
+    lookup_trait_ctor_fid(trait_id),
+    .Some(ctor) => {
+      for(
+        &entries,
+        m => if(m.source_trait_id == ctor, {
+          return(Option(MethodEntry).Some(m.clone()));
+        })
+      );
+    },
+    .None => ()
+  );
+  Option(MethodEntry).None
+});
+/// The associated type `label` that an impl of the trait `trait_id` registered
+/// for `t`. A trait with an open argument (`Index(I)`) names no instance, and
+/// takes the first one of its constructor.
+registered_associated_type :: (fn(t : &TypeValue, label : &String, trait_id : &String, ensures(r.is_none() || !all_member_entries(t, label).is_empty())) -> (r : Option(TypeValue)))({
+  ctor := lookup_trait_ctor_fid(trait_id).unwrap_or(trait_id.clone());
+  mut(entries) := ArrayList(MethodEntry).new();
+  match(member_entry_of_trait(t, label, trait_id), .Some(m) => entries.push(m), .None => ());
+  for(all_member_entries(t, label), m => entries.push(m));
+  for(
+    &entries,
+    m => if((m.source_trait_id == trait_id.*) || (lookup_trait_ctor_fid(&m.source_trait_id).unwrap_or(m.source_trait_id.clone()) == ctor), {
+      match(&m.value, .Some(Rc(.TypeVal(found))) => return(Option(TypeValue).Some(Rc.clone(found))), _ => ());
+    })
+  );
+  Option(TypeValue).None
+});
+/// The trait at one read of a member that is no function. `by_name`: the
+/// parameters in the trait's arguments are found by their names
+/// (`trait_args_named_in`).
+_MemberSite :: struct(trait_ty : TypeValue, by_name : bool);
+derive(_MemberSite, Clone);
+(g_trait_member_sites : RefCell(HashMap(String, _MemberSite))) = RefCell(HashMap(String, _MemberSite)).new(HashMap(String, _MemberSite).new());
+/// Note that `X.member`, with `member_tok` its last token and `X` a type
+/// parameter, reads a constant or an associated type of `trait_ty`.
+note_trait_member_site :: (fn(member_tok : &Token, trait_ty : &TypeValue, env : &Environment, ensures(!g_trait_member_sites.with(m => m.is_empty()))) -> unit)({
+  mut(ids) := ArrayList(String).new();
+  ids.push(type_id_or_empty(trait_ty));
+  noted := _MemberSite(trait_ty : Rc.clone(trait_ty.*), by_name : trait_args_named_in(&ids, env));
+  site := bound_method_site(member_tok);
+  in_default := site_in_default(&site, &type_id_or_empty(trait_ty));
+  g_trait_member_sites.with_mut({ site, in_default, noted }(m) => {
+    _ := m.insert(site.clone(), noted.clone());
+    _own := m.insert(in_default.clone(), noted.clone());
+  });
+});
+/// The trait that was noted at `member_tok`, with its arguments as `env` binds
+/// them. In a default member of the trait `of_default`, what that trait noted.
+trait_of_member_site :: (fn(member_tok : &Token, of_default : &String, env : &Environment, ensures(r.is_none() || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : Option(TypeValue)))({
+  site := bound_method_site(member_tok);
+  own := site_in_default(&site, of_default);
+  noted := match(g_trait_member_sites.with({ &site, &own }(m) => match(m.get(own), .Some(n) => Option(_MemberSite).Some(n.clone()), .None => m.get(site).cloned())), .Some(n) => n, .None => return(Option(TypeValue).None));
+  Option(TypeValue).Some(
+    match(
+      &noted.trait_ty,
+      Rc(.TraitT(name, body, id, receiver, labels, types)) =>
+        Rc.new(TypeValueNode.TraitT(name.clone(), Rc.clone(body), trait_id_in_env(id, env, noted.by_name), receiver.clone(), Rc.clone(labels), Rc.clone(types))),
+      _ => Rc.clone(noted.trait_ty)
+    )
+  )
+});
+export(trait_id_in_env, trait_args_named_in, note_trait_member_site, trait_of_member_site, all_member_entries, member_entry_of_trait, registered_associated_type);

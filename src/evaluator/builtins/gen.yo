@@ -4,14 +4,15 @@
 //! `gen(c)` evaluates the closure literal `c` as a `gen` body and is a value of
 //! the generator's own type `G`: a struct the compiler writes, one per
 //! instance (the `gen` call's position, its captures and its item), that
-//! implements `Iterator(Item := T)`. Its `next` and its `Drop` are written here
+//! implements `Iterator(Item :: T)`. Its `next` and its `Drop` are written here
 //! as an ordinary `impl` over `G` whose members call the compiler's
 //! `__yo_gen_next` / `__yo_gen_drop`; the codegen lays the frame out and
 //! emits the step those two call (src/codegen/exprs/gen.yo).
 //!
 //! The checker keeps a stack of the bodies a `yield` may belong to: each
 //! anonymous function literal pushes an entry, a `gen` body's closure a `gen`
-//! entry and every other literal a barrier (`enter_anonymous_body`). A `yield`
+//! entry and every other literal a barrier (`enter_anonymous_body`), as is the
+//! body of a function that a call evaluates (`enter_callee_body`). A `yield`
 //! belongs to the innermost entry, which must be a `gen` body (G4, G5); an
 //! `io.await` whose innermost entry is a `gen` body is G13; a `try` there
 //! yields its failure (G14). The `gen` body is also an entry of the checker's one stack of
@@ -113,7 +114,7 @@
 { fnv1a64, without_made_before_counts, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name, site_text, stable_site, line_of_row } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit, find_variable_in_env } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance, callee_bodies, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
 { rejection_goes_on, pass_decides, loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
@@ -154,18 +155,12 @@
 { check_comptime_int_expr_fits } :: import("../values/integer.yo");
 { type_implements_trait_bool, is_coroutine_trait } :: import("../trait-checking.yo");
 { function_reaches_non_send_global, GenStepBody, GenStepBodyFn, set_gen_step_body_fn } :: import("../effects/mutation-summary.yo");
-{
-  gen_body_facts,
-  coro_body_facts,
-  SuspensionKind
-} :: import("../shared/suspension-analysis-types.yo");
+{ gen_body_facts, coro_body_facts } :: import("../shared/suspendable-body.yo");
 {
   enter_suspendable_body,
-  leave_suspendable_body,
-  analyze_yield_points_in_table,
-  register_gen_yield_analysis
+  leave_suspendable_body
 } :: import("../async/await-analysis.yo");
-{ CapturedVariableKind } :: import("../async/await-analysis-types.yo");
+{ walk_yields, record_yield_count } :: import("../shared/yield-walk.yo");
 // ---------------------------------------------------------------------------
 // The stack of bodies a `yield` may belong to
 // ---------------------------------------------------------------------------
@@ -181,6 +176,9 @@ GenBodyFrame :: struct(
   resume : TypeValue,
   /// The literal is a `fn` literal (`->`), not a closure (`=>`).
   is_fn_literal : bool,
+  /// How many callee bodies were being evaluated at the literal
+  /// (`callee_bodies`).
+  callees : usize,
   /// The literal's position (`_site_key`).
   site : String,
   module_path : String,
@@ -247,6 +245,7 @@ enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)(
     is_coro : match(&site, .Some(s) => s.is_coro, .None => false),
     resume : match(&site, .Some(s) => Rc.clone(s.resume), .None => t_unit()),
     is_fn_literal : is_fn_literal,
+    callees : callee_bodies(),
     site : key,
     module_path : mp.clone(),
     first_tok : Rc.clone(first),
@@ -282,8 +281,12 @@ leave_anonymous_body :: (fn(depth : usize) -> unit)({
   }));
   set_in_suspendable_body(match(_innermost(), .Some(f) => f.suspends, .None => false));
 });
-/// The innermost entry, `.None` outside every anonymous function literal.
-_innermost :: (fn() -> Option(GenBodyFrame))(g_gen_frames.with(fs => fs.last().cloned()));
+/// The innermost entry, `.None` outside every anonymous function literal of the
+/// function body that is evaluated: the body of a function that a call evaluates
+/// sees no entry of the caller's (`enter_callee_body`).
+_innermost :: (fn() -> Option(GenBodyFrame))(
+  match(g_gen_frames.with(fs => fs.last().cloned()), .Some(f) => if(f.callees == callee_bodies(), Option(GenBodyFrame).Some(f), .None), .None => .None)
+);
 /// The innermost `gen` or `coro` entry below the top one.
 _gen_below_top :: (fn() -> Option(GenBodyFrame))(
   g_gen_frames.with(fs => {
@@ -372,7 +375,7 @@ gen_body_item :: (fn() -> Option(Option(TypeValue)))(
 /// `try`'s `.Err` item runs before it is yielded. The source `yield`s carry
 /// them in the body itself (`splice_yields_checks`).
 (g_gen_yields_checks : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
-/// The item type each such body's function spells (`Item := T` of its
+/// The item type each such body's function spells (`Item :: T` of its
 /// result), by the same key: a checked item is bound at it, so a bare
 /// variant (`.Ok(d)`) is inferred.
 (g_gen_yields_item_types : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
@@ -382,7 +385,7 @@ gen_body_item :: (fn() -> Option(Option(TypeValue)))(
 /// completes the coroutine (C14). The source `return`s and the body's end
 /// carry them in the body itself.
 (g_coro_completes_checks : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
-/// The result type each such body's function spells (`Return := T`).
+/// The result type each such body's function spells (`Return :: T`).
 (g_coro_return_types : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
 /// The `yield`s (`_site_key` of the call) that carry the work of the resume
 /// that enters after them as a second argument: the `accepts` checks and the
@@ -451,16 +454,11 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
 /// never emits one as a closure function.
 (g_gen_closure_fids : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
 all_gen_closure_fids :: (fn() -> ArrayList(FuncId))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(FuncId))));
-/// The result type of the suspendable body whose frame is `t`, when it is a
-/// coroutine's: what a `return(v)` in its step stores (COROUTINES C3).
-coro_result_type_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
-  match(gen_type_info_of(t), .Some(gi) => if(gi.is_coro, Option(TypeValue).Some(Rc.clone(gi.ret)), Option(TypeValue).None), .None => Option(TypeValue).None)
-);
 // ---------------------------------------------------------------------------
 // The slot's item
 // ---------------------------------------------------------------------------
 /// The `Item` an expected type gives a `gen` expression: an
-/// `Impl(Iterator(Item := T))` slot (a function's result, an annotated
+/// `Impl(Iterator(Item :: T))` slot (a function's result, an annotated
 /// binding) spells `T`.
 _slot_item :: (fn(expected : &Option(ExpectedTypeCtx)) -> Option(TypeValue))(
   match(
@@ -1293,9 +1291,9 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
 // A recursive generator: its function's result inside its own body
 // ---------------------------------------------------------------------------
 /// The types of one suspendable body's value: a generator's is
-/// `(unit, item, unit)` and implements `Iterator(Item := item)`; a
+/// `(unit, item, unit)` and implements `Iterator(Item :: item)`; a
 /// coroutine's is `(resume, item, ret)` and implements
-/// `Coroutine(resume)(Yield := item, Return := ret)` (GENERATORS §6, "The
+/// `Coroutine(resume)(Yield :: item, Return :: ret)` (GENERATORS §6, "The
 /// general body"; COROUTINES §4).
 _BodyShape :: struct(is_coro : bool, resume : TypeValue, item : TypeValue, ret : TypeValue);
 derive(_BodyShape, Clone);
@@ -1677,26 +1675,17 @@ _gen_type_for :: (
   note_gen_drop_uses_roots(&struct_id, drop_uses);
   .Ok(ty)
 });
-/// The type a `yield` analysis' locals and the closure's captures give the
-/// frame: what its marker traits are judged by.
+/// The types of the closure's captures and of the values the frame may hold:
+/// what the frame's marker traits are judged by.
 _frame_types :: (fn(closure_fid : &FuncId, body : &AstExpr, ctx : &EvalContext) -> ArrayList(TypeValue))({
   out := ArrayList(TypeValue).new();
   match(get_closure_capture_info(closure_fid), .Some(cci) => out.push(Rc.clone(cci.capture_type)), .None => ());
-  analysis := analyze_yield_points_in_table(body, &ctx.expr_info_table);
+  walk := walk_yields(body, &ctx.expr_info_table);
   // The argument's `old(...)` snapshots (CV-1a) are set where each resume
   // enters and are no part of the frame: they do not decide its markers
   // (VERDICTS-118's hand-over 5).
-  for(
-    &analysis.captured_variables,
-    cv => match(
-      cv.kind,
-      .Local => if(!cv.base.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), {
-        out.push(Rc.clone(cv.base.ty));
-      }),
-      .Outer => ()
-    )
-  );
-  register_gen_yield_analysis(closure_fid, &analysis);
+  for(&walk.values, v => if(!v.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), out.push(Rc.clone(v.ty))));
+  record_yield_count(closure_fid, walk.yields);
   out
 });
 /// G7: the origin of the value a `gen` or `coro` written here makes: what
@@ -1716,7 +1705,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   site_tok := ast_expr_token(&closure);
   site_key := _site_key(&site_tok);
   // In a generic function's specialization the slot still spells its type
-  // parameters (`Impl(Iterator(Item := T))`): the env binds them.
+  // parameters (`Impl(Iterator(Item :: T))`): the env binds them.
   // A slot item that stays abstract there gives way to the first `yield`'s
   // item, which the specialization types concretely.
   spelled_item := match(_slot_item(&ctx.expected_type), .Some(t) => Option(TypeValue).Some(_resolve_some_types_deep(&t, env)), .None => Option(TypeValue).None);
@@ -1786,7 +1775,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
           _raise(
             &tok,
             String.from("Cannot infer this generator's item: its body has no `yield`, and nothing it is written in spells an `Item`."),
-            Option(String).Some(String.from("write the generator where its type is spelled, `-> Impl(Iterator(Item := T))`, or `yield` a value")),
+            Option(String).Some(String.from("write the generator where its type is spelled, `-> Impl(Iterator(Item :: T))`, or `yield` a value")),
             E_CANNOT_INFER
           )
         );
@@ -3194,7 +3183,7 @@ _tail_of :: (fn(body : &AstExpr, ctx : &EvalContext) -> AstExpr)({
 // ---------------------------------------------------------------------------
 // coro(closure) (plans/backlog/COROUTINES.md, C-1)
 // ---------------------------------------------------------------------------
-/// What a slot `Impl(Coroutine(R)(Yield := Y, Return := T))` spells: each part
+/// What a slot `Impl(Coroutine(R)(Yield :: Y, Return :: T))` spells: each part
 /// `.None` when the slot does not give it (no slot, or a binding it leaves
 /// out).
 _CoroSlot :: struct(resume : Option(TypeValue), item : Option(TypeValue), ret : Option(TypeValue));
@@ -3501,7 +3490,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
             _raise(
               &p.name,
               `The type of \`${p.name.*.value.*}\`, the first resume's argument, is not known: the parameter has no annotation and nothing the \`coro\` is written in spells \`Coroutine(R)\`.`,
-              Option(String).Some(`annotate it, \`coro((${p.name.*.value.*} : R) => ...)\`, or write the coroutine where its type is spelled, \`-> Impl(Coroutine(R)(Yield := Y, Return := T))\``),
+              Option(String).Some(`annotate it, \`coro((${p.name.*.value.*} : R) => ...)\`, or write the coroutine where its type is spelled, \`-> Impl(Coroutine(R)(Yield :: Y, Return :: T))\``),
               E_GEN_BODY_FORM
             )
           );
@@ -3650,7 +3639,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     )
   );
   if(is_some_type(&ret), {
-    try(_raise(&tok, String.from("Cannot infer this coroutine's `Return`: its body's value has no type here."), Option(String).Some(String.from("write the coroutine where its type is spelled, `-> Impl(Coroutine(R)(Yield := Y, Return := T))`")), E_CANNOT_INFER));
+    try(_raise(&tok, String.from("Cannot infer this coroutine's `Return`: its body's value has no type here."), Option(String).Some(String.from("write the coroutine where its type is spelled, `-> Impl(Coroutine(R)(Yield :: Y, Return :: T))`")), E_CANNOT_INFER));
   });
   // C2: `Y` from the slot, else from the first `yield`.
   item := match(
@@ -3664,7 +3653,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
           _raise(
             &tok,
             String.from("Cannot infer this coroutine's `Yield`: its body has no `yield`, and nothing it is written in spells a `Yield`."),
-            Option(String).Some(String.from("a body that never yields is a closure; or write the coroutine where its type is spelled, `-> Impl(Coroutine(R)(Yield := Y, Return := T))`")),
+            Option(String).Some(String.from("a body that never yields is a closure; or write the coroutine where its type is spelled, `-> Impl(Coroutine(R)(Yield :: Y, Return :: T))`")),
             E_CANNOT_INFER
           )
         );
@@ -3987,7 +3976,7 @@ _step_clause_form :: (fn(expr : &AstExpr, g_ty : &TypeValue, env : &Environment)
         _yields_error(
           &ast_expr_token(&g),
           `\`${g_name}\` has type \`${type_to_string(g_ty)}\`, which is neither an iterator nor a coroutine: \`${name}\` states a fact about each step of one.`,
-          String.from("label an iterator or coroutine result, `-> (c : Impl(Coroutine(R)(Yield := Y, Return := T)))`")
+          String.from("label an iterator or coroutine result, `-> (c : Impl(Coroutine(R)(Yield :: Y, Return :: T)))`")
         )
       )
     );
@@ -4616,7 +4605,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
   )
 );
 /// The `T` of `label := T` in a result type (`Item` of
-/// `Impl(Iterator(Item := T))`, `Yield` and `Return` of a coroutine's).
+/// `Impl(Iterator(Item :: T))`, `Yield` and `Return` of a coroutine's).
 _assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
   match(
     e,
@@ -5029,8 +5018,8 @@ splice_yields_checks :: (
     body : &AstExpr,
     ensures_exprs : &ArrayList(AstExpr),
     return_label : &Option(String),
-    /// The declared result type, `Impl(Iterator(Item := T))` or
-    /// `Impl(Coroutine(R)(Yield := Y, Return := T))`; `.None` for an arrow
+    /// The declared result type, `Impl(Iterator(Item :: T))` or
+    /// `Impl(Coroutine(R)(Yield :: Y, Return :: T))`; `.None` for an arrow
     /// function, which spells none.
     result_type : &Option(AstExpr),
     param_names : &ArrayList(String),
@@ -5666,7 +5655,6 @@ export(
   reject_await_in_gen_body,
   reject_recur_in_gen_body,
   gen_body_item,
-  coro_result_type_of,
   all_gen_closure_fids,
   evaluate_gen,
   evaluate_coro,

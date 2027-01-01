@@ -10,9 +10,7 @@
 //!
 //! unstable — `copyfile`'s `flags` word is the blocker. It is an integer
 //! whose bits mean different things per platform (bit 0 is exclusive-create
-//! on Linux/macOS/wasm, bits 1 and 2 are macOS clone hints) and which the
-//! Windows implementation ignores entirely, so the same call silently
-//! overwrites there and refuses here. `sendfile` has a narrower but similar
+//! everywhere, bits 1 and 2 are macOS clone hints that the others ignore). `sendfile` has a narrower but similar
 //! problem: it takes `count` as `usize` and returns the transferred count as
 //! `i32`, so a single call above 2 GiB is not representable. Freezing needs a
 //! named flag type that every backend either honours or rejects, and a
@@ -21,11 +19,8 @@
 /// Copy the file at `src` to `dst`, using the kernel's accelerated path where
 /// there is one. Returns 0 on success, a negative errno on failure.
 ///
-/// `flags` bit 0 means "fail if `dst` exists". It is honoured on Linux and
-/// wasm (`O_EXCL` on the destination open) and on macOS (`COPYFILE_EXCL`),
-/// and **ignored on Windows**, where the runtime calls
-/// `CopyFileW(src, dst, FALSE)` and therefore always overwrites — see
-/// `issues/stddoc-sys-windows-copyfile-ignores-flags.md`. macOS additionally
+/// `flags` bit 0 means "fail if `dst` exists": the result is `-EEXIST` and
+/// `dst` is untouched. macOS additionally
 /// reads bit 1 as `COPYFILE_CLONE` and bit 2 as `COPYFILE_CLONE_FORCE`.
 ///
 /// How much is copied differs too: macOS uses `copyfile(3)` with

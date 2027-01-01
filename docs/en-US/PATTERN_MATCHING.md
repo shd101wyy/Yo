@@ -55,7 +55,7 @@ parentheses.
 | --- | --- | --- |
 | wildcard | `_ => …` | matches anything, binds nothing |
 | binding | `other => (other + 1)` | matches anything, binds the value |
-| constant | `0`, `-1`, `true`, `'a'`, `"lit"`, `i32(5)`, `TEN`, `Color.Red` | compared with `==`; a `::` constant in scope holding a literal or enum value is a constant pattern, any other identifier is a binding |
+| constant | `0`, `-1`, `true`, `'a'`, `"lit"`, `i32(5)`, `TEN`, `Color.Red` | compared with `==`; a `::` constant in scope holding a literal or enum value is a constant pattern, any other identifier is a binding, also when a parameter, a compile-time variable or an outer pattern has the name; the compiler warns when it hides a `comptime` parameter or a compile-time variable, which a guard compares: `(.Some(v) && (v == q))` |
 | variant | `.V`, `.V(p, q)`, `.V(label : p)`, `.V({ a, b : p })`, `.V(..)` | `.V` names a variant without fields; a variant with fields takes parentheses (next paragraph); sub-patterns may be any pattern, at any depth |
 | or | `(.Red \| .Green)`, `(1 \| 2 \| 3)` | alternatives must bind the same names |
 | range | `(0..10)`, `(10..=19)` | half-open / inclusive, compile-time bounds |
@@ -212,6 +212,12 @@ Inside an `io.async` arm that awaits, every pattern form works: the arm's
 tests and bindings run on the state machine's initial pass and the body keeps
 the ordinary suspension/resume machinery.
 
+Neither `match` nor a pattern reads through a raw pointer (E0623): `.*` is the
+only dereference, so write `match(p.*, …)` inside `unsafe(...)`, or
+`match(&p.*, …)` when the value is not `Copy`. A binding or `_` at a raw
+pointer position (as the scrutinee, or inside a payload or a field) takes the
+pointer itself.
+
 ## How a `match` takes its scrutinee
 
 A `match` takes its scrutinee the way a parameter takes its argument
@@ -266,7 +272,7 @@ The rules of a consuming `match`:
   selected, so a guard that fails leaves the payload for the next arm.
 - The parts an arm does not bind (`_`, a field it does not list) are dropped
   when the arm is entered. A binding the arm still owns at its end is dropped
-  there; one it moves is gone.
+  there, the last one first; one it moves is gone.
 - A value of a type with a `Drop` impl of its own ends whole: its destructor
   runs once, then its fields are dropped. An arm that binds none of its parts
   (`_ => …`, `.Closed => …`) drops it when the arm is entered, and one that
@@ -285,7 +291,9 @@ The rules of a consuming `match`:
   would drop different parts): split the arm or bind the part.
 
 A scrutinee whose value is known at compile time (`Option(i32).Some(i32(7))`, a
-`::` constant) selects its arm at compile time, and that is all it changes. In a
+`::` constant) selects its arm at compile time, and that is all it changes. The
+other arms are checked for their types and do nothing: no compile-time write in
+them stays, and no assertion or panic written in them stops the compilation. In a
 function body the arm's names are run-time bindings: `mut(v)` keeps every
 write, and a borrow of `v` ends with the arm. An immutable binding keeps its
 known value, so it can still be an array length.

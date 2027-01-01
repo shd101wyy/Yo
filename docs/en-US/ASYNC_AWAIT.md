@@ -119,9 +119,9 @@ export(main);
 
 1. **Simplicity**: No thread safety concerns, no Send trait needed for async
 2. **No data races**: All async code runs on one thread
-3. **Memory Efficiency**: State machines only need ~100-500 bytes per task
+3. **Memory Efficiency**: a small task is about 100 bytes ([measured](#memory-usage))
 4. **Massive Concurrency**: Can handle millions of concurrent tasks
-5. **Zero-Cost Abstraction**: State machine transformation at compile time
+5. **No runtime to install**: a task compiles to a state machine
 6. **Familiar Model**: Similar to JavaScript's event loop - proven and intuitive
 7. **No Atomics Needed**: Reference counting doesn't need atomic operations
 8. **Explicit capabilities**: Io capabilities are explicit via `io : Io`
@@ -240,6 +240,7 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 9. A Future aborted while a task awaits it propagates the abort to that task (see "Aborted Futures"), and aborting the task aborts the Future it awaits
 10. `io.spawn(future)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
 11. The receiver of `io.await` and `io.spawn` is **copied into the future at its cold start**; that is the `Io` the body runs under. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(io : Io) => ...)`)
+
 ### Execution Model
 
 ```yo
@@ -1456,9 +1457,8 @@ so `io.spawn` of a box with `alloc` is an error.
 
 **Comparison:**
 
-- 10,000 OS threads × 1MB stack = 10GB ❌
-- 10,000 Go goroutines × 2KB = 20MB
-- 10,000 Yo async tasks × ~100 bytes = 1MB ✅
+- 10,000 OS threads that reserve a 1 MB stack each: 10 GB of address space
+- 10,000 small Yo tasks × ~100 bytes: 1 MB
 
 ### Throughput
 
@@ -1630,8 +1630,8 @@ whether to go on.
    ```
 
 3. **A generic consumer is an ordinary generic function.**
-   `where(S <: Stream)`, `where(S <: Stream(Item := i32))` and
-   `where(S <: Stream(Item := A))` with a generic `A` all accept sources and
+   `where(S <: Stream)`, `where(S <: Stream(Item :: i32))` and
+   `where(S <: Stream(Item :: A))` with a generic `A` all accept sources and
    combinator chains. A generic `A` is bound from the argument's `Stream` impl,
    so the body can use it (`ArrayList(A)`, `A <: Add(A)`), and the blanket
    combinators (`s.collect(io)`, `s.map(f)`) can be called on the parameter.
@@ -1749,7 +1749,7 @@ pushed, `pop` moves it back out, and dropping it releases its token. A
 `Park` is move-only too, and `wait` consumes it. `Mutex` and `Channel` keep
 their waiter lists this way.
 
-Three properties are worth knowing, because primitives built on this depend on
+Four properties are worth knowing, because primitives built on this depend on
 them:
 
 - **A wake that arrives before the sleeper suspends is not lost.** An await
@@ -1855,14 +1855,14 @@ exactly one I/O poll in between. There is no timer under it.
 
 ## Comparison with Other Languages
 
-| Language                            | Model                    | Threading           | Memory/Task | Max Concurrency |
-| ----------------------------------- | ------------------------ | ------------------- | ----------- | --------------- |
-| **Yo**                              | Stackless state machines | **Single-threaded** | ~200 bytes  | Millions        |
-| **JavaScript**                      | Stackless promises       | **Single-threaded** | ~100 bytes  | Millions        |
-| **Python (asyncio)**                | Stackless coroutines     | **Single-threaded** | ~200 bytes  | Millions        |
-| **Rust (single-threaded executor)** | Stackless futures        | **Single-threaded** | ~100 bytes  | Millions        |
-| **Rust (tokio multi-threaded)**     | Stackless futures        | Multi-threaded      | ~100 bytes  | Millions        |
-| **Go**                              | Stackful goroutines      | Multi-threaded      | 2KB+        | 100K-1M         |
+| Language                            | Model                    | Threading           |
+| ----------------------------------- | ------------------------ | ------------------- |
+| **Yo**                              | Stackless state machines | **Single-threaded** |
+| **JavaScript**                      | Stackless promises       | **Single-threaded** |
+| **Python (asyncio)**                | Stackless coroutines     | **Single-threaded** |
+| **Rust (single-threaded executor)** | Stackless futures        | **Single-threaded** |
+| **Rust (tokio multi-threaded)**     | Stackless futures        | Multi-threaded      |
+| **Go**                              | Stackful goroutines      | Multi-threaded      |
 
 **Note**: Yo's single-threaded async is most similar to JavaScript and Python asyncio:
 
@@ -1880,13 +1880,12 @@ Yo's async/await provides:
 1. **Lazy execution** — `io.async(fn)` creates cold Futures that don't start until `io.await(f)` or `io.spawn(f)`, either of which consumes the Future
 2. **Single-threaded concurrency** — all async runs on one thread
 3. **Concurrent spawn** — `io.spawn(f)` starts a cold Future without waiting, returns `JoinHandle(T)`
-4. **No thread safety concerns** — no data races possible
+4. **No locks between tasks** — the tasks of one thread never run at the same time
 5. **Explicit capabilities** — Io capabilities explicit via `io : Io`
-6. **State machine transformation** — zero-cost abstraction
+6. **State machine transformation** — each task is one struct with a resume function
 7. **Non-atomic RC** — no synchronization overhead
-8. **Memory efficient** — millions of concurrent tasks (~200 bytes each)
-9. **Fairness** — yield points ensure tasks interleave correctly
-10. **Zero-cost** — compiled to efficient C code
+8. **Small tasks** — a task is its result, its captures and the locals that live across an await
+9. **Fairness** — yield points let other tasks run
 
 ### Quick Reference
 
@@ -1921,7 +1920,6 @@ r2 := handle2.await(); // Option(T)
 8. **One thread per loop** — `io.spawn` takes no `Send` bound; `Io` and `JoinHandle` are `!Send`, so a task cannot leave its loop
 9. **Non-atomic RC** — simple reference counting (no synchronization)
 10. **Event loop** — runs ready tasks, checks Io completion
-11. **Zero-cost** — compiled to efficient C code
 
 ### When to Use What
 

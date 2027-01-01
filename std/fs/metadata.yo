@@ -33,9 +33,7 @@
 //! macOS and Windows runtimes already implement `__yo_statx_btime_sec`
 //! (wasm does not). Adding it is additive,
 //! but it also settles what `status_changed()` should mean on Windows, where
-//! there is no POSIX ctime and the value is currently the creation time with
-//! the write time's nanoseconds
-//! (`issues/stddoc-io-windows-status-changed-mixes-two-timestamps.md`).
+//! there is no POSIX ctime and the value is the creation time.
 //! Freezing follows a real `created()` and a decided Windows `ctime`, not a
 //! release count.
 { GlobalAllocator } :: import("../allocator");
@@ -140,10 +138,9 @@ impl(
   /// STATX_BASIC_STATS (0x7ff), which does not include STATX_BTIME (0x800),
   /// and there is no btime_sec() accessor. See plans/archive/STD_API_AUDIT.md §5.
   ///
-  /// Windows has no ctime at all: the CRT's `st_ctime` is the file's CREATION
-  /// time (and only on NTFS), so on that platform this answers a different
-  /// question from the POSIX one — treat it as "some timestamp about the
-  /// file" rather than as a change marker.
+  /// Windows has no ctime: the CRT's `st_ctime` is the file's CREATION time,
+  /// and so is this. A write does not move it there, so it is no change marker
+  /// on that platform.
   status_changed_time : (fn(self : &Self) -> i64)(
     unsafe(self._statx.ctime_sec())
   ),

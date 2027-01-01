@@ -86,8 +86,9 @@ add_one
 ```
 
 On a member access (`p.x`, `list.len`) the hover shows the member's type.
-Instantiated generics render as written — `ArrayList(i32)`, `Option(String)`,
-`?(*(T))` — never as an internal id.
+Instantiated generics render with the name of their constructor —
+`ArrayList(i32)`, `Option(String)`, and `Option(*(T))` for `?*T` — never as an
+internal id.
 
 ### 3. Completion
 
@@ -198,7 +199,7 @@ names and primitives answer nothing.
 
 `workspace/symbol` searches the top-level symbols of every OPEN document
 (case-insensitive substring; an empty query lists them all). Closed files are
-not indexed — cross-module search wants an index-shape decision first.
+not indexed.
 
 ### 14. Document Links
 

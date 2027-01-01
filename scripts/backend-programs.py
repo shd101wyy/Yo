@@ -5,7 +5,7 @@
 
 Each program has functions with random signatures and bodies: every integer and float type, structs, enums and arrays
 passed by value, by `&` and by `&mut`, closures, loops, matches, generators. `main` calls each one with values at the
-edges and prints what it gives. The program is compiled by the three printers: C from the tree, C from YIR (both `-O0`)
+edges and prints what it gives. The program is compiled through both backends: C (at `-O0`)
 and LLVM (at `-O0` with AddressSanitizer and at `-O2`). All print the same and end the same. A check that fails ends a program,
 so an operator that has one stands behind a test of its operands, and one function in twenty has none of these tests.
 
@@ -266,7 +266,7 @@ class Program:
                     f".{n}{'(' + ', '.join(f'p{k}' for k in range(len(ps))) + ')' if ps else ''} => `{n}{''.join(' ' + self.shown(f'p{k}.*', u) for k, u in enumerate(ps))}`" for n, ps in t.variants
                 )
                 lines.append(f"show_{t.name} :: (fn(e : &{t.name}) -> String)(match(e, {arms}));")
-        lines.append("_steps :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(gen({ n }() => { mut(i) := i32(0); while(i < n, { yield(i.wrapping_mul(i)); i = (i + i32(1)); }); }));")
+        lines.append("_steps :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(gen({ n }() => { mut(i) := i32(0); while(i < n, { yield(i.wrapping_mul(i)); i = (i + i32(1)); }); }));")
         lines += [f"_r_{t} :: (fn(x : {t}) -> {t})(x);" for t in (*INTS, *FLOATS, "bool")]
         lines.append("_touch :: (fn(x : &mut i32) -> unit)({ x.* = x.*.wrapping_mul(i32(-1640531527)); });")
         lines += self.out
@@ -294,8 +294,8 @@ def main():
     a = p.parse_args()
     a.yo = os.path.abspath(a.yo)
     asan = [] if a.no_sanitize else ["--sanitize", "address"]
-    c, yir, llvm = {"YO_BACKEND": "c", "YO_EMIT_VIA": "tree"}, {"YO_BACKEND": "c", "YO_EMIT_VIA": "yir"}, {"YO_BACKEND": "llvm"}
-    forms = [("C", c, ["--optimize", "0"]), ("C from YIR", yir, ["--optimize", "0"]), ("LLVM", llvm, ["--optimize", "0", *asan]), ("LLVM", llvm, ["--optimize", "2"])]
+    c, llvm = {"YO_BACKEND": "c"}, {"YO_BACKEND": "llvm"}
+    forms = [("C", c, ["--optimize", "0"]), ("LLVM", llvm, ["--optimize", "0", *asan]), ("LLVM", llvm, ["--optimize", "2"])]
 
     def one(seed):
         d = tempfile.mkdtemp(prefix="backend-programs.")

@@ -91,7 +91,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602；trait 条目缺少没有默认实现的成员（包括关联类型）时同样是 E0602，泛型 `impl` 也不例外。
 
-写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
+写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致（E0602）。在泛型 `impl` 中，类型连同其中的类型变量一起比较：对于 trait 的 `-> T`，返回 `i64` 的成员不符合要求，无论调用处的 `T` 是什么。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
 
 | trait 的声明 | 成员可以接收 |
 | --- | --- |
@@ -174,7 +174,7 @@ export(main);
 
 ### trait 的 `where` 子句与关联类型
 
-trait 要先声明关联类型，再声明引用它的成员（先写 `Item : Type`，再写 `next : (fn(...) -> Option(Self.Item))`）。它的 `where` 子句可以借助自身的投影去约束**另一个**类型，`IntoIterator` 的 `where(Self.IntoIter <: Iterator(Item := Self.Item))` 就是如此。但不能把 `Self` 本身的关联类型绑定到 `Self` 自己的投影上：
+trait 要先声明关联类型，再声明引用它的成员（先写 `Item : Type`，再写 `next : (fn(...) -> Option(Self.Item))`）。它的 `where` 子句可以借助自身的投影去约束**另一个**类型，`IntoIterator` 的 `where(Self.IntoIter <: Iterator(Item :: Self.Item))` 就是如此。但不能把 `Self` 本身的关联类型绑定到 `Self` 自己的投影上：
 
 ```yo
 Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)));
@@ -183,7 +183,7 @@ Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)))
 Peekable :: trait(
   Item : Type,
   peek : (fn(self : Self) -> Option(Self.Item)),
-  where(Self <: Source(Item := Self.Item))
+  where(Self <: Source(Item :: Self.Item))
 );
 ```
 
@@ -203,7 +203,7 @@ Pullable :: trait(
   Item : Type,
   Iter : Type,
   source : (fn(self : Self) -> Self.Iter),
-  where(Self.Iter <: Source(Item := Self.Item))
+  where(Self.Iter <: Source(Item :: Self.Item))
 );
 ```
 
@@ -278,6 +278,10 @@ use_t2(point); // 20
 `T.make()` 也是如此。用限定形式指明 trait。两个类型参数各自的约束互不影响：在
 `where(T <: T1), where(U <: T2)` 之下，`t.get_number()` 是 `T1` 的，`u.get_number()` 是 `T2`
 的，即使 `T` 和 `U` 是同一个类型。
+
+常量和关联类型遵循同样的规则：在 `where(T <: T1)` 之下，`T.K` 是 `T1` 的 `K`；在 `T1` 的默认实现里，
+或在它的 `impl` 里，`Self.K` 也是如此。在类型上，`Point.K` 是该类型自己的常量，否则是它的各个 trait
+一致给出的那个值；如果其中两个给出不同的值，就是 E0616，此时用 `(Point <: T1).K` 指明 trait。
 
 ## trait 作为接口：处理器与契约
 
@@ -379,6 +383,8 @@ result := use_id(42); // 打印 "i32: 42"，返回 42
 RetI32 :: trait(
   return_i32 : (fn(self : &mut Self) -> i32)
 );
+impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
+impl(i32, RetI32(return_i32 : (self -> self.*)));
 
 // `Impl(Trait)` 是静态分发：每条路径必须返回同一个具体类型，由编译器推断。
 // 一个分支返回 `bool`、另一个返回 `i32` 无法通过编译。
@@ -400,12 +406,12 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 
 **重要提示**：每个返回路径必须返回一个具体类型，而不是恰好实现了相同 trait 的不同类型。
 
-最常见的情形是迭代器。返回 `Impl(Iterator(Item := T))` 的函数把函数体写成一个 `gen` 块，
+最常见的情形是迭代器。返回 `Impl(Iterator(Item :: T))` 的函数把函数体写成一个 `gen` 块，
 不需要结构体，也不需要 `Iterator` 的 impl（[GENERATORS.md](./GENERATORS.md)）；std 的
 `HashMap.keys()`、`HashMap.values()`、`Regex.find_iter` 和 `error_chain` 都是这样写的。
 
 `Impl(...)` 是整个结果，而不是结果的一部分：只有这样，调用者才知道它的类型。
-`-> Option(Impl(Tr))`、`-> Result(Impl(Iterator(Item := T)), E)` 和
+`-> Option(Impl(Tr))`、`-> Result(Impl(Iterator(Item :: T)), E)` 和
 `-> Tuple(Impl(Fn() -> i32), i32)` 是错误 E0644。在另一个类型内部，请写出有名字的类型：
 
 ```yo
@@ -425,10 +431,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-迭代器写作 `Box(Dyn(Iterator(Item := T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
+迭代器写作 `Box(Dyn(Iterator(Item :: T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
 `q : Option(Impl(Tr))` 是 E0644，而 `generic(T : Type), q : Option(T), where(T <: Tr)` 接收同样的值。
 参数可以是对它的引用 `v : &Impl(Tr)`，结果则不可以，`-> &Impl(Tr)` 是 E0644：把收到的引用交还的函数要写出类型的名字，
-`fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`。
+`fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`。局部变量 `(o : Option(Impl(Tr))) = v` 和值 `ArrayList(Impl(Tr)).new()`
+也是如此（E0644）：请写出放进去的那个值的类型，`ArrayList(type_of(v)).new()`。
 
 ### Impl 与多个 Trait
 
@@ -466,7 +473,7 @@ perform :: (
 v := arr(usize(1)); // 20
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
-v := list(usize(0)); // 42
+first := list(usize(0)); // 42
 ```
 
 ### Index 特征定义
@@ -798,7 +805,7 @@ c := s.get_byte(usize(9)); // .None — 带检查的形式
 
 ### 错误处理
 
-`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
+`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(&T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

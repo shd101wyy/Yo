@@ -31,7 +31,7 @@
 { display_module_path, line_of_row } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
-{ first_type_visit, kept_free_some_types, resolution_chain_end } :: import("../types/utils.yo");
+{ first_type_visit, kept_free_some_types, resolution_chain_end, holds_open_length } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -1065,7 +1065,7 @@ derive(Frame, Clone);
 /// the local a C object all the same.
 ///
 /// `slot_literals` names the locals that hold the record of a closure
-/// literal whose body is judged by the slot the literal is given to, as the
+/// literal, or the reference to it that the call is given, whose body is judged by the slot the literal is given to, as the
 /// callee's definition writes that slot (LOAN_FACTS_PASS §4.6): the literal
 /// stands where a parameter of the callee wants a function value, so what
 /// its result may hold is what the slot says and no more. A record that is
@@ -1122,7 +1122,7 @@ Body :: struct(
   tokens : ArrayList(Token)
 );
 /// Whether local `l` holds the record of a literal that is judged by the
-/// slot it is given to (`Body.slot_literals`).
+/// slot it is given to, or the reference to it (`Body.slot_literals`).
 judged_by_slot :: (fn(body : &Body, l : LocalId, ensures(!judged || (body.slot_literals.len() > usize(0)))) -> (judged : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.slot_literals.len(), i = (i + usize(1)), {
@@ -1930,8 +1930,8 @@ impl(
   )({
     self.body.c_objects.push(CObject(local : local, linkage : linkage));
   }),
-  /// The record that local `local` holds is a literal's, and the literal is
-  /// judged by the slot it is given to (`Body.slot_literals`): said once,
+  /// The record that local `local` holds, or refers to, is a literal's, and
+  /// the literal is judged by the slot it is given to (`Body.slot_literals`): said once,
   /// where the lowering gives the record to the call.
   judge_by_slot : (
     fn(self : &mut Self, local : LocalId, requires(usize(local) < self.body.locals.len()), ensures(self.body.slot_literals.len() == (old(self.body.slot_literals.len()) + usize(1)))) -> unit
@@ -2331,8 +2331,20 @@ _type_is_closed :: (fn(ty : &TypeValue, instances : &ArrayList(String), ensures(
   });
   true
 });
+/// Whether the constant `kind` is the size, the alignment or the id of a type that is
+/// not known: a variable's that `_type_is_closed` calls open, or `Array(u8, N)`'s, for
+/// which no local need have the type.
+measures_an_open_type :: (fn(kind : &ConstKind, instances : &ArrayList(String), ensures(!measures || !match(kind, .Value => true, .Made => true, _ => false))) -> (measures : bool))(
+  match(
+    kind,
+    (.SizeOf(of) | .AlignOf(of) | .TypeId(of)) => (!_type_is_closed(of, instances) || holds_open_length(of)),
+    .Value => false,
+    .Made => false
+  )
+);
 /// No local's type names an open type variable, the body's
-/// `future_instances` being none: what `Body.closed` says.
+/// `future_instances` being none, and no type that is measured is open: what
+/// `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
   // Many locals share a type: each is read once.
   mut(met) := ArrayList(TypeValue).new();
@@ -2342,7 +2354,7 @@ body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize
       return(false);
     });
   });
-  true
+  !body.consts.iter().any({ body }(row) => measures_an_open_type(&row.kind, &body.future_instances))
 });
 /// No statement holds an `opaque` rvalue: what `Body.complete` says.
 body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > usize(0)))) -> (complete : bool))({
@@ -2393,4 +2405,4 @@ export(FrameState, Frame);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, fit, Body, empty_body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
-export(prov, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
+export(prov, prov_synth, BodyBuilder, body_is_closed, measures_an_open_type, body_is_complete);

@@ -144,8 +144,8 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
 - 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
   浮点类型都会被拒绝。
 - 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
-  可以通过。函数指针必须完全匹配，而接受 `const` 指针的 C 回调（如 `qsort` 的）没有 Yo 写法：
-  绑定你自己头文件中的一个包装函数，让它的回调接受 `void *`。
+  可以通过。函数指针必须完全匹配：接受 `const` 指针的 C 回调
+  要用写明 `const` 的 `c_type` 来声明（见[下文](#带-const-参数的回调)）。
 - 被采纳结构体的位域可以读取（`f.high`）、写入（`f.high = v`），也可以用 `&f.high` 借给不保留引用的
   调用，该调用得到的是一份副本。位域没有地址，因此 `&mut f.high` 以及被保留的 `&f.high` 是错误
   E0968：请修改你自己的变量，再把它写回。位域比它的 Yo 类型窄时，gcc 会拒绝编译该结构体（E0638），
@@ -159,6 +159,28 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
     _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
   );
   ```
+
+### 带 `const` 参数的回调
+
+在 C 中，`int (*)(const void *, const void *)` 与 `int (*)(void *, void *)` 是两个不同的类型。用 `c_type` 为
+`const` 类型命名，再指向它：
+
+```yo
+{ const_void, qsort } :: c_include(
+  "<stdlib.h>",
+  const_void : c_type("const void"),
+  qsort : (fn(base : *void, n : usize, size : usize, compare : (fn(a : *const_void, b : *const_void) -> i32)) -> unit)
+);
+
+ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
+  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  x := unsafe((*i32)(a).*);
+  y := unsafe((*i32)(b).*);
+  cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
+});
+```
+
+同样，`c_type("const uint8_t")` 是 `const uint8_t *` 所指的类型。
 
 检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
 未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
@@ -187,8 +209,8 @@ Yo 使用指针 (`*(T)`) 进行直接内存访问，类似 C。对原始指针�
 
 ```yo
 // 指针类型：*(T)
-x := 1;
-y := 2;
+mut(x) := i32(1);
+mut(y) := i32(2);
 
 swap :: (fn(a : *i32, b : *i32) -> unit)(
   unsafe({
@@ -198,7 +220,7 @@ swap :: (fn(a : *i32, b : *i32) -> unit)(
   })
 );
 
-swap(addr_of(x), addr_of(y)); // 传入 x 和 y 的指针
+unsafe(swap(addr_of(x), addr_of(y))); // 传入 x 和 y 的指针
 // 现在 x == 2, y == 1
 ```
 
@@ -210,19 +232,19 @@ swap(addr_of(x), addr_of(y)); // 传入 x 和 y 的指针
 
 ```yo
 // 使用 addr_of 创建指针
-x := 42;
-ptr := addr_of(x); // ptr: *(i32)
+mut(x) := i32(42);
+ptr := unsafe(addr_of(x)); // ptr: *(i32)
 // 使用 .* 解引用（需要 unsafe — 可能读取无效内存）
 value := unsafe(ptr.*); // value == 42
 // 通过指针修改（需要 unsafe — 可能写入悬空指针）
-unsafe(ptr.* = 100); // x 现在是 100
+unsafe(ptr.* = i32(100)); // x 现在是 100
 // 指针算术（需要 unsafe — 可能产生越界地址）
-arr := [1, 2, 3, 4, 5];
-ptr := addr_of(arr(0)); // 指向第一个元素的指针
-ptr2 := unsafe(ptr.add(2)); // 指向第三个元素
-value := unsafe(ptr2.*); // value == 3
+arr := [i32(1), i32(2), i32(3), i32(4), i32(5)];
+first := unsafe(addr_of(arr(usize(0)))); // 指向第一个元素的指针
+third := unsafe(first.add(usize(2))); // 指向第三个元素
+three := unsafe(third.*); // three == 3
 // 指针类型转换（安全 — 只修改地址的类型标签）
-float_ptr := (*f32)(ptr); // 将指针转换为 *(f32)
+float_ptr := (*f32)(first); // 将指针转换为 *(f32)
 ```
 
 ### 指针算术与比较
@@ -291,16 +313,18 @@ Yo 使用 `Option(*(T))` 来表示可空指针：
 
 ```yo
 // malloc 返回 Option(*(void))，它不是泛型函数，使用前先转换。
-some_ptr := malloc(size_of(i32));
+some_ptr := unsafe(malloc(size_of(i32)));
 match(
   some_ptr,
   .Some(vp) => {
     ptr := (*i32)(vp);
-    ptr.* = i32(42);
-    printf("value: %d\n", ptr.*);
-    free(some_ptr);
+    unsafe(consume(ptr.* = i32(42)));
+    unsafe(printf("value: %d\n", ptr.*));
+    unsafe(free(some_ptr));
   },
-  .None => printf("Allocation failed\n")
+  .None => {
+    unsafe(printf("Allocation failed\n"));
+  }
 );
 ```
 

@@ -79,7 +79,8 @@ executor of §7),
 [`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE`](../reference/THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md)
 (the pool), [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) (E-6, the effect row),
 [`PARALLELISM_RULES`](../reference/PARALLELISM_RULES.md) (D6, D7),
-[`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) (freestanding targets).
+[`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) and [`FREESTANDING`](FREESTANDING.md) (targets with no
+operating system, where `global_io` is the only source of an `Io`).
 
 ## 0. What is true today
 
@@ -613,6 +614,26 @@ Sizes are rough and count compiler, runtime C, std and tests together.
 
 EX-1 and EX-2 do not wait for AFA-8. EX-3 does: before it, an operation is a
 heap cell whose shape AFA-8 replaces.
+
+### 11.1 What the simulated `Io` takes in, and its first step
+
+**This document owns the simulated `Io`** (2027-01-01, [`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B5).
+COMPOSABLE_EFFECTS §3.9, EFFECT_TS FX3, SILK SK8, BLOOD BL11, ROC RO23 and GitHub issue #3137 each asked for a part of it; the parts are these.
+
+- **First, apart from EX-3: a clock read beside a timer goes through `io`** (FX3, adopted; S, in any release). `Instant.now_on(io)` reads `IoVTable.now`, which nothing calls
+  today. The rule: *a time that is compared with, or subtracted from, what an `io` timer waits on is read from that `io`.* `Instant.now()` stays a blocking
+  system call for code with no loop. The sites (read 2027-01-01): `Interval.tick` and `interval` in `std/time/sleep.yo`, and the idle stamp of a connection with its comparison in
+  `std/http/client.yo`. `scripts/check-io-guard-rails.sh` lists an `Instant.now()` in a std function that has an `io` parameter. The PR checks that
+  the native `now` and `Instant` count from one start, or `now_on` converts. Without this step, a test clock is only as good as the least careful clock read in std.
+- **Virtual time moves by itself** when every task waits on a timer, and `sim.advance(d)` moves it for a test that must see a state in between (FX3's Q4).
+  Effect's clock moves only when the test says so, and every timed test there is fork, adjust, join.
+- **Stand-ins are std modules, not test helpers** (SK8): an in-memory file system, and a scripted peer for the network.
+- **A failure is scripted by the index of the operation**: the second read answers `EIO`, the fifth finds no space (BL11). The network's failures have the same form.
+- **Acceptance gains one test** that asserts the virtual time of a cancellation and of the cleanup after it (BL11).
+- **Recording a run and replaying it** (RO23) is a decorator over the same operations, and is not part of EX-3.
+- **The clock is in the `Io`.** There is no separate clock service and no test context type: a test passes another `Io`.
+
+A window or a game loop that owns the process's main thread is kind K3 of §3: it turns Yo's loop from its own, which is this stage's second use beside tests.
 
 ## 12. Risks
 
@@ -1238,7 +1259,7 @@ again that they are free.
 | `spawn_blocking` | It brackets the native loop by name, which is wrong under any complete executor, declared or hand-built. GI moves the bracket behind the park's token (R5) |
 | `yo test` | A test file is an entry module and may declare `global_io`. `yo test --io sim` is the runner's override, as `yo test --allocator debug` is the heap's: each test root is compiled as if it declared std's simulation executor, unless it declares its own. No `yo compile` or `yo build` flag exists |
 | A library build | E0966. Whether a library's thread entries call the program's `thread_io` follows the ruling on `issues/retired/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` |
-| Freestanding and no-libc targets | [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P0 to P9 keep the native runtime, so nothing changes there. On a target with none (its P10), `global_io` is how an entry point gets an `Io` at all; without it, E0970 |
+| Freestanding and no-libc targets | Linux without a C library ([`FREESTANDING`](FREESTANDING.md) LN2, which is [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P4) keeps the native runtime, so from LN2 an entry point gets its `Io` there with no declaration; at LN1 it is a floor target like the others. On a target with no loop of its own ([`FREESTANDING`](FREESTANDING.md), since 2027-01-01; the browser's `JsLoop` is its phase FA), `global_io` is how an entry point gets an `Io` at all; without it, E0970 |
 
 **X8.** `Allocator.global()` exists because allocation is ambient
 (`docs/en-US/CAPABILITIES.md`, "What every function may do"). An `Io` is a

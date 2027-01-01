@@ -998,7 +998,7 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
     `{ GlobalAlloc } :: import("std/heap")` and `{ System, SystemAlloc } :: import("std/heap/system")`.
   - **Found on the way.** A method that shares its name with a field cannot be called as `Type.method(&v)` (the
     field's type wins:
-    `issues/2026-12-09-a-type-qualified-call-to-a-method-named-like-a-field-resolves-to-the-field.md`), so the docs'
+    `issues/fixed/2026-12-09-a-type-qualified-call-to-a-method-named-like-a-field-resolves-to-the-field.md`), so the docs'
     and tests' `LiveCount` keeps its count in a field named `blocks`.
   - **Not built here.** `std/heap/mimalloc.yo` uses `link_bundled`, so it waits for the seed (parked in
     `plans/backlog/SEED_VERSION_AUTOMATION.md`); `heap.Tlsf` (error 5) and `heap.Debug` are std work due before
@@ -1492,10 +1492,10 @@ What the probe showed:
   load-bearing twice: for the lifetime and for the address.
 - **The checker already guards the door** (§8.6): a local is E0923, a
   `mut(G)` binding is E0916, a state that is not `Sync` is E0602.
-- **The table must be built in the generic body.** The same table returned
+- **The table is built in the generic body.** The same table returned
   from a `(fn(comptime(T) : Type) -> comptime(AllocatorVTable))` function
-  passes `yo check` and fails in the C compiler
-  (`issues/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md`).
+  passed `yo check` and failed in the C compiler before v0.2.99
+  (`issues/fixed/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md`).
 
 `from_raw` is the same body over `state : *T`, with no `Sync` bound.
 

@@ -16,7 +16,7 @@
 { read_to_string } :: import("std/fs/file");
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
-{ AstExpr, ast_expr_id } :: import("../../src/expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_fn_call_of } :: import("../../src/expr.yo");
 { analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
 { mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
 { Rvalue, token_position } :: import("../../src/yir/body.yo");
@@ -193,4 +193,26 @@ test("yir build, roots: a constant of a generic function is one object for each 
   });
   assert(rows == usize(4), "the constant has another number of rows than four");
   assert(ids.len() == usize(2), "the constant has another number of ids than two");
+});
+/// The dispatch without a rule for a call of the name `planted`.
+_lower_without_planted :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
+  if(ast_expr_is_fn_call_of(node, "planted", Option(usize).None), .Err(Stop.Unlowered(String.from("planted"))), lower_node(lx, node, want))
+);
+// A form that the evaluator takes and the loan-facts pass has no rule for: the tree
+// checker judged the body, and its answer stands.
+test("yir build, roots: a body with a form that has no lowering keeps the answer of the tree checker", {
+  std_path := resolve_std_path();
+  text := String.from(
+    "planted :: (fn(v : &i32) -> i32)(v.*);\nholds_one :: (fn() -> i32)({\n  x := i32(1);\n  planted(&x)\n});\nmain :: (fn() -> unit)({\n  _n := holds_one();\n});\nexport(main);\n"
+  );
+  assert(_analyze(&String.from("tests/yir/dump/roots/with-a-rule.yo"), &text, YirMode.Loans, &std_path, io), "the program does not evaluate");
+  set_lower_fn(_lower_without_planted);
+  path := String.from("tests/yir/dump/roots/planted.yo");
+  mm_set_open_document(path.clone(), text.clone());
+  yir_set_mode(YirMode.Loans);
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  found := analyze_document(&path, &text, &std_path, io, &mut out);
+  yir_set_mode(YirMode.Off);
+  set_lower_fn(lower_node);
+  assert(found.is_empty(), "the program is refused");
 });

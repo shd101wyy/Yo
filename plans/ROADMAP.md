@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-30.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-31.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -15,16 +15,16 @@ origins name *what* is borrowed) and adds explicit capabilities, comptime,
 contracts and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
 run is checked at run time, and `--report` says which checks the kernel proved
-(step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
+(step KR, v0.2.95). Builds remove those on request from v0.2.100 (KE), and by
 default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
-v0.2.100 and on Windows by v0.2.101, before v0.3.0, and the C backend stays
-maintained.
+v0.2.100, and on Windows in the same release or the next one, before v0.3.0.
+The C backend stays maintained.
 
-## Now: v0.2.98 to v0.2.101, then v0.3.0
+## Now: v0.2.99 to v0.2.101, then v0.3.0
 
-Last published: v0.2.97 (2026-12-30), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.97>.
+Last published: v0.2.98 (2026-12-31), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.98>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -41,10 +41,9 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. With `YO_BORROW_FACTS=pass` the loan-facts pass judges every body or ends with an error ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm, for programs and shared libraries; the default stays C. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). The shipped compilers are compiled with a profile made in the release (§7.4). Every host's bundle has the image of the evaluated std, so a `yo` command does not evaluate std again ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)). An applied trait takes `Tr(Item :: T)` beside `Tr(Item := T)` (VERDICTS-139). | Gate G-b (§14.5) |
-| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
-| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
-| v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
+| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5): no function is left to the old emitter on any of the five targets; one complete run on the release's commit is open. |
+| v0.2.100 | **LLVM is the default backend on Linux, macOS and Windows**; `--backend c` builds through C. All three together is the aim (maintainer, 2027-01-01); Windows is left out only if its gate is red. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `--proved-checks erase` leaves the proved checks out (step KE). **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit. KE has its own gate (an independent reader and 1,000 generated programs find no wrong proof) and holds nothing: else v0.3.1 |
+| v0.2.101 | Only if Windows missed v0.2.100: **LLVM is the default backend there**, x64 and arm64. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
 | v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. `README.md` loses its line "Work in Progress :) Not Ready!" in the release PR (maintainer, 2026-12-31). | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
 **LLVM becomes the default on Linux, macOS and Windows before v0.3.0, platform
@@ -52,7 +51,7 @@ by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
 2026-12-29 for Windows;
 [`VERDICTS-137`](verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)).
 `yo` writes LLVM IR as text and clang compiles it. No LLVM is linked into `yo`,
-so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
+so `yo.c` still builds with any C compiler. `wasm32-wasip1` stays on C until
 after v0.3.0, and nothing that needs the borrow checker to be right to make a
 program faster (`noalias`) is switched on before it.
 
@@ -60,12 +59,17 @@ program faster (`noalias`) is switched on before it.
 2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
-download that the installer fetches. The two Linux hosts are published (32
-and 30 MB, `toolchain-22.1.8-3`) and `--cc bundled` uses them; they
-become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as a
-Windows host's default target, and Emscripten fetched on first use in v0.2.100.
+download that the installer fetches. All six hosts are published
+(`toolchain-22.1.8-3`); `yo` takes those of Linux and Windows. It becomes the default on
+Linux and Windows in v0.2.99, with `-gnullvm` as a Windows host's default
+target, and on macOS in v0.2.100. Emscripten is never fetched
+([`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
+
+**Intel Macs stay supported until GitHub drops its Intel runners** (maintainer,
+2026-12-31): the download, the tests and `x86_64-apple-darwin`. Their bundled
+toolchain ships only if its gate is green; without it they use Apple's clang.
 
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
@@ -79,7 +83,6 @@ Beside the rows, and holding nothing: the proof steps. What separates `--report`
 
 - **No gate waits for time to pass** (maintainer, 2026-12-30; `AGENTS.no-soak-time`). A gate is a state of one commit: when every check it names is green in one complete run, the next step lands. Work on the later rows goes on beside the earlier ones.
 - **The language is never frozen**, at v0.3.0 or at any other release (maintainer, 2026-12-25; `AGENTS.never-freeze`). A change to the syntax, a type, std or a rule lands in the release it is ready for, under "Changing the language" below. Nothing is rushed into a release, or dropped from the plan, because a later one would be too late.
-- **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
 - **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
 - **When lanes or build slots are short**, until v0.3.0 is cut (after it proofs go first): first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. The frames step (v0.2.97) is merged, so the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 waits for them (LOWERED_IR §14.8, §16.1).
@@ -96,7 +99,7 @@ opts out).
 - **Its docs pass** changes the words of PHILOSOPHY and the README slogan ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md) §5).
 - **Of memory safety** its notes make the soundness claim (S) only if no S1 is open. That does not gate the cut.
 - **Of verification** its notes say: a contract is checked at run time; the kernel is in the release; "checks Mathlib" only if K3 is done; that builds prove, or erase, only if KR or KE shipped.
-- **Not in it:** no libc by default, erase by default, written specs by default, proved by default (below).
+- **Not in it:** erase by default, written specs by default, proved by default (below).
 
 ## After v0.3.0: the 0.3.x series
 
@@ -110,14 +113,14 @@ its gates, and counts as part of this roadmap.
 else** (maintainer, 2026-12-29; `SERIES_0_3.order`). When lanes or build slots
 are short, a higher rank is staffed first. The goal under it has not changed: a
 program that a model wrote is right. A contract is an assert, and an assert
-checks only the inputs some run supplies; a proof covers them all. So what a
-proof stands on is proof work too: an S1 that breaks what a proof assumes, and
+checks only the inputs some run supplies; a proof covers them all, for one call
+in one thread. So what a proof stands on is proof work too: an S1 that breaks what a proof assumes, and
 the tests that look for a false one.
 
 | Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
 | --- | --- | --- | --- | --- |
-| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. The report names a contract that contradicts itself or says nothing. Two measurements choose the order of the later passes. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
-| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check of your package is not in the program" |
+| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. The report names a contract that contradicts itself or says nothing. A check that is not proved says for which values it can fail, where that is found. Two measurements choose the order of the later passes. Loops, calls and function values stop hiding what a program says: they are most of the 1,494 checks of std that are not proved (3,149 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc; `main` on the process's main thread ([`VERDICTS-142`](verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md)) | "Every build says which of its checks are proved" |
+| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; C sources and macOS frameworks in `yo build`; `TaskScope` (VERDICTS-142) | "A proved check of your package is not in the program" |
 | v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). `assert_by` and `calc` let an author help the search. The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
 
 A release cut without its item drops the sentence and not the date. No release
@@ -142,9 +145,30 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
 
-**The LLVM backend after v0.3.0**, in any release whose gate holds: the two wasm
-targets (LLVM_BACKEND §3.10). A stage of the
+**The LLVM backend after v0.3.0**, in any release whose gate holds: `wasm32-wasip1`
+(LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
+
+**WebAssembly without Emscripten** (maintainer, 2027-01-01;
+[`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md),
+[`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md)'s third amendment): `wasm32-wasip1` is built with the bundled
+toolchain and its wasi-libc (W0, target v0.3.1), and a wasip1 library module loads in a browser through a small
+JavaScript loader that ships with Yo (W4a). `wasm32-unknown-emscripten` is deleted in the release after markdown-yo
+and tetris-yo build without it (E1, target v0.3.2). `wasm32-wasip1` prints LLVM IR after v0.3.0 (WL).
+
+**Targets with no operating system** (maintainer, 2027-01-01; [`FREESTANDING`](backlog/FREESTANDING.md)): one floor
+for all of them. The root declares the heap, and optionally the console and the executor; std is one, and a program
+that reaches what its target lacks gets a coded diagnostic. `wasm32-unknown-unknown` is the first such target (W4b,
+target v0.3.4 or v0.3.5), `aarch64-unknown-none` the second, and two microcontroller triples follow the toolchain
+that carries their LLVM targets. Its first phases are the panic sink, the formatting and the libm of
+[`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), built once for both.
+
+**Linux without a C library** (maintainer's question, 2027-01-01;
+[`VERDICTS-141`](verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md)): a target that a program asks for,
+`x86_64-unknown-linux-none` and `aarch64-unknown-linux-none`, on the same floor (LN1, target v0.3.5). It is never
+the default: a Linux program links its C library, and the self-contained build is static musl, which gets Yo's own
+`memcpy` (M1, target v0.3.1). Files, sockets and threads there (LN2, LN3) wait for a program that needs them.
+FREESTANDING §8 is the one phase table.
 
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
@@ -154,7 +178,7 @@ releases its gate needs (SERIES_0_3 §6).
 3. **The agent loop**: a resident checker, `yo diff`, `yo rename`, an ambient report ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md)).
 4. **Executors**: `io.spawn_send`, `std/async/executor`, a simulation executor, `global_io` ([`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md)).
 5. **Fast programs**: counters, then a range pass over the overflow and index guards ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)); then what LLVM can use and C cannot say (`noalias` on `&mut`), each behind its own gate (LLVM_BACKEND §3.7).
-6. **No libc on Linux** by default ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)).
+6. **The floor**: targets with no operating system, and Linux without a C library as a target asked for ([`FREESTANDING`](backlog/FREESTANDING.md) §8, [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)). M1, F1, P3 and FP may start beside the themes above.
 7. **Packages**: a package boundary, an orphan rule, a capability allow list, tarballs and mirrors ([`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md)).
 
 Small std and tool items fill any release, and six breaking changes wait for a
@@ -176,8 +200,9 @@ the three admission questions of
 The reasons and the triggers are in SERIES_0_3 §8.
 
 - **Claims and gates:** calling a program "correct" with no reader; proofs about interleavings; validating the C of each compilation; a contract sweep of `src/`; a gate that only asks whether a spec exists.
-- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT and freestanding targets.
+- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist.
 - **Surface with no evidence yet:** must-consume types, `defer`, error return traces, half-open ranges, `Secret(T)`, lock ranks, a static stack bound, a restricted `Io`, user-defined derives, `a ?? b` (paused).
+- **Decided against:** no libc as the default on Linux, a `--libc` flag, Windows without the CRT (VERDICTS-141).
 - **Research:** a direct WebAssembly backend, a threaded evaluator, an executor that migrates tasks, the async runtime in Yo, async coroutines, composable effects beyond the error channel, a SICP edition.
 - **The candidate catalogues** ([`README`](README.md)) are pull-only: an item enters a release when a release needs it.
 

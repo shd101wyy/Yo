@@ -10,8 +10,9 @@ name: Proved checks, a second kernel and generated programs
 #
 #   gh workflow run proved-checks.yml --ref <branch> [-f parts=generated] [-f programs=50] [-f seed=20000]
 #
-# `planted` shows that the generator still finds what it is there for: a compiler whose prover has a fault on purpose
-# (scripts/planted-faults/) must be caught by it. The patch is applied in that job alone.
+# `planted` shows that the generator still finds what it is there for: each compiler whose prover has a fault on purpose
+# (a patch of scripts/planted-faults/) must be caught by it. The patches are applied in that job alone. When one no
+# longer applies, plant the fault again in the new text; when one is not found, the generator has lost a shape.
 #
 # `erased`, by hand only, is net N8 for the compiler: a compiler that is built without its proved checks prints the same C
 # of the compiler as one that has them, and passes the language suite, std's tests and the CLI cases. The proofs of src/ take hours.
@@ -96,6 +97,16 @@ jobs:
         run: |
           bash scripts/lean-slice/check-proofs.sh /tmp/std.ndjson
           bash scripts/lean-slice/check-proofs.sh /tmp/fixtures.ndjson
+      # A check that the prover does not try is in the report, and counts as not proved. This number may only fall: lower it when
+      # it did. A rise means that the prover stopped reading something of std (PROOF_KERNEL section 11.2).
+      - name: No more checks of std are left untried than recorded
+        env:
+          NOT_TRIED: "2"
+        run: |
+          n=$(grep -c '(not tried: ' /tmp/std.txt || true)
+          echo "$n checks of std were not tried, $NOT_TRIED are recorded"
+          grep -o '(not tried: .*' /tmp/std.txt | sort | uniq -c | sort -rn | head -20 || true
+          [ "$n" -le "$NOT_TRIED" ] || { echo "::error::$n checks of std were not tried, $NOT_TRIED are recorded"; exit 1; }
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -176,7 +187,15 @@ jobs:
           sudo sysctl -q kernel.core_pattern=core
           ulimit -c 0
           python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --keep generated --jobs 3 \
-            --programs "$PROGRAMS" --seed "$(( ${SEED:-$(( GITHUB_RUN_NUMBER * 1000 ))} + ${{ matrix.shard }} * PROGRAMS ))"
+            --programs "$PROGRAMS" --seed "$(( ${SEED:-$(( GITHUB_RUN_NUMBER * 1000 ))} + ${{ matrix.shard }} * PROGRAMS ))" && rc=0 || rc=$?
+          case $rc in
+            0) ;;
+            3) echo "::error title=Wrong proof::a proved check failed" ;;
+            4) echo "::error title=Programs::a program did not compile, or ended without naming a check" ;;
+            5) echo "::error title=Report::a check that failed is not in the report; no proved check failed" ;;
+            *) echo "::error title=Script::the script ended with $rc" ;;
+          esac
+          exit "$rc"
       - name: Upload the programs of a red job
         if: failure()
         uses: actions/upload-artifact@v4
@@ -187,10 +206,15 @@ jobs:
           retention-days: 30
 
   planted:
-    name: A planted fault of the prover is found
+    name: A planted fault of the prover is found (${{ matrix.fault }})
     if: github.event_name == 'schedule' || contains(inputs.parts, 'planted')
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each patch of scripts/planted-faults/, with a compiler of its own.
+        fault: [drop-after-ensures, member-of-another-trait, a-wait-forgets-nothing, a-loan-starts-where-it-is-written, a-copied-loan-is-nobodys, a-creation-runs-nothing, a-name-runs-nothing]
     steps:
       - name: Checkout develop, or the branch of a run by hand
         uses: actions/checkout@v4
@@ -214,7 +238,7 @@ jobs:
           v=$(grep -hE '^[[:space:]]*SEED_VERSION: v' .github/workflows/test.yml | head -1 | awk '{print $2}')
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Plant the fault
-        run: git apply scripts/planted-faults/drop-after-ensures.patch
+        run: git apply "scripts/planted-faults/${{ matrix.fault }}.patch"
       # The cache's key has the content of src/, so this compiler is never taken for the sound one.
       - name: Stage 1 (seed `yo build`, cached on the compiler's inputs)
         uses: ./.github/actions/stage1-cached
@@ -225,8 +249,8 @@ jobs:
         run: |
           sudo sysctl -q kernel.core_pattern=core
           ulimit -c 0
-          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --jobs 3 --programs 9 --seed 30000 | tee /tmp/planted.txt || true
-          grep -q 'a proved check failed' /tmp/planted.txt || { echo "::error::the planted fault was not found"; exit 1; }
+          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --jobs 3 --programs 9 --seed 30000 --behind 20 --called 40 --read 12 && rc=0 || rc=$?
+          [ "$rc" = 3 ] || { echo "::error::the planted fault was not found (the script ended with $rc)"; exit 1; }
 
   erased-compiler:
     name: The compiler without its proved checks
@@ -236,7 +260,6 @@ jobs:
     timeout-minutes: 355
     env:
       YO_MAIN_STACK_MB: "4096"
-      YO_EMIT_VIA: yir
     steps:
       - name: Checkout develop, or the branch of a run by hand
         uses: actions/checkout@v4

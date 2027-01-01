@@ -212,10 +212,10 @@ one.*
 | K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.92 |
 | K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 11.9 MB (2026-12-20) and needs no Lean on the box. The export is NDJSON (`lean4export`'s `format_ndjson.md`, 3.1.0): a natural literal is `natVal`, a JSON string, read as decimal (the schema does not state the base), through `BigNat.from_str_radix`; the format "is still in flux" (its issue #3) | the suite, in CI, pinned by the tarball's hash and date: every invalid proof refused by a verdict (a crash or a timeout of Yo's kernel is a failure, not a refusal), every valid one accepted, the corner cases reported outside the gate. A nightly job follows the arena's head | v0.2.93 |
 | KS | **The spike: a thin slice of K4 and K5, before K3.** The propositions of the valid fixtures' obligations in the quantifier-free integer and bit-vector fragment, and one pass, linear integer arithmetic with a wrap read as a remainder. It answers whether the search can carry the product before more is spent on the kernel's speed | the counts below, per fragment, published, with each rule written before the run | v0.2.94, ahead of K3 |
-| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. *Tried early on 2026-12-30: all 223,497 declarations of Lean's core are accepted ([`KERNEL_LEAN_CORE_TRIAL.md`](KERNEL_LEAN_CORE_TRIAL.md), with an estimate for Mathlib and what has to change first).* The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
+| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. *Tried early on 2026-12-30: all 223,497 declarations of Lean's core are accepted ([`KERNEL_LEAN_CORE_TRIAL.md`](KERNEL_LEAN_CORE_TRIAL.md), and on 2026-12-31 all of Mathlib, 820,384 constants, by the kernel of v0.2.99 (§5 there). The nightly job and the entry in the arena are open).* The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
 | K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). A clause that calls a function with a contract is never proved from that contract until the call is shown to return: it stays an assert ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md)). `encode.yo` stays beside it until K6 (K-D12). `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export | from v0.3.2, ends in v0.3.3 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts. From the first `ok`, a function the kernel path calls proved keeps its asserts, so an assert that fires on one in a test is a fault of the walk, the encoder or the kernel. K5 decides how a call inside a clause is shown to return | the parity count against `tests/spec/z3-final-outcomes.tsv` only rises: the share of its non-vacuous `ok` rows the kernel path proves, per fragment; no negative fixture is proved; no assert of an `ok` function fires | after K4 |
-| K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). **Z3 leaves CI in the same change** (K-D12), on §11.6's two conditions: each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted | the count at 100% for a week; §11.6's two conditions; an author's way out is there (§11.2) | v0.3.4 |
+| K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). **Z3 leaves CI in the same change** (K-D12), on §11.6's two conditions: each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted | the count at 100% in one complete run on its commit (it read "for a week"; `AGENTS.no-soak-time`); §11.6's two conditions; an author's way out is there (§11.2) | v0.3.4 |
 | after K6 | Written specs by default (DEFAULT_ON_VERIFICATION S6d, on its conditions T1 to T3); proved by default (PROVED_BY_DEFAULT S7), on the kernel path. Erase by default (DEFAULT_ON_VERIFICATION S6b) left this row on 2026-12-24: it has its own gates and does not wait for K6 (§11.2) | their own gates | S6d v0.3.5, S7 v0.3.8 |
 
 **K1 as built (branch `v0292/k1`, 2026-12-21).** `std/big-nat` holds `BigNat`, a natural with no width: base 2^32
@@ -268,9 +268,14 @@ not is an ordinary definition, so a forged prelude is checked as it is written. 
 `Nat.xor` recurse on a well-founded measure: for them the check first shows that the recursion unrolls, and then that
 its body is the operation's. A byte-array literal has a type only
 when `List.nil`, `List.cons`, `Array.mk`, `UInt8.ofNat` and `ByteArray`'s constructor have the types they have in
-Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal also
-needs `String.ofList` of its characters to give its bytes. With `--axioms`, `propext`, `Classical.choice` and
-`Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
+Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal means
+`String.ofList` of its characters. It has a type under the same condition, on `Char.ofNat` and `String.ofList`, and its
+text is not looked at for that. That its first field is its bytes depends on what `String.ofList` does, so the kernel
+shows it for a literal when a reduction asks for the field, and refuses the proof when it does not hold. So a literal is
+notation for a term whose type was checked, and whatever the constants do, a proof with literals is a proof with those terms in their place.
+Two literals with different texts may be found unequal although the terms behind them are equal, under another `String.ofList` than
+Lean's. That can only refuse a proof: no rule of the kernel accepts something because two terms differ.
+With `--axioms`, `propext`, `Classical.choice` and `Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
 
 **No constant gets a meaning from its name (row `PROOF_KERNEL.K2-no-meaning-from-a-name`).** Where the kernel treats a
 name specially (`Nat` and its operations, the constants under a byte-array or string literal, `Eq` under the quotient,
@@ -403,8 +408,8 @@ pass for it exists. It is a measurement: it runs where Lean is installed, and no
 
 **What "verified" means at v0.3.0.** Validated: the arena's suite, Lean core and Mathlib checked with the same
 verdicts as Lean's own kernel, and the kernel entered in the arena beside the others. It does not mean proved
-sound. A soundness proof of the kernel is a later item of the kind [`PROVEN_CORE.md`](PROVEN_CORE.md) plans for
-its Core checker, and `lean4lean`'s formalization of the theory is where it would start. The kernel is also not
+sound. A soundness proof of the kernel is rung PK of [`PROVEN_CORE.md`](PROVEN_CORE.md) §6, which has no release:
+no step here waits for it, and until it exists the kernel's nets are N1, N5 and the arena. The kernel is also not
 proved in that window: after K0 its own contracts are run-time checks, like the rest of `src/`.
 
 **Why Z3 stays in CI until K6, as tests only (K-D12).** Z3 is called by `tests/internal/verifier*.test.yo` and
@@ -628,7 +633,7 @@ this section is the later one; the rows it amends say so.
 | K-D10 | **Erasure is per check, and a premise counts only if something enforces it** (§11.5). A `requires` stays at its function's entry until a call site can choose an unchecked entry (KE2). No setting removes a check in a `yo test` build |
 | K-D11 | **A verdict is a function of the obligation, the compiler's version and the target.** Every limit is a count of steps and a constant of the version; no wall clock decides a verdict, so two machines print the same C. A build that erases prints how many checks it removed and the hash of that set |
 | K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *It reverses the maintainer's decision of 2026-12-21. It stands: the roadmap they asked for on 2026-12-29 has Z3 leave at K6* |
-| K-D13 | **KR and KE land during the YIR campaign, v0.2.95 to v0.2.99.** (*Amended 2026-12-25:* it amended a feature freeze, and there is none, `AGENTS.never-freeze`.) Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
+| K-D13 | **KR and KE land during the YIR campaign, v0.2.95 to v0.2.99.** (*Amended 2026-12-25:* it amended a feature freeze, and there is none, `AGENTS.never-freeze`. *Amended 2027-01-01:* KE comes in v0.2.100. Two readers of the rule "what may a call write" found wrong proofs, so the setting waits for a third who finds none.) Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
 | K-D14 | **An index states its bound as a `requires`** (2026-12-24, on the coverage lane's question). `Index` gains an observer `has_index(self, idx : &Idx) -> bool` with the default `true`, `index` and `index_mut` state `requires(self.has_index(&idx), "index out of bounds")`, and `IndexMut` requires `Index`. std's positional containers define the observer and lose their `if` and panic; a map by key keeps the default. No precondition is inferred from a guard and a panic |
 | K-D15 | **A theorem of the slice is taken as a statement, by the file's sha256** (2026-12-25, coordinator, on lane KL's numbers). The compiler proves on a slice of Lean core whose definitions it checks in every process and whose 32 theorems it takes without their proofs. CI checks those proofs with the same commit's kernel and compares the two (§11.7). There is no cache of a checked environment: a user could write to it |
 
@@ -638,9 +643,9 @@ this section is the later one; the rows it amends say so.
 | --- | --- | --- | --- |
 | **KY** | Nothing. `src/verifier/yir/` turns each complete YIR body into obligations, one per `check`. Reached by internal tests only | Under Z3 (`YO_TEST_Z3=1`): no negative fixture of `tests/spec` has every check proved, and every valid fixture `vc.yo` proves is proved, or is listed with the fact KY lacks. The count over std's lowered bodies is published per kind of check and per reason for "not attempted" | done 2026-12-25, internal: under Z3, 2,146 of the 3,566 checks in std's lowered bodies are proved, 1,513 of them through no contracted callee's body |
 | **KR** | **The builds report.** `yo check`, `yo compile` and `yo build` end with one line, for example `contracts: 1,840 checks, 412 proved, 1,428 checked at run time; 57 clauses unchecked`. `yo check --report` (with `--format json` and `--explain <fn>`, K-D7's names) lists every check of the package with one status: `proved`, `runs`, `cannot run`. The binary is the same as without it. `yo test` proves nothing and keeps every check. A check whose obligation has a counter-example is not an error: the generator over-approximates, so `--explain` shows it as a counter-example of the obligation | Nets N1 to N6 of §11.6 hold; the proved set of `./std` and of `./src` has the same hash on the Linux box, the Mac and CI, cold and warm; cost published (cold, warm, memory), not a gate | v0.2.98; v0.2.97 if KY and KS both land by about 2027-01-10 |
-| **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | The repair of the false "proved" of 2026-12-29 is on develop (a callee writes through a raw pointer of its own, and the caller kept its facts about that place); one complete run on one commit, after that repair, in which every proved check still runs and none fails (the suites, the examples, the corpora, generated inputs); nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.99; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
+| **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | The repair of the false "proved" of 2026-12-29 is on develop (a callee writes through a raw pointer of its own, and the caller kept its facts about that place); one complete run on one commit, after that repair, in which every proved check still runs and none fails (the suites, the examples, the corpora, generated inputs); nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.100; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
 | **KE2** | **A proved `requires` is skipped by the call.** A function with a running `requires` is printed with a checked and an unchecked entry. A direct call whose `requires` are all proved under §11.5 calls the unchecked one. A function value, a `dyn` table, a closure, an exported symbol and every C caller name the checked one | KE's, and twin fixtures for each kind of indirect call | v0.3.1 |
-| **S6b** | **Erased by default**: `proved_checks` defaults to `erase` outside `yo test` (DEFAULT_ON_VERIFICATION S6b) | G1a, G1b and G2 as restated there: KE in two releases, and `yo test --props` (v0.3.1) run against kept twins with no proved check failing | not before v0.3.2 |
+| **S6b** | **Erased by default**: `proved_checks` defaults to `erase` outside `yo test` (DEFAULT_ON_VERIFICATION S6b) | G1a, G1b and G2 as restated there: KE in two releases, and `yo test --props` (v0.3.1) run against kept twins with no proved check failing. On the commit that changes the default, net N4 is run whole and finds no wrong proof: the test suite, std's tests and the generated programs, and the planted fault is caught (2026-12-31, issue #3021) | not before v0.3.2 |
 | **K6**, then **S7** | Parity; a clause nothing runs must be proved, and `unchecked` ends; Z3 leaves CI. Then proved by default (PROVED_BY_DEFAULT S7) | §5's K6 row; PROVED_BY_DEFAULT's | K6 v0.3.4, S7 v0.3.8 ([`SERIES_0_3`](SERIES_0_3.md) §5) |
 
 K4 and K5 are no longer steps in front of the builds. K4 is what is left of the encoder after KS: the sorts of the
@@ -721,16 +726,15 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > 5. **The printer: written (2026-12-30).** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed
 >    from YIR ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
 >    evaluation and then go on to the printer, without the checks that may go. Each such body is validated again.
-> 6. **The setting: `yo compile` has it, behind the printer's knob.** `YO_EMIT_VIA=yir yo compile a.yo --proved-checks erase` leaves the checks out, and
->    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. It is refused without the knob, and
->    `--help` does not name it before v0.2.98. `yo build` has it too: the three artifact builtins read `proved_checks`
+> 6. **The setting: `yo compile` has it.** `yo compile a.yo --proved-checks erase` leaves the checks out, and
+>    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. `--help` does not name it yet. `yo build` has it too: the three artifact builtins read `proved_checks`
 >    (`"keep"` or `"erase"`), `yo build --proved-checks keep|erase` takes the place of what the build file says, and the build prints the
 >    same line, in which a check counts as erased when one of its programs left it out. Such a program is not taken from the shared cache
 >    and does not start from a copy of the watch. With `--report` a proved check says `erased`, or why it stays. Five programs of `tests/cli-cases` print the same with 250 to 360 checks of std erased as
 >    with every check. Still to write: the field in `std/build.yo`'s configs, which comes with the manual when the setting is public
 >    ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)); and `assert`, a call of a std function and no `check` statement, whose
 >    proved ones all stay so far.
->    **It is refused with a message of its own until it is opened**, under every printer; `YO_ERASE_PROVED_CHECKS=1` is for the
+>    **It is refused with a message of its own until it is opened**; `YO_ERASE_PROVED_CHECKS=1` is for the
 >    tests and for the runs of the gate (the CLI case `compile-refuses-to-erase-proved-checks`).
 > 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
 >    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
@@ -763,10 +767,29 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **`trivial`**: an `ensures` is proved with every fact of the body left out, as `nothing to prove` is for a `requires`.
 > - Found is certain, not found says nothing. Both are rows of the report from v0.3.1, and errors from K6 on. K6 also needs the
 >   third probe of DEFAULT_ON_VERIFICATION S2, `infeasible`: from then on a clause that nothing runs may be a premise.
-> - **False for some values.** A pass may propose values and evaluate the obligation at them. That refutes the obligation and
->   not yet the contract, because the generator assumes less than the program does (§11.5). So the report prints the
->   values as a hint and never says "refuted". A run refutes: `yo test --props` tries the values first, and a check that
->   fails is printed as a Yo test. This is K6's counter-example, and it is built after `--props`, in v0.3.3.
+> - **Values that break a check** (`PROOF_KERNEL.breaking-values`, 2026-12-31). When the search finds no proof, the prover tries a few values and
+>   evaluates the obligation at them. That breaks the obligation and not yet the contract, because the generator assumes less than the
+>   program does (§11.5). So the values are a hint, and what the report says depends on the row:
+>
+>   | The row | What is printed | Where |
+>   | --- | --- | --- |
+>   | names nothing unknown | `can fail for: a = 4294967295, b = 1` | the report |
+>   | names something unknown | `what is known allows: a = 4294967295, b = 1` | `--explain` alone: the program may never reach these values |
+>   | no values were found | what it says today | |
+>
+>   The report never says "refuted". A run does that: `yo test --props` tries the values first, and a check that fails is printed as a Yo
+>   test. This is K6's counter-example. The hint is in v0.3.1, before `--props`.
+>   - *The values:* 0, 1, the ends of the type, the constants of the obligation and their neighbours; then a value that breaks a premise is changed.
+>     They follow from the obligation, and the limit is a fixed count of evaluations, no clock (K-D11).
+>   - *Nothing trusts it.* It accepts nothing and changes no status. A fault in it can only print a wrong hint.
+>   - *Two tests are part of the piece:* Z3 confirms the values over `tests/spec` in CI, and an obligation that is proved never gets values.
+>   - *The first step is the names.* A hint has to name the variables as the source does. Whether those names reach the obligation is not
+>     checked yet. If they do not, that is repaired first, or the hint does not ship.
+>   - *Measured with a sketch in Python* over the 624 different obligations of std that stay open (§11.8), against `bv_decide`: it broke 393 of
+>     the 598 that are false as stated (66%), and none of the 22 that are provable nor of the 4 without an answer. Half took 14
+>     evaluations or fewer, 95% at most 509. The time inside the compiler is not measured.
+> - **Which obligation a row belongs to.** `--format json` gives each row the sha256 of its obligation in `obligation` (several are joined with
+>   `+`, `null` where there is none), so a tool can go from a row to what the prover was asked. The text report does not print it.
 >
 > **An author's way out of a true clause that the search does not prove** (`PROOF_KERNEL.way-out`). From K6 on such a clause can
 > fail a build, so these are there before it:
@@ -777,6 +800,20 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > | `assert(p)` as a `check` of YIR, so that a proved one can go. The generator reads the call as a check already; the kind `Assert` exists in YIR and nothing builds it | v0.3.1, with KE2 |
 > | `assert_by(p, { … })` and `calc` (§9): a design doc in v0.3.2, then the two forms with K5's quantified facts | v0.3.3 |
 > | A `lemma` that cites a Lean theorem (§8, question 3) | v0.3.4, with K3 |
+
+> **What a report leaves out, it says** (2026-12-31, issue #3021; `PROOF_KERNEL.report-says-what-it-omits`). "N checks, M proved" is read as a
+> share of the program, so what is not among the N has to be visible. A check that was given up on is among them: a body that is not
+> followed (`not tried: …`) and a function whose budget is spent have their rows, which count as not proved. Three things have none:
+>
+> | Without a row | What changes | When |
+> | --- | --- | --- |
+> | An `assert` in a body that is not followed | it gets its row, like the other checks of that body | v0.2.99 |
+> | A function of the package that was not looked at: a generic one that nothing in the run instantiates ([issue](../../issues/2026-12-31-the-report-says-nothing-of-a-generic-function-without-an-instance.md)), or a body that the lowering leaves out | the summary ends with how many there are, by reason, when there are any | v0.3.1, before the line needs no flag |
+> | A `panic` that the function's own body reaches | `--explain <fn>` and `--format json` name its place. The text report and the counts stay as they are: a `panic` is no check (§11.5). `unwrap` and `expect` have a row already, their `requires` at the call | v0.3.1 |
+>
+> There is no line per function that says where a call may stop. What the function itself can fail is what its rows with `runs` say, and what a
+> callee can fail stands in the callee's. A clause that promises never to stop is not adopted either; the reasons are in
+> [the question on trap-freedom](../../issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md), which K6 answers.
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
@@ -797,7 +834,7 @@ value and a list of facts. It writes no YIR.
 | `call` | the result is unknown, and so is everything reachable through a `&mut` argument, every `global-mut`, and every place whose type holds an `UnsafeCell` and that an argument reaches (D18's frame, with the cells). A callee that may write through a raw pointer writes more: the note "Raw pointers" below. Then the callee's running `ensures` are facts: its clause range (§11.4, Y2) is evaluated with the arguments and the result, its `old` snapshots in the state before the call. A small callee with no loop, no write and no check that can fail may be read as a definition instead |
 | `dyn`, `closure` and `indirect` calls | as a call with no contract, except a `dyn` member, which has its trait's contract |
 | a write through a raw pointer, `asm`, a call of an `extern` function | every place whose address was taken becomes unknown; in the first version the checks after it in that body are `not attempted: raw-write` |
-| `suspend` | bodies that suspend are not attempted until the frames pass (L6) keeps their `check` statements; then a `suspend` is a call with no contract |
+| `suspend` | a call with no contract, whatever it waits for: the note "A body that waits" below |
 | `drop`, `storage_dead`, `read` | a drop with glue is a call of that glue; the others change nothing |
 | `opaque`, a body with `rejections` | the body is not attempted |
 
@@ -825,10 +862,18 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
 > | a call of a closure or through a `Dyn` | the receiver's |
 > | a call of the run time that is handed a frame, a future or a variable list | its operands' |
-> | `suspend` | every local's |
+> | `suspend` | nobody's: the future and the item are values that move out. The locals lie in a frame then, whose fields only the body reads and writes |
 > | `asm` | its operands': one may be in memory |
 > | `opaque` | its operands' |
 > | a copy or a move of a value, a call's arguments, an operator, a conversion | nobody's: the value has a new place |
+>
+> The address is lent **from the statement that lends it on** (v0.2.99). The statements of a body run in the order of their numbers, and the one way
+> back is the jump to the head of a loop (rule V2). So before the first statement that lends a local nobody has its address, and nothing can write it;
+> when that statement is in a loop, the first turn may have run it, and the local counts as lent from the head of the outermost loop around it. A
+> statement on the other arm of a branch counts too, which only forgets more. Each open frame is at a statement of its own (`Lends.arrive`): the
+> frames around a callee stay at their calls. A frame that nobody has said a position for counts as past its end, and so does a call that is
+> taken by its contract. `tests/prove-yir/not-yet.yo`. The result of a function is what gains by it: its clauses take a `&` of it at the end, and
+> before that it is nobody else's.
 >
 > A **global** and a **capture record** count as lent from the start: any function can take a global's address, and the record lies where the
 > closure was made. For the same reason a parameter may name them, so a write to a `mut` global by its name changes what any reference
@@ -848,16 +893,94 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > 2. **A write to a local that was lent** may change what a reference that a callee returned points at (`_forget_made`). A
 >    reference that the function was handed cannot name the local.
 > 3. **A write through a raw pointer** may change all of these and every local whose address left (`forget_raw`).
-> 4. **A call that is not followed is a write as in 3 when it may make one.** It may, unless every body it can enter is at
->    hand and none of them writes through a raw pointer or to a `mut` global, makes a `&mut` of what one points at, drops a value with glue,
->    calls through a function value, a closure or a `Dyn`, calls an `extern` function, holds `asm` or suspends
->    (`_may_write_raw`). A `drop` with glue may too. Which value holds the pointer does not matter: it may lie in a private
->    field, in a `mut` global or in a capture.
+> 4. **A call that is not followed is a write as in 3, unless it is shown to write only what its arguments lent it**
+>    (`_may_write_raw`). It is shown when every body it can enter is at hand and every statement of those bodies is one that the table
+>    below lets through. The table lists what is harmless, and all else counts as a write as in 3 (v0.2.99; until then the list was one of
+>    writes, and a `&mut` that was copied out of memory was not on it:
+>    [the S1](../../issues/fixed/2027-01-01-a-check-is-proved-over-a-callee-that-copies-a-mut-reference-out-of-memory.md)).
+>    Which value holds the pointer does not matter: it may lie in a private field, in a `mut` global or in a capture. A `drop` with glue that stands in the
+>    walked body is a call too.
 > 5. **A `&mut` that a callee returned may have been made of a raw pointer**, so a write through it is a write as in 3.
 > 6. **The head of a loop** forgets what 1 to 5 say of any statement in it.
 >
-> So a proof trusts `unsafe(...)` for nothing about which names are one place. `tests/prove-yir/aliases.yo` and
-> `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
+> **What a call may do and still write only what it was lent** (rule 4; `_writes_only_lent` in `gen.yo`). Call a place *lent* when it is a part of a
+> parameter or of a local that the body made, or lies behind a `&mut` in one: its path has no step through a raw pointer, through a `&` or through memory
+> that a value owns, it begins in no global and no capture record, and no step reads a union. A type *lends* when a value of it may hold a `&mut`, a closure or a `Dyn`
+> (`reach_of`; a type that is not listed there lends).
+>
+> | A statement | is let through when |
+> | --- | --- |
+> | an assignment | the place it writes is lent, and its right side is let through |
+> | `ref &mut` | the place is lent |
+> | `ref &`, `addr_of`, `len`, `discriminant` | always. A pointer is only an address: a write through one has a raw step, wherever it stands |
+> | a value that is copied or moved: on its own, into an aggregate, as an argument, into a conversion | its type does not lend, or it comes out of a lent place, one that a `Box` or a handle in a lent place owns included. A constant always: it was made before the program ran and holds no address of a place in it |
+> | an operator | its result does not lend. The one that makes a slice reference of an address and a length does not pass, all-zero bytes do |
+> | a conversion | its result does not lend; or its operand does and it is one of the four that turn a pointer to a value into one to a view of the same value (`unsize`, and the three of a `Dyn`) |
+> | a call of a function | its arguments are let through and so is every statement of its body, which is asked for in the same way. A function without a body does not pass |
+> | an aggregate | it is a value where it stands. A literal of a counted (`ref`) type and a future of a function value are blocks of an allocator, which may be the program's |
+> | a call of the run time | it is one of two (`_runtime_is_quiet`; the table "The run time" below) |
+> | any statement | it names no `thread_local` and no name of C's, in whatever way, and loads or stores no value of a type that only C knows (`_runs_unseen`; "Names that run code" and "Other threads" below). This comes before all other rows |
+> | a call through a function value, a closure or a `Dyn`; `asm`; `suspend`; what the lowering left in the tree | never |
+> | `drop` | the type has no destructor to run |
+> | `storage_dead`, `read`, `check`, a branch, a jump, `return` | always |
+>
+> *Why.* Follow the run of such a call, with every call that it makes. The claim: each `&mut` in a local of one of its frames was reachable from an argument of
+> the first call when it began, or names a local of one of these frames or memory that was allocated since. It holds at the start, and each row keeps it. A `&mut` gets into a local in three ways: it is made by
+> `ref &mut`, whose place is lent, so it names a part of a frame or of what an earlier `&mut` names; or it is a part of a value that is read,
+> which came from such a place; or an operator, a conversion or the run time made it, which the rows leave out but for a conversion to a view, and that names what its operand named. A callee's parameters get values that were let through, and its
+> result is a value of a frame. Now take a write. Its place is lent, so it is a part of a frame, or it lies behind a `&mut`, which the claim speaks of. A place that is neither was not
+> written. What the arguments lent is forgotten at the call in any case (`hand_over`), and so is what they own (rule 1).
+>
+> The claim uses no promise about names, since the table asks the statements and no type, but for `lends`, whose answer rests on the types of the fields.
+> No promise about when a borrow ended is used either: the writers of `tests/prove-yir/moved-loans.yo` all write through a `&mut` whose borrow had ended.
+>
+> **The run time: what each of its functions does in C, and why it passes or not** (rule 4; found by a reader on 2027-01-01). A name in YIR says nothing of the C behind
+> it. A statement calls the program in three places that it does not show: an *allocator* (the one given as `alloc : .Some(a)`, or the root module's `global_allocator`), and the
+> *destructor* of what a counted cell holds, and the *initializer* of a `thread_local`. They are the program's code and may write any place whose address was ever taken.
+>
+> | Run-time function | The C, and what it calls | Passes |
+> | --- | --- | --- |
+> | `cell-new`, `atomic-cell-new` | `__yo_new_<T>`: `__yo_rc_alloc_in`, which calls `alloc` of the given allocator, or `__yo_malloc`, which is `__yo_ga_alloc` and so the root module's `alloc` when there is one. Then it fills the new block | no |
+> | `rc-decr`, `rc-decr-atomic` | `__yo_decr_rc`, `__yo_decr_rc_atomic`, for a `Dyn` `__yo_dyn_release`. At the last count: `__yo_dispose_dispatch`, which is the destructor, and `__yo_rc_free`, which calls `free` of the allocator that placed the block. The atomic one is an acquire, too | no |
+> | `rc-incr`, `rc-incr-atomic` | adds one to the word of the count behind the address it is given, for a `Dyn` by its table (`__yo_dyn_retain`). It calls nothing, but it is a write through an address, and `unsafe` code may give it any | no |
+> | `rc-forget-payload` | sets the word of the type to 0 behind the address it is given | no |
+> | `gen-next`, `gen-drop`, `coro-resume`, `future-start` | run or end a body of the program | no |
+> | `getrandom`, `arc4random_buf`, `BCryptGenRandom`, `getentropy` | the system fills the buffer whose address it is given | no |
+> | `va-start` | writes the list it is given | no |
+> | `panic` | prints its message and calls `abort`. It does not return, so no state is after it | yes |
+> | `ms-sleep` | `usleep`, on Windows `Sleep`. It calls nothing, but a signal handler may run in it | no |
+> | `errno` | reads `errno`, the thread's own | yes |
+>
+> What other statements do in C was read in the same way (`src/codegen/yir/values.yo`, `casts.yo`, `ops.yo`). Two more allocate: the literal of a counted type (`_counted`), and a future of a function
+> value. The conversions of a `Dyn` read its table and call `payload_of`, which the compiler makes and which computes an address. A `drop` calls the destructor and the free (`has_drop_glue`,
+> the question by which the drop is printed). The rest are loads, stores and operators.
+>
+> **Names that run code** (by the same reader). In C a use of a `thread_local` is `(*<name>__tl_get())`, which runs the initializer when this thread uses it first, whatever the use is: a read, a write, a
+> `ref`, an `addr_of`, an operand of a check. A name of C's is written into the C as it is, and the preprocessor reads it first: it may be a macro that calls a function (`errno` and `stdout` are such in some C libraries). `_runs_unseen` asks for
+> every place that the statement touches (`stmt_accesses`, the one list that the validator and the loans pass read, too), and for a function of C's used as a value. Such a statement may write, for a call that is not walked, a clause, a loop's head and the walk itself; the walk
+> forgets before it and, for an assignment, again after it, because C does not say which part of an assignment comes first. Each reading of a name of C's is a value of its own, as of a `mut` global. An `extern` object counts as well, since some header
+> of the program may define its name. The run time's own objects (`__yo_…`) are no macros.
+>
+> *Other threads.* What another thread writes to a place of this program becomes visible here at an acquire. Without one it is a data race, which `unsafe` code promises not to make. So a fact about shared memory must not
+> live over an acquire. Each acquire that a body can make is a call without a body at hand (an operation of `<stdatomic.h>`, a lock, a join), a
+> `suspend`, `rc-decr-atomic`, or **a plain load of an atomic**: `i32(s.done)` over an `atomic_int` is one in C, with the strongest order, and nothing in YIR says so. The body knows such a type only as
+> one that C declares, so each load and store of a value of such a type counts (`_runs_unseen`). None of these passes. A struct that holds an atomic is copied without order, so whoever copies it while another thread writes it races. `rc-incr-atomic` is relaxed and orders nothing. A place whose address was never taken has no other thread.
+>
+> *Signal handlers.* A handler runs between any two instructions of the thread that it interrupts, and no statement shows it. So this is a promise (below): it writes nothing that the interrupted code keeps, but through an atomic. A
+> sleep is off the list all the same, since a handler that ends one is what a program would write.
+>
+> *A value that is known in parts* is handed to a callee part by part (`hand_over`), and that misses no `&mut`: a value has the form of its parts only when all parts of its type are there (an aggregate with as many operands as the type
+> has fields, an enum of a known variant with its payload, the one payload of a `Box`), and a part is again such a value, a reference to a known place, or an unknown value, for which its type
+> answers. A scalar alone is a term, and a scalar is a `bool` or an integer.
+>
+> *A `&T` parameter.* C gets a copy of a small value or the caller's address, as `fn_param_is_ptr_borrow` chooses (VALUES_AND_OWNERSHIP, "Parameters"). The prover takes `r.*` in the callee for the caller's place, which is right for both as
+> long as nobody writes the place in between. That is a rule of the language: while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`, and a value with one in
+> its own storage goes by its address. Safe code cannot break it: a `mut` global or a `mut` `thread_local` is not lent to a call (E0916), a local that is lent is not written by another argument or a closure (E0910,
+> E0911), and a `RefCell` stops the run. `unsafe(...)` promises it. Without it `ensures(out == r.*.a)` of a callee that writes the place through a raw pointer speaks of the old value, and the caller would read it as the new one
+> (the example in MEMORY_SAFETY.md). The prover models neither choice, since a program that can tell them apart has no one meaning.
+>
+> So a proof trusts `unsafe(...)` for one thing about which names are one place, that rule, and for nothing about two `&mut` or about when a borrow ended. `tests/prove-yir/aliases.yo`, `moved-loans.yo` and
+> `two-names.yo` hold programs against each rule, `program-code.yo`, `own-heap.yo`, `names-that-run.yo` and `c-names.yo` such whose writes no statement shows; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
 > develop's 2,617 proved checks, and one more is proved: 2,513 of the 4,462 for which a proof is looked for. A contract that runs at the call wins part of them back (§11.4, Y2).
 
 **Loops: why each rule is sound** (v0.2.97). At the head of a loop the state has to describe the run before *every* turn.
@@ -907,8 +1030,29 @@ has no check, and nothing from what the rest of the callee's body does.
 6. *Drops after the check* run code of the program. When the callee drops a value with glue there, the facts stay facts about the moment
    before, and what a raw write may change is forgotten once more; a result that owns memory is then unknown.
 
-`tests/prove-yir/contracts.yo` has a program against each. The rule is used when the body is not walked, and never in its place: a small
-callee's body says more than its contract, and a proof through it names it (`through`).
+`tests/prove-yir/contracts.yo` has a program against each. A small callee's body says more than its contract, so it is walked, and a proof
+through it names it (`through`). One kind of callee is taken by its contract although it could be walked (v0.2.99): one that may write through a
+raw pointer, has an `ensures` that a call can use, and has more than 40 statements (`_MAX_WRITER`). A walk of it forgets all that a raw write may
+change, as the contract does, and most of what it then says of the result is lost with it; the clauses are cheaper and say what was meant.
+A call inside an impl of a member that this impl writes later, or leaves to the trait's default, names no function in YIR but `<type id>.<name>`.
+The finished type's table of members has it (`_function_of`). It is taken when it alone has the name and the parameter types of the call;
+where a body of the name is missing to tell, or two fit, the callee stays unknown.
+
+**Views.** (v0.2.99) A reference or a raw pointer to a slice or a `str` has two words, the address and the number of elements, and the number is a part of the
+pointer's value: a copy of the pointer has it, and no write to memory changes it. So the length is known, though the elements are not, of
+a `&` that is made of all that a raw pointer points at (`&p.*`, `_raw_len`); of a pointer made of an address and a count (`__yo_slice_from_raw_parts`,
+the operator `FatFromParts`); and of the address of a static object that the compiler wrote, a string's bytes or an array (`_address`). What such an object *holds* is not
+said: a program may write it through a raw pointer. A value that a `::` constant has is read off its row (`_known`). A callee that makes raw
+pointers and has no contract is walked if it only reads (`_only_reads`): to hand out a pointer changes no place, whoever gets it, and each
+write through it is forgotten where it stands. `as_bytes` and `len` of a `str` are such. `tests/prove-yir/views.yo`.
+
+**A body that waits.** (v0.2.99) The body of an `io.async`, a `gen` or a `coro` is walked like any other. At a `suspend` it hands over the `io` and the future, or
+the item, as a call hands over its arguments; then any code may run, so all is forgotten that a write through a raw pointer may change (rule 3
+above): what every reference points at, every `mut` global and capture, what the locals own, and each local that was lent. A local that owns
+no memory and that nobody has the address of keeps its value: it is a field of the frame, and whoever holds the frame can go on with the body or drop
+it, and nothing else. What the `suspend` gives, the future's result or the argument of the next resume, is a new symbol. Nothing is
+assumed of it, and a clause of the async function that was awaited is not used. At the head of a loop a `suspend` in the loop counts as such a write.
+`tests/prove-yir/waits.yo`.
 
 **What a question leaves out.** (v0.2.97) A question does not have all the facts of its path.
 `src/verifier/yir/needed.yo` keeps those that bear on the goal: the facts that speak of what the goal speaks of, through
@@ -964,9 +1108,22 @@ obligation used is enforced. A fact is enforced when it is one of these:
 - an `invariant` that cannot run and was proved at the entry and around the back edge in this build. (One that
   runs is an earlier `check` on the path.)
 
-Not enforced, so never a premise of an erasure, though the report may show a proof that rests on one and name it:
+Not enforced, so never a premise of an erasure:
 a clause that cannot run and is not proved; the `ensures` of an `assumed()` function where no check runs it; a
 `refine` predicate; anything said of an `extern` function.
+
+> **A proof that rests on something not enforced names it** (2026-12-31, issue #3021; `PROOF_KERNEL.rests-on`; it read "the report may
+> show"). Today no row does: the generator takes no premise from this list, which
+> `tests/prove-yir/shared.yo` holds it to. That a clause is `assumed()` says that its body is not looked at. A clause of such a function that can
+> run is a check like any other, and a caller may use it because a call that returned has passed it. So a proof over std's lists rests on std's
+> *checks* and not on a belief in its contracts. From the step on that lets a premise in that nothing enforces (K4, for the clauses that cannot
+> run), the row says `rests_on` with the clause, through every callee that the proof went through, the summary counts such rows, and no build
+> erases a check on one.
+>
+> What every proof rests on is the same for all, so it is no part of a row: the kernel and the generator, the three axioms of Lean, the theorems of
+> the slice (K-D15), and five promises of the `unsafe(...)` code in the program, one of them about aliasing: it writes only memory that is alive, inside the
+> value or the block that the pointer was made for; what it makes is a value of its type; it takes part in no data race; a signal handler writes nothing that the interrupted code keeps, but through an atomic; and nobody writes a place while a function runs that was given a `&` to it, except what lies in an `UnsafeCell`. `FORMAL_VERIFICATION.md` ("What is proved") says them to a user. Which functions hold `unsafe(...)`,
+> `extern` or `assumed()` is what `yo audit` lists ([`SERIES_0_3`](SERIES_0_3.md) §2).
 
 SAFE_MODE_5B §5.1's rule 2 (a function is all or nothing) is replaced by this rule, and rules 1, 3, 4 and 5 stand.
 Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
@@ -1032,13 +1189,16 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | N1 | Every "proved" has a term the kernel accepted for exactly that proposition; a pass is never believed | a pass | KS |
 | N2 | Z3 judges KY's obligations on the fixtures: no negative fixture is fully proved. This does not depend on how strong the search is | the generator | KY |
 | N3 | Every obligation the kernel path proves is `unsat` for Z3 through `encode.yo`: two translations of one VC IR term | the Lean encoder, the kernel | KS |
-| N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the test files' functions too, and a proved check that fails prints `a proved check failed` and fails the battery. `scripts/proved-checks-fuzz.py` does the same with generated programs: random bodies, random claims, inputs at the ends of the types; 100 of them a night (`proved-checks.yml`). From v0.3.1 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
-| N5 | The terms of std's and the fixtures' proved obligations are exported and checked by a second checker of Lean's format, nightly | the kernel | KR |
+| N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the functions of the test suite and of std's own tests too, and a proved check that fails prints `a proved check failed` and fails the battery. `scripts/proved-checks-fuzz.py` does the same with generated programs: random bodies, random claims, inputs at the ends of the types; 100 of them a night (`proved-checks.yml`). From v0.3.1 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
+| N5 | The terms of std's and the fixtures' proved obligations are exported and checked by a second checker of Lean's format, nightly. It is Lean's own kernel. With K3 comes a third that is no port of Lean's, chosen from the arena by its licence and its verdicts there. It has to read export format 3.2: several entries that call themselves independent do (their descriptions, 2026-12-31), `nanoda_lib` does not (its source), and `lean4lean` is derived from Lean's kernel | the kernel | KR |
 | N6 | The table that gives each `prim` operator its VC IR term is compared with the C the emitter prints for it, on the edge values of every integer type, by a generated program | the generator's arithmetic | KY |
 | N7 | The dump of a body with `erase` differs from the one with `keep` only by the statements of checks in the erased set and the storage ends of locals that only those used; every check that is gone, an inner one too, is in that set (SAFE_MODE_5B §5.3's oracle, on YIR) | the erasure pass | KE |
 | N8 | Twin fixtures for each premise that is not enforced and for each thing that a clause may not take with it (§11.5): the check stays. The example projects and the compiler are built with `erase` and pass their tests | the erasure rule | KE |
 
 Nothing here checks that a clause says what was meant. That stays with VERDICTS-128's steps.
+
+**Not covered by N4's generated programs:** memory that threads share. None of them has an atomic, a `Mutex` or a second thread. What stands in for
+them is `tests/prove-yir/shared.yo`, six programs whose marked checks fail in a run and are not proved.
 
 **When Z3 leaves at K6** (K-D12), N2 and N3 end, and the two faults they look for need a judge that is not our own search:
 
@@ -1100,11 +1260,74 @@ them:
 2. *The kernel's speed at evaluating a proof*, on Lean's LRAT checker over a mid-size certificate. Pass 4 rests on it: too
    slow, and §8's question 2 goes to the maintainer before the pass is written and not after.
 
+> **The first one, measured 2026-12-31: of the checks that stay open, 97% do not follow from what the prover is told.** They lack
+> facts, not search. Std and the prover are those of `6e28e883f0` (v0.2.99): 4,643 checks, 3,142 proved, 8 with nothing to prove. Of the 1,493 others, 144
+> have no obligation (117 are checked at a function's entry, 24 were not tried, 3 have no path). Lean's `bv_decide`, which decides goals over machine
+> integers, judged the obligations of the other 1,349, with 20 s for its SAT solver:
+>
+> | Answer | Checks | |
+> | --- | --- | --- |
+> | false as stated | 1,307 | 97%. Some values satisfy all that the prover was told and break the check |
+> | provable | 37 | 3%, at 20 places |
+> | no answer in 20 s | 5 | |
+>
+> - **"False as stated" is no fault of the program.** A value of which the walk knows nothing may be anything. It says that no better
+>   search closes the check.
+> - **980 of the 1,307 name what is unknown.** One check can name several: what a loop does 610, memory that was written to 503, a raw pointer 469, a body too long to follow
+>   292, the body of a callee that is not at hand 279, a call through a function value 161, a form that is not followed 145, a global 44.
+> - **327 name nothing**, at 247 places. If the report names all that it does not know, these can fail for an argument that the contract allows: the `+` of the prelude is one. A
+>   `requires` closes such a check, or it stays a check.
+> - **A stronger search is worth at most 42 checks of std today**, and pass 4 is one. So it comes after the facts (rows 3a to 3c of the table below). Pass 5 cannot be judged by this
+>   count: it hands over quantified facts, and no obligation has one yet. It stays last for its small share, 1.5% of std's `ensures`.
+> - **How it was counted.** Per check of the report. The prover also asks about loop invariants that it guessed, and about each obligation first with little work; those
+>   questions are left out. The first count had them in and was wrong. `scripts/kernel-trial/ceiling/run.sh` repeats it, and `hand.yo` beside it has ten checks whose answers
+>   were written down first; all ten came out so.
+> - **The other tactics add nothing.** Over 208 open questions of an earlier std, `bv_omega`, `simp_all` and `grind` closed none. One goal took `simp_all` 55 minutes. As a
+>   control, `bv_decide` proved 247 of 248 obligations that Yo's prover had proved.
+
+> **The second one, measured 2026-12-30: fast enough, with a checker of our own.** Every figure is of `scripts/kernel-trial/lrat/run.sh`
+> on Linux, Lean 4.38.0-rc1, the kernel of v0.2.98 with its kept tables and straight matches.
+>
+> - **Lean's own LRAT checker cannot be evaluated by a kernel, whatever its speed.** It keeps the assignment in a `Std.HashMap`,
+>   whose index goes through `USize`, and the width of a `USize` is an opaque constant of Lean. A certificate with 72
+>   learned clauses is refused by Lean's kernel and by ours. `bv_decide` runs the checker as compiled code and adds an axiom for it. Its
+>   bit-blaster uses the same maps (read from its source, not run).
+> - **A checker for a kernel is 250 lines of Lean with its proof** (`scripts/kernel-trial/lrat/Rup.lean`; axioms `propext`,
+>   `Classical.choice`, `Quot.sound`). A clause is one natural number with a bit for each literal, so a step of unit propagation is
+>   a few operations that the kernel computes on big naturals. All clauses are in one tree, and nothing is inserted during the check.
+> - **The cost follows the hints**, 0.13 to 0.17 M instructions each, and 0.28 M where a clause has 2,200 bits (`x + y + z`, 32 bits). It is
+>   no more for the largest certificate than for a small one. Our kernel needs 6 to 21% less than Lean's, except on that goal, where the two are equal.
+>
+> | Goal | Clauses given | Clauses learned | Hints | Yo's kernel | Lean's kernel | Yo: CPU, memory |
+> | --- | --- | --- | --- | --- | --- | --- |
+> | `(x + y) + z = x + (y + z)`, 8 bits | 522 | 806 | 9,038 | 1.6 G | 2.0 G | 2 s, 81 MB |
+> | the same, 32 bits | 2,322 | 5,842 | 44,047 | 12.5 G | 12.6 G | 8 s, 343 MB |
+> | `x * y = y * x`, 5 bits | 420 | 1,079 | 32,719 | 4.3 G | 5.0 G | 4 s, 180 MB |
+> | the same, 6 bits | 645 | 2,837 | 141,991 | 18.7 G | 20.0 G | 15 s, 551 MB |
+> | the same, 7 bits | 920 | 10,583 | 458,485 | 67.6 G | not run | 50 s, 1.7 GB |
+> | `x * (y + z) = x * y + x * z`, 4 bits | 457 | 2,686 | 96,699 | 12.2 G | 14.2 G | 10 s, 332 MB |
+> | the same, 5 bits | 750 | 12,933 | 475,444 | 69.2 G | not run | 56 s, 1.9 GB |
+>
+>   Instructions are those of the certificate alone; CPU and memory are of the whole command, which first checks the soundness proof (2.2 G), on
+>   a loaded machine. Ten certificates with one numeral altered were all refused.
+> - **What is trusted: nothing new.** `check` is a definition and `check_sound` a theorem: if `check` gives `true`, no values satisfy the
+>   given clauses. The kernel checks the proof of the theorem and evaluates `check` itself. The SAT solver and the code that writes the
+>   certificate are not trusted: a wrong certificate evaluates to `false`, and the theorem says nothing then. In the slice that std ships
+>   the theorem would be taken as a statement, by K-D15, as the 32 of `Yo/Lia.lean` are: its definitions are checked in every process and its proof in CI.
+> - **What it does not measure:** that the given clauses say what the obligation says. That is a second function in Lean with its own proof, over
+>   the nodes of `Yo/Lia.lean`. *Estimate:* its evaluation costs less than the hints, because it looks at each given clause once.
+> - **What it means for §8's question 2:** the first answer holds. No trusted checker in Yo is needed, and the limit is the SAT solver and the
+>   memory for a proof, not the kernel's speed: a product of two unknown values of 7 bits is near the edge, and one of 64 bits is out of reach for any
+>   of this.
+
 | # | Pass | What it closes | Share it addresses |
 | --- | --- | --- | --- |
 | 1 | Evaluate and split: KY's own substitution and simplification, then a case split on booleans and on constructors (`is_ok` is a test of the discriminant) | a clause that is true by what the path returned; the `!r || …` and `r.is_err() || …` forms; a `match` on the result | classes 2 and 3: 22.2% of `src/`'s `ensures`, 7.5% of std's; needed inside every other class |
 | 2 | Linear arithmetic over bounded integers (KS's pass). "This operation did not overflow" is already a fact after its `check`, so a wrap is read as a remainder only for the operators that wrap by name | comparisons over places, lengths, casts and `old`; the guards for bounds, overflow and division | class 1: 33.6% of `src/`'s `ensures`, 64.2% of std's, 75.9% of std's `requires`; the guards are 44 of 63 checks in the dump goldens |
 | 3 | The call rule's two helpers: a small pure callee read as a definition, and congruence for calls of one function on equal arguments | a clause that calls an observer | class 5: 44.0% of `src/`'s `ensures` |
+| 3a | **What a loop does** (KY). Rows 3a to 3c are no passes but facts that the walk hands over; they come before passes 4 and 5 (`PROOF_KERNEL.facts-before-passes`) | a check behind or in a loop | 610 of std's 1,307 open checks that do not follow from what is known |
+| 3b | **What memory holds after a write, and what a raw pointer reaches** (KY) | an element, a length or a field read after a call or a write | written memory 503 and raw pointers 469 of them |
+| 3c | **Bodies**: one too long to follow, and one of a callee that is not at hand (KY, or an `ensures` that says what is needed) | what a call gives back | 292 and 279 of them |
 | 4 | Bit-vectors by SAT with a certificate (§8, question 2) | products, shifts and masks | class 4: 4.0% of the fixtures' `ensures`, none in `src/` or std |
 | 5 | Instantiation of quantified facts and the lemma library | quantified clauses, as premises until K6: such a clause has no check to erase | class 6: 1.5% of std's `ensures`, 3.2% of the fixtures' |
 

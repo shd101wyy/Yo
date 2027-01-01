@@ -11,6 +11,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { Frame } :: import("./env.yo");
 { TypeValue } :: import("./types/definitions.yo");
+{ EvalValue, is_func_val } :: import("./value.yo");
 { t_unit } :: import("./types/creators.yo");
 { debug_knob, site_text } :: import("./utils.yo");
 { record_owned_func_id } :: import("./evaluator/values/type-trait-methods.yo");
@@ -396,6 +397,30 @@ is_fn_ctfe_clone :: (fn(func_id : &FuncId) -> bool)(
   g_ctfe_clone_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id.clone()))
 );
 // ---------------------------------------------------------------------------
+// Instances called while they were made
+// ---------------------------------------------------------------------------
+/// The instances of generic functions that a call named while their body was
+/// evaluated, and the whole function value of each once it is made. Such a call
+/// holds a value without a body. When codegen meets it before any other call of
+/// the instance, the functions that only the instance's body calls were not
+/// collected (issues/fixed/2026-12-31-a-recursive-generic-instance-first-met-through-its-own-recursion-has-no-body-in-c.md).
+(g_instances_in_recursion : RefCell(HashMap(FuncId, Option(EvalValue)))) = RefCell(HashMap(FuncId, Option(EvalValue))).new(HashMap(FuncId, Option(EvalValue)).new());
+/// The instance `func_id` is called while its body is evaluated.
+note_instance_in_recursion :: (fn(func_id : &FuncId, ensures(whole_function_of(func_id).is_none())) -> unit)({
+  _ := g_instances_in_recursion.with_mut({ fid : func_id.clone() }(m) => m.insert(fid, Option(EvalValue).None));
+});
+/// `value` is the instance `func_id`, made.
+note_instance_made :: (fn(func_id : &FuncId, value : &EvalValue, ensures(whole_function_of(func_id).is_none() || is_func_val(value))) -> unit)(
+  if(g_instances_in_recursion.with({ func_id }(m) => m.contains_key(func_id)), {
+    _ := g_instances_in_recursion.with_mut({ fid : func_id.clone(), whole : Rc.clone(value.*) }(m) => m.insert(fid, Option(EvalValue).Some(whole)));
+  })
+);
+/// The function value of the instance `func_id`, when a call named it before it
+/// was made.
+whole_function_of :: (fn(func_id : &FuncId, ensures(match(&r, .Some(v) => is_func_val(v), .None => true))) -> (r : Option(EvalValue)))(
+  match(g_instances_in_recursion.with({ func_id }(m) => m.get(func_id).cloned()), .Some(whole) => whole, .None => Option(EvalValue).None)
+);
+// ---------------------------------------------------------------------------
 // Specialized-original side-table
 // ---------------------------------------------------------------------------
 /// Original (def-era) func_ids from which create_specialized_function_inline
@@ -491,6 +516,42 @@ get_func_param_comptime :: (fn(func_id : &FuncId) -> ArrayList(bool))(
 );
 /// How many functions have a `comptime` parameter on record (the B2 plateau test's probe).
 func_param_comptime_count :: (fn() -> usize)(g_func_param_comptime.with(m => m.len()));
+/// Forget the capture struct of the closure `func_id`, whose module is evaluated
+/// again: a struct that led to it would lead to a function without a type
+/// (issues/fixed/2026-12-31-yo-fix-ends-in-a-broken-contract-after-a-repair-beside-a-bound-on-an-iterator.md).
+_forget_captures_of :: (
+  fn(
+    func_id : &FuncId,
+    ensures(g_closure_capture_info.with({ func_id }(m) => !m.contains_key(func_id)))
+  ) -> unit
+)({
+  match(
+    g_closure_capture_info.with_mut({ func_id }(m) => m.remove(func_id)),
+    .Some(info) => match(
+      &info.capture_type,
+      Rc(.Struct({ id })) => g_closures_of_record.with_mut({ id, func_id }(m) => match(
+        m.remove(id),
+        .Some(known) => {
+          mut(left) := known;
+          left.retain({ func_id }(f) => (f.* != func_id.*));
+          if(!left.is_empty(), {
+            _old := m.insert(id.clone(), left);
+          });
+        },
+        .None => ()
+      )),
+      _ => ()
+    ),
+    .None => ()
+  );
+  match(
+    g_closure_fid_source.with_mut({ func_id }(m) => m.remove(func_id)),
+    .Some(site) => {
+      _old := g_closure_capture_by_source.with_mut({ site : &site }(m) => m.remove(site));
+    },
+    .None => ()
+  );
+});
 /// Drop the given function ids from this module's per-function registries
 /// (see `purge_function_side_tables`, plans/backlog/EVALUATOR_MEMORY_REDUCTION.md
 /// Phase 1 step 5).
@@ -507,13 +568,14 @@ purge_function_value_tables :: (fn(ids : &ArrayList(FuncId)) -> unit)({
         _r1 := g_func_parameters_frame.with_mut({ pur_key1 }(m) => m.remove(&pur_key1));
         pur_key2 := id.clone();
         _r2 := g_func_param_comptime.with_mut({ pur_key2 }(m) => m.remove(&pur_key2));
+        _forget_captures_of(&id);
       },
       .None => ()
     );
     i = (i + usize(1));
   });
 });
-export(mark_fn_unemittable, is_fn_unemittable, mark_fn_rejected, is_fn_rejected, ArgumentFn, note_argument_fn, argument_fns_mark, argument_fns_take, mark_fn_ctfe_clone, is_fn_ctfe_clone, mark_fn_specialized, fn_has_specializations);
+export(mark_fn_unemittable, is_fn_unemittable, mark_fn_rejected, is_fn_rejected, ArgumentFn, note_argument_fn, argument_fns_mark, argument_fns_take, mark_fn_ctfe_clone, is_fn_ctfe_clone, mark_fn_specialized, fn_has_specializations, note_instance_in_recursion, note_instance_made, whole_function_of);
 export(purge_function_value_tables);
 export(register_func_param_comptime, copy_func_param_comptime, get_func_param_comptime, func_param_comptime_count);
 export(

@@ -47,7 +47,7 @@
   is_never_type
 } :: import("../../types/guards.yo");
 { check_comptime_int_expr_fits } :: import("../values/integer.yo");
-{ type_contains_some_type_deep, type_mentions_impl_fn_or_future, type_requires_comptime_modifier, join_static_bit } :: import("../../types/utils.yo");
+{ type_contains_some_type_deep, type_mentions_impl_fn_or_future, type_requires_comptime_modifier, join_static_bit, is_open_impl_type } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -60,6 +60,7 @@
   consume_case_body_temp_var,
   attach_temp_variable_to_expr,
   adopt_never_type,
+  adopt_byte_pointer_literal,
   local_borrow_flow_region_begin,
   local_borrow_flow_region_end,
   CondConditionMove,
@@ -648,6 +649,11 @@ evaluate_cond :: (
                         if(!unsafe(__yo_ptr_eq(&vt_joined, &vt.ty)), {
                           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : vt_joined, env : Rc.clone(vt.env)));
                         });
+                        // A function's call of itself has the function's
+                        // `Impl(...)` result, whose one type the other arm says.
+                        if(is_open_impl_type(&vt.ty) && !is_open_impl_type(&body_einfo.ty()), {
+                          value_type = Option(ValueTypeState).Some(ValueTypeState(ty : Rc.clone(body_einfo.ty()), env : body_einfo.env()));
+                        });
                       });
                       if(!are_types_compatible(&body_einfo.ty(), &vt.ty), {
                         // The join is symmetric for the comptime numerics: a
@@ -809,6 +815,11 @@ evaluate_cond :: (
           try(check_comptime_int_expr_fits(&ci_body, &vts.ty, ctx));
           try(check_comptime_int_expr_fits(&ci_body, &result_ty, ctx));
           ci_bi = (ci_bi + usize(1));
+        });
+        // Literal arms of a `*char` `cond` are C strings, each of them.
+        (bp_bi : usize) = usize(0);
+        while(bp_bi < bodies.len(), bp_bi = (bp_bi + usize(1)), {
+          match(bodies.get(bp_bi).cloned(), .Some(bp) => adopt_byte_pointer_literal(&bp, &result_ty, &env, ctx), .None => ());
         });
         (nb_ai : usize) = usize(0);
         while(nb_ai < never_bodies.len(), {

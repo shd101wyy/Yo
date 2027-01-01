@@ -13,7 +13,7 @@
 //! `YO_BORROW_FACTS` compares the two while both are here. `off`: the checker
 //! alone, every rejection is raised and the pass does not run. `errors`: as
 //! with the knob unset. `pass`: the pass alone. The checker refuses nothing, and a
-//! body that the pass has no verdict on is an error where the evaluation ends. Any other value: neither
+//! body that the pass has no verdict on is an error where the evaluation ends (`note_no_verdict`, E1301). Any other value: neither
 //! decides, and each body that one of them refuses has a `[loan-facts]` line with
 //! both verdicts.
 //!
@@ -31,11 +31,12 @@
 { env } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_transparent_node } :: import("../../expr.yo");
-{ YoError, primary_diagnostic_code, format_error_message_with_help } :: import("../../error.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_transparent_node } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
+{ YoError, primary_diagnostic_code, format_error_message_with_help, with_code } :: import("../../error.yo");
 { display_module_path, line_of_row } :: import("../../utils.yo");
 { body_key } :: import("../../yir/body.yo");
-{ Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
+{ Span, E_INTERNAL_COMPILER_ERROR, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
 // Read once, at module init: every body and every rejection asks.
 (g_knob : String) = env.var("YO_BORROW_FACTS").unwrap_or(String.from("errors"));
 (g_borrow_facts : bool) = (g_knob != "off");
@@ -82,16 +83,18 @@ loan_errors_past :: (fn(kept : usize, ensures((g_loan_errors.with(xs => xs.len()
     past
   })
 );
-// The faults of the bodies without a verdict where the pass decides alone, in the
-// order they were evaluated.
+// The faults of the bodies without a verdict, in the order they were evaluated.
 (g_without_verdict : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
-/// The pass decides alone and has no verdict on the body rooted at `root`, for the
-/// reason `why`: a fault of the compiler.
-note_no_verdict :: (fn(root : &AstExpr, why : &String, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
-  fault := format_error_message_with_help(
-    ast_expr_token(root),
-    &`internal compiler error: the borrow checker has no verdict on this body (${why.*})`,
-    &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
+/// The pass decides alone and has no verdict on a body, for the reason `why` met at
+/// `at`: a fault of the compiler.
+note_no_verdict :: (fn(at : &Token, why : &String, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
+  fault := with_code(
+    format_error_message_with_help(
+      at,
+      &`internal compiler error: the borrow checker has no verdict on this body (${why.*})`,
+      &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
+    ),
+    E_INTERNAL_COMPILER_ERROR
   );
   g_without_verdict.with_mut({ fault }(xs) => xs.push(fault));
 });

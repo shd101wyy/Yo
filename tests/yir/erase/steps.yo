@@ -1,7 +1,8 @@
 // A coroutine under a contract. What it `accepts` is checked where its body begins and where a
 // `yield` goes on, and the proofs of the body assume it: those checks stay. What it `yields` may go.
+{ ArrayList } :: import("std/collections/array-list");
 halve :: (
-  fn(ensures(accepts(c, a => (a >= i64(0)))), ensures(yields(c, (a, v) => (v <= a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, a => (a >= i64(0)))), ensures(yields(c, (a, v) => (v <= a)))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit)))
 )(
   coro((first : i64) => {
     mut(x) := first;
@@ -10,8 +11,32 @@ halve :: (
     });
   })
 );
-main :: (fn() -> unit)({
+// Checks of an index and of a sum between the steps of a generator and of a task.
+sums :: (fn(xs : ArrayList(usize)) -> Impl(Iterator(Item :: usize)))(
+  gen({ xs }() => {
+    mut(sum) := usize(0);
+    for(xs.indices(), i => {
+      sum = (sum + xs(i));
+      yield(sum);
+    });
+    yield(sum + usize(1));
+  })
+);
+waits :: (fn(n : u32, io : Io) -> u32)(
+  io.await(
+    io.async({ n }(io) => {
+      mut(sum) := (n + u32(1));
+      sum = (
+        sum + io.await(io.async({ n }(_io) => (n * u32(2))))
+      );
+      sum + u32(1)
+    })
+  )
+);
+main :: (fn(io : Io) -> unit)({
   mut(c) := halve();
   match(c.resume(i64(8)), .Yielded(_v) => (), .Complete(_) => ());
+  for(sums(ArrayList(usize).from([usize(1), usize(2)])), s => consume(s));
+  consume(waits(u32(3), io));
 });
 export(main);

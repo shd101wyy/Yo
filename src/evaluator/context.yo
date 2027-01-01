@@ -22,7 +22,7 @@
 { type_key } :: import("../types/type-key.yo");
 { TypeMark } :: import("../types/compatibility.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
-{ Environment, make_environment, Variable, next_variable_id, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
+{ Environment, make_environment, Variable, next_variable_id, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment, compile_time_writes_pause, compile_time_writes_resume } :: import("../env.yo");
 {
   AstExpr,
   ExprId,
@@ -63,6 +63,7 @@
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
+{ default_member_trait, type_id_or_empty } :: import("./values/type-trait-methods.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
 { printed_code_hash, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text, line_of_row } :: import("../utils.yo");
@@ -398,7 +399,9 @@ DefaultCopyInfo :: struct(
   /// The specialization in progress when the copy's evaluation began, `""`
   /// for none. A specialization the body asks for is another one, so the two
   /// tell which of them is innermost (`enclosing_instance`).
-  under : String
+  under : String,
+  /// The id of the trait that has the default.
+  trait_id : String
 );
 derive(DefaultCopyInfo, Clone);
 // ---------------------------------------------------------------------------
@@ -438,7 +441,10 @@ CalledComptimeFnCache :: struct(
   arg_facts : ArrayList(CtfeArgFacts),
   facts_epoch : u64,
   /// `eval_value_marks(&arg_values)`.
-  arg_marks : ArrayList(TypeMark)
+  arg_marks : ArrayList(TypeMark),
+  /// The module whose evaluation made the call (`logged_owner`): the functions in
+  /// `value` are its functions, and go with it.
+  made_by : String
 );
 /// Per-function CTFE cache bucket, keyed by `func_id`.
 ///
@@ -3904,11 +3910,13 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
   // (empty stack) record nothing.
   record_def_dependency(def_key(&walk.*.*.module_path, def.*.*.index, &def.*.*.name));
   push_forcing_def(def);
+  writes_kept := compile_time_writes_pause();
   ran := match(
     g_force_pending_def_fn,
     .Some(f) => f(walk, def),
     .None => Option(String).Some(String.from("internal error: pending-definition forcer not installed"))
   );
+  compile_time_writes_resume(writes_kept);
   pop_forcing_def();
   result := cond(
     (ran.is_none() && def.*.*.is_impl) => match(after_impl_statement(), .Ok(_) => Option(String).None, .Err(e) => Option(String).Some(e.to_string())),
@@ -4619,15 +4627,16 @@ newest_impl_in_flight_index_for :: (fn(recv_id : &String) -> Option(usize))({
   found
 });
 /// The stack index of the newest in-flight impl whose receiver is `receiver`
-/// and whose trait entry being evaluated declares the function `label`.
-impl_in_flight_index_declaring :: (fn(receiver : &TypeValue, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(usize)))({
+/// and whose trait entry being evaluated declares `label`: a function, or with
+/// `function` false a constant or an associated type.
+impl_in_flight_index_declaring :: (fn(receiver : &TypeValue, label : &String, function : bool, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(usize)))({
   (receiver_key : Option(String)) = Option(String).None;
   (i : usize) = impl_in_flight_len();
   while(i > usize(0), {
     i = (i - usize(1));
-    declares := g_impls_in_flight.with({ i, label : &label.* }(xs) => match(
+    declares := g_impls_in_flight.with({ i, function, label : &label.* }(xs) => match(
       &xs(i).current_trait_ty,
-      .Some(Rc(.TraitT({ body }))) => match(body.field_labels().index_of(label), .Some(at) => is_function_type(&body.field_types()(at)), .None => false),
+      .Some(Rc(.TraitT({ body }))) => match(body.field_labels().index_of(label), .Some(at) => (is_function_type(&body.field_types()(at)) == function), .None => false),
       _ => false
     ));
     if(declares, {
@@ -4887,6 +4896,25 @@ in_suspendable_body :: (fn(ensures(r == g_in_suspendable_body)) -> (r : bool))(g
 set_in_suspendable_body :: (fn(v : bool, ensures(g_in_suspendable_body == v)) -> unit)({
   g_in_suspendable_body = v;
 });
+/// How many bodies of called functions are being evaluated, each in the middle
+/// of its caller's (`enter_callee_body`).
+(mut(g_callee_bodies) : usize) = usize(0);
+callee_bodies :: (fn(ensures(n == g_callee_bodies)) -> (n : usize))(g_callee_bodies);
+/// A call evaluates the body of the function it calls: a generic function's at
+/// its first use with these arguments, a compile-time function's at every
+/// execution. That body is one of its own, so a `recur`, a `try` or a `yield`
+/// in it is not the calling `gen` or `coro` body's. Returns what
+/// `leave_callee_body` takes.
+enter_callee_body :: (fn(ensures(was == old(g_in_suspendable_body))) -> (was : bool))({
+  g_callee_bodies = (g_callee_bodies + usize(1));
+  before := g_in_suspendable_body;
+  g_in_suspendable_body = false;
+  before
+});
+leave_callee_body :: (fn(was : bool, requires(g_callee_bodies > usize(0)), ensures(g_in_suspendable_body == was)) -> unit)({
+  g_callee_bodies = (g_callee_bodies - usize(1));
+  g_in_suspendable_body = was;
+});
 /// The id of the instance being evaluated, `""` outside one: the innermost
 /// function specialization, or an `impl`'s copy of a trait default. A body may
 /// depend on a type or `comptime` parameter, or in a default on `Self`, that
@@ -4910,10 +4938,21 @@ enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing
 _specialization_id :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
   match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.text().clone(), .None => String.new())
 );
-/// Mark `ctx` as evaluating the copy `copy_id` of a trait default.
-enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, ensures(ctx.default_copy.is_some())) -> unit)({
+/// The id of the trait whose default member `ctx` evaluates for a type: a copy that
+/// an `impl` took, or an instance of a generic impl's. `""` in any other body.
+trait_of_default_in_progress :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || ctx.default_copy.is_some() || (id.len() == usize(0)))) -> (id : String))({
+  spec := _specialization_id(ctx);
+  match(&ctx.default_copy, .Some(dc) => if(dc.under == spec, return(dc.trait_id.clone())), .None => ());
+  match(
+    &ctx.currently_specializing_function,
+    .Some(sf) => match(default_member_trait(&sf.original_func_id), .Some(of) => type_id_or_empty(&of), .None => String.new()),
+    .None => String.new()
+  )
+});
+/// Mark `ctx` as evaluating the copy `copy_id` of a default of the trait `trait_id`.
+enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, trait_id : String, ensures(ctx.default_copy.is_some())) -> unit)({
   under := _specialization_id(ctx);
-  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under));
+  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under, trait_id : trait_id));
 });
 /// Creates a fresh evaluation context for function body evaluation.
 /// Whether the expression being evaluated is ghost (a spec or a proof): the
@@ -5216,6 +5255,9 @@ export(
   set_in_def_time_trial,
   in_suspendable_body,
   set_in_suspendable_body,
+  callee_bodies,
+  enter_callee_body,
+  leave_callee_body,
   set_module_walk,
   set_module_walk_index,
   restore_module_walk,
@@ -5253,6 +5295,7 @@ export(
   RunTimeRegion,
   CompileTimeValueAt,
   enclosing_instance,
+  trait_of_default_in_progress,
   enter_default_copy,
   begin_module_walk,
   module_walk_key,

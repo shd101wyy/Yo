@@ -76,7 +76,7 @@ lib.yo
   sort: xs : &mut ArrayList(T) [handler: Ord]
   add: (none)
   later: io : Io [io]; -> Impl(Future(Result(i32, String))) [suspends, fallible]
-  numbers: -> Impl(Iterator(Item := Result(i64, String))) [lazy, fallible]
+  numbers: -> Impl(Iterator(Item :: Result(i64, String))) [lazy, fallible]
 ```
 
 A parameter's type is walked whole: through struct fields and enum payloads,
@@ -238,7 +238,7 @@ impl(
 );
 
 // The computation cannot call the handler: it suspends and says what it needs.
-total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
+total :: (fn() -> Impl(Coroutine(i64)(Yield :: String, Return :: i64)))(
   coro((_first : i64) => {
     a := yield(String.from("alpha"));
     b := yield(String.from("be"));
@@ -248,7 +248,7 @@ total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
 
 // The driver holds the coroutine and the handler, and resumes with each answer.
 run :: (
-  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64)), where(H <: Lookup)) -> i64
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield :: String, Return :: i64)), where(H <: Lookup)) -> i64
 )({
   mut(answer) := i64(0);
   while(true, {

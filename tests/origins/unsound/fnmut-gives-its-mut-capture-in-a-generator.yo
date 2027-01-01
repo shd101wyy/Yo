@@ -1,0 +1,24 @@
+// expect: E0912
+// Two live results of one `FnMut` would be made from one `&mut` capture: refused at the literal. The result is a generator that holds the reborrow.
+count :: (fn(q : &mut i32) -> Impl(Iterator(Item :: i32)))(
+  gen({ q }() => {
+    q.* = (q.* + i32(1));
+    yield(q.*);
+  })
+);
+two :: (fn(f : &mut Impl(FnMut() -> Impl(Iterator(Item :: i32)))) -> unit)({
+  mut(a) := f();
+  mut(b) := f();
+  _c := a.next();
+  _d := b.next();
+  _e := a.next();
+});
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  mut(l) := i32(0);
+  l = (l + x);
+  two(
+    &mut ({ r : &mut x }() => count(&mut r.*))
+  );
+});
+export(main);

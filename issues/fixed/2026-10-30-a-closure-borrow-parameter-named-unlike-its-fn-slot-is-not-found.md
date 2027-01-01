@@ -38,7 +38,7 @@ the body's `s` was not in scope.
 `_get_param_name_from_expr` reads the name inside a `__yo_imm(x)` /
 `__yo_mut(x)` head (`ast_expr_is_capture_mode_entry`). Any other call shape
 still falls back to the expected label, which
-`issues/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md`
+`issues/fixed/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md`
 tracks.
 
 ## Test

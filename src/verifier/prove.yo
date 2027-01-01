@@ -107,6 +107,7 @@ _gap_text :: (fn(gap : &String, ensures((r.len() > usize(0)) || gap.is_empty()))
         (why == "raw pointer") => `what ${name} does with a raw pointer`,
         (why == "recursion") => `what ${name} does, which is recursive`,
         (why == "size") => `what ${name} does, which is too long to follow`,
+        (why == "contract") => `what ${name} does that its clauses do not say`,
         (why == "no body") => `what ${name} does, whose body is not at hand`,
         (why == "suspends") => `what ${name} does, which suspends`,
         true => `what ${name} does (${why})`
@@ -699,12 +700,21 @@ _Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// The functions are taken in the order of the source, and so are the rows that
 /// `each` gets: those of a function as soon as it is done, but for a row that a
 /// function not yet done may have one before (`_first_place`).
-prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, each : &mut Impl(FnMut(rows : &ArrayList(CheckRow)) -> unit), io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
+prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, each : &mut Impl(FnMut(rows : &ArrayList(CheckRow)) -> unit), io : Io, ensures(!which.is_empty() || r.rows.is_empty()), ensures(r.proved_at.len() == bodies.all.len())) -> (r : Proofs))({
   mut(all) := ArrayList(CheckRow).new();
   // The rows that wait for one that may stand before them, with their places.
   mut(held) := ArrayList(Tuple(String, CheckRow)).new();
+  mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
+  mut(ids_at) := ArrayList(ArrayList(String)).new();
+  for(&bodies.all, _ => {
+    proved_at.push(ArrayList(StmtId).new());
+    ids_at.push(ArrayList(String).new());
+  });
   if(which.is_empty(), {
-    return(no_proofs());
+    mut(none) := no_proofs();
+    none.proved_at = proved_at;
+    none.ids_at = ids_at;
+    return(none);
   });
   mut(judge) := _Judge.open(std_path, record, known, io);
   mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
@@ -714,12 +724,6 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   order := turns.iter().map(t => t.body).collect(ArrayList(usize));
   names := _names_of(bodies, &order);
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
-  mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
-  mut(ids_at) := ArrayList(ArrayList(String)).new();
-  for(&bodies.all, _ => {
-    proved_at.push(ArrayList(StmtId).new());
-    ids_at.push(ArrayList(String).new());
-  });
   for(order.indices(), k => {
     found := body_obligations(bodies, order(k));
     judge.left = FUNCTION_WORK;
@@ -844,22 +848,27 @@ was_erasing :: (fn(p : &Proofs, ensures(!r || !p.rows.is_empty())) -> (r : bool)
 // The report
 // ---------------------------------------------------------------------------
 /// The rows of the clauses that nothing checks at run time, from their ids
-/// (`unchecked_clause_ids`: `<kind of function>@<file>:<row>:<column> <clause>`).
+/// (`unchecked_clause_ids`: `<kind of function>@<file>:<row>:<column> <clause>`). The
+/// row of an `assert` stands at the `assert` and says why it cannot run.
 unchecked_rows :: (fn(ids : &ArrayList(String), ensures(r.len() == ids.len())) -> (r : ArrayList(CheckRow)))({
   mut(rows) := ArrayList(CheckRow).new();
   for(ids, id => {
     space := id.find(" ").unwrap_or(id.len());
     from := match(id.find("@"), .Some(n) => if(n < space, n + usize(1), usize(0)), .None => usize(0));
     clause := id.substring(space, id.len()).trim().to_string();
+    // An `assert` has a place and a reason of its own: `assert@<row>:<column>: <why>`.
+    own := match(clause.strip_prefix("assert@"), .Some(rest) => rest.split_once(": "), .None => .None);
+    function_at := id.substring(from, space);
+    file := function_at.substring(usize(0), function_at.find(".yo:").map(n => (n + usize(4))).unwrap_or(usize(0)));
     rows.push(
       CheckRow(
-        at : id.substring(from, space),
+        at : match(own, .Some((spot, _)) => `${file}${spot}`, .None => function_at),
         function : String.new(),
         instance : String.new(),
-        kind : match(clause.find("#"), .Some(n) => clause.substring(usize(0), n), .None => clause),
+        kind : cond(own.is_some() => String.from("assert"), true => match(clause.find("#"), .Some(n) => clause.substring(usize(0), n), .None => clause.clone())),
         callee : .None,
         status : CheckStatus.CannotRun,
-        why : `nothing checks it at run time, and no command proves it in this release`,
+        why : match(own, .Some((_, why)) => `${why}, and no command proves it in this release`, .None => `nothing checks it at run time, and no command proves it in this release`),
         unknown : ArrayList(String).new(),
         through : ArrayList(String).new(),
         id : id.clone(),
@@ -939,6 +948,12 @@ _field :: (fn(keys : &mut ArrayList(String), vals : &mut ArrayList(JsonValue), k
   keys.push(key.to_string());
   vals.push(val);
 });
+/// The sha256 of the obligation of `row`, the last word of its id: several are
+/// joined with "+", and it is "" when the prover was not asked. A clause that
+/// cannot run has an id of another form (`unchecked_rows`).
+_obligation_of :: (fn(row : &CheckRow, ensures(r.len() <= row.id.len())) -> (r : String))(
+  if(row.status == CheckStatus.CannotRun, String.new(), match(row.id.rfind(" "), .Some(n) => row.id.substring(n + usize(1), row.id.len()), .None => String.new()))
+);
 /// The report as one JSON object: `summary`, and `checks` with one object for
 /// each row.
 rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, ensures(r.starts_with("{"))) -> (r : String))({
@@ -955,6 +970,8 @@ rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, en
     _field(&mut keys, &mut vals, "why", JsonValue.Str(value : row.why.clone()));
     _field(&mut keys, &mut vals, "unknown", _strings_json(&row.unknown));
     _field(&mut keys, &mut vals, "through", _strings_json(&row.through));
+    asked := _obligation_of(row);
+    _field(&mut keys, &mut vals, "obligation", if(asked.is_empty(), JsonValue.Null, JsonValue.Str(value : asked)));
     checks.push(JsonValue.Object(keys : keys, values : vals));
   });
   mut(keys) := ArrayList(String).new();

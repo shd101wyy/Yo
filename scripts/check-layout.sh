@@ -39,7 +39,7 @@ total=0
 while read -r triple; do
   # LLVM spells MinGW and WASI its own way (src/target.yo, clang_triple).
   case $triple in
-    *-pc-windows-gnu) llvm=${triple%%-*}-w64-mingw32 ;;
+    *-pc-windows-gnu | *-pc-windows-gnullvm) llvm=${triple%%-*}-w64-mingw32 ;;
     wasm32-wasip1) llvm=wasm32-wasi ;;
     *) llvm=$triple ;;
   esac

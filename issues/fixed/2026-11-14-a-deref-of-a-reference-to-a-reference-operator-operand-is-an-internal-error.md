@@ -46,7 +46,7 @@ The `main` is not needed: the impl alone (six lines, no `main`, no second impl) 
 | --- | --- |
 | `rhs.*.n`, `rhs : & &Bar`, operator operand (this doc) | internal error, `arg has no ExprInfo` |
 | `rhs.*.n`, `rhs : & &Bar`, plain fn body | `error: Last expression in "begin" is not evaluated correctly` |
-| `rhs.*.len()`, `rhs : & &str`, operator operand | E0920, and it calls the shared `rhs` "a `&mut` borrow" (`issues/2026-10-29-e0920-calls-a-shared-projection-binding-a-mut-borrow.md`) |
+| `rhs.*.len()`, `rhs : & &str`, operator operand | E0920, and it calls the shared `rhs` "a `&mut` borrow" (`issues/fixed/2026-10-29-e0920-calls-a-shared-projection-binding-a-mut-borrow.md`) |
 | `rhs.*.*.len()`, same slot | accepted, compiles and runs |
 | `v.*.len()`, `v : & &str`, plain fn body (`_g :: (fn(v : & &str) -> usize)(v.*.len())`) | accepted |
 

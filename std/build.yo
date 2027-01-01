@@ -63,6 +63,18 @@ Sanitize :: enum(
 );
 derive(Sanitize, Copy, Clone);
 export(Sanitize);
+// ── Backends ─────────────────────────────────────────────────────────
+/// What the compiler writes for the C compiler to build: C, or LLVM IR.
+Backend :: enum(
+  /// The compiler's default (`yo compile --backend` without the flag).
+  Default,
+  /// C.
+  C,
+  /// LLVM IR.
+  Llvm
+);
+derive(Backend, Copy, Clone);
+export(Backend);
 // ── Step kinds ───────────────────────────────────────────────────────
 /// Kind of build step.
 StepKind :: enum(
@@ -82,7 +94,7 @@ export(StepKind);
 /// triple (`<arch>-<vendor>-<os>[-<env>]`, plus `wasm32-wasip1`) — the same
 /// strings `yo compile --target` takes and the release assets are named by.
 /// There are no aliases: an unrecognised spelling is rejected with this list.
-CompilationTarget :: .{ X86_64_Unknown_Linux_Gnu : "x86_64-unknown-linux-gnu", X86_64_Unknown_Linux_Musl : "x86_64-unknown-linux-musl", Aarch64_Unknown_Linux_Gnu : "aarch64-unknown-linux-gnu", Aarch64_Unknown_Linux_Musl : "aarch64-unknown-linux-musl", Aarch64_Apple_Darwin : "aarch64-apple-darwin", X86_64_Apple_Darwin : "x86_64-apple-darwin", X86_64_Pc_Windows_Msvc : "x86_64-pc-windows-msvc", Aarch64_Pc_Windows_Msvc : "aarch64-pc-windows-msvc", Wasm32_Unknown_Emscripten : "wasm32-unknown-emscripten", Wasm32_Wasip1 : "wasm32-wasip1" };
+CompilationTarget :: .{ X86_64_Unknown_Linux_Gnu : "x86_64-unknown-linux-gnu", X86_64_Unknown_Linux_Musl : "x86_64-unknown-linux-musl", Aarch64_Unknown_Linux_Gnu : "aarch64-unknown-linux-gnu", Aarch64_Unknown_Linux_Musl : "aarch64-unknown-linux-musl", Aarch64_Apple_Darwin : "aarch64-apple-darwin", X86_64_Apple_Darwin : "x86_64-apple-darwin", X86_64_Pc_Windows_Msvc : "x86_64-pc-windows-msvc", Aarch64_Pc_Windows_Msvc : "aarch64-pc-windows-msvc", X86_64_Pc_Windows_Gnullvm : "x86_64-pc-windows-gnullvm", Aarch64_Pc_Windows_Gnullvm : "aarch64-pc-windows-gnullvm", Wasm32_Unknown_Emscripten : "wasm32-unknown-emscripten", Wasm32_Wasip1 : "wasm32-wasip1" };
 export(CompilationTarget);
 // ── Target utilities ─────────────────────────────────────────────────
 /// Host compilation target string.
@@ -115,7 +127,9 @@ Executable :: struct(
   /// build also gets `-flto=thin`, without which it would lose the
   /// cross-module inlining that a single translation unit gives for free; where
   /// the C compiler cannot link that way, it is one C file and a line says why.
-  (emit_chunks : comptime_int) ?= 0
+  (emit_chunks : comptime_int) ?= 0,
+  /// Backend of this step; `yo build --backend` goes before it.
+  (backend : Backend) ?= Backend.Default
 );
 export(Executable);
 /// Configuration for building a static library.
@@ -127,7 +141,9 @@ StaticLibrary :: struct(
   /// Compilation target triple (defaults to host).
   (target : comptime_str) ?= __yo_build_target_host(),
   /// Optimization level.
-  (optimize : Optimize) ?= Optimize.Debug
+  (optimize : Optimize) ?= Optimize.Debug,
+  /// Backend of this step; `yo build --backend` goes before it.
+  (backend : Backend) ?= Backend.Default
 );
 export(StaticLibrary);
 /// Configuration for building a shared/dynamic library.
@@ -139,7 +155,9 @@ SharedLibrary :: struct(
   /// Compilation target triple (defaults to host).
   (target : comptime_str) ?= __yo_build_target_host(),
   /// Optimization level.
-  (optimize : Optimize) ?= Optimize.Debug
+  (optimize : Optimize) ?= Optimize.Debug,
+  /// Backend of this step; `yo build --backend` goes before it.
+  (backend : Backend) ?= Backend.Default
 );
 export(SharedLibrary);
 /// Configuration for a test suite.
@@ -165,7 +183,9 @@ TestSuite :: struct(
   /// build file is not the thing that loses it.
   (parallel : usize) ?= usize(1),
   /// The limit of each test in seconds (`yo test --timeout`); 0 = no limit.
-  (timeout : usize) ?= usize(60)
+  (timeout : usize) ?= usize(60),
+  /// Backend of this step; `yo build --backend` goes before it.
+  (backend : Backend) ?= Backend.Default
 );
 export(TestSuite);
 // ── Build module type ────────────────────────────────────────────────
@@ -195,7 +215,7 @@ impl(
   Step,
   /// Add a dependency — `dep` must complete before this step runs.
   depend_on : (fn(comptime(self) : Self, comptime(dep) : Step) -> comptime(unit))({
-    __yo_build_step_depend_on(self.name, dep.name, dep.kind);
+    __yo_build_step_depend_on(self.name, dep.name, dep.kind, self.kind);
   }),
   /// Link a library step into this step.
   link : (fn(comptime(self) : Self, comptime(library) : Step) -> comptime(unit))({
@@ -211,7 +231,7 @@ impl(
   BuildModule,
   /// Link a system library into this module.
   link : (fn(comptime(self) : Self, comptime(library) : Step) -> comptime(unit))({
-    __yo_build_module_link(self.name, library.name);
+    __yo_build_module_link(self.name, library.name, self._dep);
   })
 );
 // ── Build option config types ────────────────────────────────────────
@@ -268,6 +288,14 @@ impl(
 // ── Build functions ──────────────────────────────────────────────────
 // All registration functions return a Step value, allowing steps to be
 // wired together as dependencies via step.depend_on(dep).
+_set_backend :: (fn(comptime(name) : comptime_str, comptime(backend) : Backend) -> comptime(unit))({
+  match(
+    backend,
+    .Default => (),
+    .C => __yo_build_backend(name, "c"),
+    .Llvm => __yo_build_backend(name, "llvm")
+  );
+});
 /// Register an executable artifact. Returns a `Step` for dependency wiring.
 executable :: (fn(comptime(config) : Executable) -> comptime(Step))({
   opt_str :: match(
@@ -285,6 +313,7 @@ executable :: (fn(comptime(config) : Executable) -> comptime(Step))({
     .Thread => "thread"
   );
   __yo_build_executable(config.name, config.root, config.target, opt_str, san_str, config.emit_c_to, config.emit_chunks);
+  _set_backend(config.name, config.backend);
   Step(name : config.name, kind : StepKind.Executable)
 });
 export(executable);
@@ -298,6 +327,7 @@ static_library :: (fn(comptime(config) : StaticLibrary) -> comptime(Step))({
     .ReleaseSmall => "release-small"
   );
   __yo_build_static_library(config.name, config.root, config.target, opt_str);
+  _set_backend(config.name, config.backend);
   Step(name : config.name, kind : StepKind.StaticLibrary)
 });
 export(static_library);
@@ -311,12 +341,14 @@ shared_library :: (fn(comptime(config) : SharedLibrary) -> comptime(Step))({
     .ReleaseSmall => "release-small"
   );
   __yo_build_shared_library(config.name, config.root, config.target, opt_str);
+  _set_backend(config.name, config.backend);
   Step(name : config.name, kind : StepKind.SharedLibrary)
 });
 export(shared_library);
 /// Register a test-suite artifact. Returns a `Step` for dependency wiring.
 test :: (fn(comptime(config) : TestSuite) -> comptime(Step))({
   __yo_build_test(config.name, config.root, config.target, config.exclude, config.verbose, config.bail, config.parallel, config.timeout);
+  _set_backend(config.name, config.backend);
   Step(name : config.name, kind : StepKind.TestSuite)
 });
 export(test);

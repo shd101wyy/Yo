@@ -1,0 +1,144 @@
+//! The members of a generic impl have the types that its trait gives them
+//! (issues/fixed/2026-12-31-the-members-of-a-generic-impl-are-not-compared-with-the-trait.md).
+{ assert } :: import("std/assert");
+
+Pack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+
+/// Every impl of these two is refused.
+Crate :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+
+Bare :: struct(a : i32);
+
+Count :: trait(count : (fn(self : &Self, by : i32) -> i32));
+
+Holding :: trait(Held : Type, held : (fn(self : &Self) -> Self.Held));
+
+Making :: (fn(comptime(U) : Type) -> comptime(Trait))(trait(make : (fn(self : &Self) -> U)));
+
+test("a member of another type is refused", {
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Count(count : (fn(self : &Self, by : i32) -> bool)(by > i32(0)))), "member \"count\" has type");
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Count(count : (fn(self : &Self, by : T) -> i32)(i32(0)))), "member \"count\" has type");
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Count(count : (fn(self : &Self) -> i32)(i32(0)))), "member \"count\" has type");
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Count(count : (fn(self : &mut Self, by : i32) -> i32)(by))), "but the trait lends its receiver read-only");
+});
+
+test("a member that puts a type for the impl's parameter is refused", {
+  comptime_expect_error(impl(generic(T : Type), where(T <: Copy), Crate(T), Making(T)(make : (fn(self : &Self) -> i64)(i64(300)))), "member \"make\" has type");
+  comptime_expect_error(impl(generic(T : Type), where(T <: Copy), Crate(T), Holding(Held : T, held : (fn(self : &Self) -> i64)(i64(300)))), "member \"held\" has type");
+  comptime_expect_error(impl(generic(T : Type), where(T <: Copy), Crate(T), Holding(Held : i64, held : (fn(self : &Self) -> T)(self.value))), "member \"held\" has type");
+});
+
+Turning :: trait(turn : (fn(generic(A : Type), self : &Self, a : A) -> A));
+
+test("the member's own type parameters correspond by position", {
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Turning(turn : (fn(generic(B : Type), self : &Self, b : B) -> i32)(i32(300)))), "member \"turn\" has type");
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Turning(turn : (fn(self : &Self, b : i32) -> i32)(b))), "member \"turn\" has type");
+});
+
+impl(generic(T : Type), Pack(T), Turning(turn : (fn(generic(B : Type), self : &Self, b : B) -> B)(b)));
+
+test("a member with its own names", {
+  p := Pack(bool)(value : true);
+  assert((p.turn(i32(4)) == i32(4)) && p.turn(true), "turned");
+});
+
+/// `T.Held` in the trait's type and in the member's is one type.
+impl(i32, Holding(Held : u8, held : (fn(self : &Self) -> u8)(u8(7))));
+
+impl(generic(T : Type), where(T <: Holding), Pack(T), Holding(Held : T.Held, held : (fn(self : &Self) -> T.Held)(self.value.held())));
+
+Shelf :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+
+impl(generic(T : Type), where(T <: Copy), Shelf(T), Holding(held : (self -> self.value), Held : T));
+
+test("a function literal has the associated type that the impl gives", {
+  assert(Shelf(u8)(value : u8(3)).held() == u8(3), "the impl's parameter");
+});
+
+test("an associated type of the impl's parameter", {
+  p := Pack(i32)(value : i32(1));
+  assert(p.held() == u8(7), "the held one");
+});
+
+/// More general than the trait asks.
+count_any :: (fn(generic(U : Type), _self : &U, by : i32) -> i32)(by + i32(1));
+
+count_pack :: (fn(generic(U : Type), _self : &Pack(U), by : i32) -> i32)(by + i32(2));
+
+says_any :: (fn(generic(U : Type), _self : &U, by : i32) -> bool)(by > i32(2));
+
+Boxed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+
+impl(generic(T : Type), Pack(T), Count(count : count_pack));
+
+impl(generic(T : Type), Boxed(T), Count(count : count_any));
+
+Plain :: struct(a : i32);
+
+test("a generic function is a member at the trait's types", {
+  assert(Pack(u8)(value : u8(1)).count(i32(1)) == i32(3), "over the pack");
+  assert(Boxed(u8)(value : u8(1)).count(i32(1)) == i32(2), "over any type");
+  comptime_expect_error(impl(Bare, Count(count : says_any)), "member \"count\" has type");
+});
+
+impl(Plain, Count(count : count_any));
+
+test("a generic function in a plain impl", {
+  assert(Plain(a : i32(1)).count(i32(5)) == i32(6), "counted");
+});
+
+Counting :: trait(numbers : (fn(self : &Self) -> Impl(Iterator(Item :: i32))));
+
+impl(
+  generic(T : Type),
+  Pack(T),
+  Counting(
+    numbers : (fn(self : &Self) -> Impl(Iterator(Item :: i32)))(
+      gen(() => {
+        yield(i32(1));
+        yield(i32(2));
+      })
+    )
+  )
+);
+
+test("an opaque result", {
+  p := Pack(bool)(value : true);
+  (mut(sum) : i32) = i32(0);
+  for(p.numbers(), n => {
+    sum = (sum + n);
+  });
+  assert(sum == i32(3), "1 + 2");
+});
+
+Sized_by :: trait(SIZE : usize, first : (fn(self : &Self) -> usize));
+
+Row :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(cells : Array(T, N)));
+
+impl(generic(T : Type, N : usize), Row(T, N), Sized_by(SIZE : N, first : (fn(self : &Self) -> usize)(N)));
+
+test("a constant that is the impl's number", {
+  comptime_expect_error(impl(generic(T : Type), Crate(T), Sized_by(SIZE : true, first : (fn(self : &Self) -> usize)(usize(1)))), "member \"SIZE\" has type");
+  r := Row(u8, usize(3))(cells : Array(u8, usize(3)).fill(u8(0)));
+  assert(r.first() == usize(3), "three");
+});
+
+NotCopied :: trait(Kept : Type, where(Self.Kept <: !Copy));
+
+test("an associated type that the trait denies a bound", {
+  comptime_expect_error(impl(Bare, NotCopied(Kept : i32)), "Copy");
+  comptime_expect_error(impl(generic(T : Type), Crate(T), NotCopied(Kept : i32)), "Copy");
+});
+
+/// A type over a constant of the implementing type is not known in the trait.
+Tagged :: (fn(comptime(N) : usize) -> comptime(Type))(struct(value : i32));
+
+Tagging :: trait(TAG : usize, tagged : (fn(self : &Self) -> Tagged(Self.TAG)));
+
+impl(i32, Tagging(TAG : usize(2), tagged : (fn(self : &Self) -> Tagged(usize(2)))(Tagged(usize(2))(value : self.*))));
+
+impl(generic(T : Type), Shelf(T), Tagging(TAG : usize(3), tagged : (fn(self : &Self) -> Tagged(usize(3)))(Tagged(usize(3))(value : i32(1)))));
+
+test("a result over the type's own constant", {
+  assert((i32(7).tagged().value == i32(7)) && (Shelf(u8)(value : u8(3)).tagged().value == i32(1)), "both impls");
+});

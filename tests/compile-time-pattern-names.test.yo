@@ -1,0 +1,59 @@
+//! In a pattern a bare name binds, unless a `::` constant in scope has it. In
+//! compile-time code a parameter, a variable and the name of an outer pattern
+//! have a known value too, and are no constants
+//! (issues/fixed/2026-12-31-a-payload-name-of-an-outer-compile-time-match-is-a-constant-in-an-inner-pattern.md).
+{ assert } :: import("std/assert");
+_Slot :: enum(Empty, Full(n : i32));
+derive(_Slot, Copy, Clone);
+_Pair :: struct(a : i32, b : i32);
+FOUR :: i32(4);
+_FULL_4 :: _Slot.Full(i32(4));
+_FULL_9 :: _Slot.Full(i32(9));
+_nested :: match(_FULL_4, .Empty => i32(0), .Full(q) => match(_FULL_9, .Full(q) => q, _ => i32(-1)));
+_in_a_function :: (fn(comptime(k) : _Slot, comptime(o) : _Slot) -> comptime(i32))(
+  match(k, .Empty => i32(0), .Full(q) => match(o, .Full(q) => q, _ => i32(-1)))
+);
+_under_a_parameter :: (fn(comptime(q) : i32, comptime(o) : _Slot) -> comptime(i32))(match(o, .Full(q) => q, _ => (q - i32(100))));
+_under_a_variable :: (fn(comptime(o) : _Slot) -> comptime(i32))({
+  mut(q) :: i32(4);
+  q = (q + i32(0));
+  match(o, .Full(q) => q, _ => i32(-1))
+});
+_under_a_constant :: (fn(comptime(o) : _Slot) -> comptime(i32))({
+  q :: i32(4);
+  match(o, .Full(q) => i32(1), _ => i32(3))
+});
+_that_runs :: (fn(comptime(q) : i32, o : _Slot) -> i32)(match(o, .Full(q) => q, _ => (q - i32(100))));
+_Holder :: struct(n : i32);
+impl(
+  _Holder,
+  pick : (fn(comptime(self) : Self, comptime(q) : i32) -> comptime(i32))(
+    match(self, { n : q } => q)
+  )
+);
+test("a name of an outer pattern is bound again", {
+  comptime_assert(_nested == i32(9));
+  comptime_assert(_in_a_function(_FULL_4, _FULL_9) == i32(9));
+  comptime_assert(_in_a_function(_FULL_4, _FULL_4) == i32(4));
+  comptime_assert(_in_a_function(_FULL_4, _Slot.Empty) == i32(-1));
+  // Without a catch-all the inner `match` is exhaustive.
+  both :: match(_FULL_4, .Empty => i32(0), .Full(q) => (q + match(_FULL_9, .Empty => i32(0), .Full(q) => q)));
+  comptime_assert(both == i32(13));
+  whole :: match(i32(4), (w := _) => match(i32(5), w => w));
+  comptime_assert(whole == i32(5));
+  fields :: match(_Pair(a : i32(1), b : i32(2)), { a : x, b : y } => match(_Pair(a : i32(3), b : i32(4)), { a : y, b : x } => ((x * i32(10)) + y)));
+  comptime_assert(fields == i32(43));
+});
+test("a parameter and a compile-time variable are bound again", {
+  comptime_assert(_under_a_parameter(i32(4), _FULL_9) == i32(9));
+  comptime_assert(_under_a_parameter(i32(4), _Slot.Empty) == i32(-96));
+  comptime_assert(_under_a_variable(_FULL_9) == i32(9));
+  comptime_assert(_Holder(n : i32(9)).pick(i32(4)) == i32(9));
+  assert(_that_runs(i32(4), _FULL_9) == i32(9), "in a function that runs");
+  assert(_that_runs(i32(4), _Slot.Empty) == i32(-96), "the parameter in the other arm");
+});
+test("a constant is still compared", {
+  comptime_assert(_under_a_constant(_FULL_4) == i32(1));
+  comptime_assert(_under_a_constant(_FULL_9) == i32(3));
+  assert(match(runtime(i32(4)), FOUR => true, _ => false), "a constant of the module");
+});

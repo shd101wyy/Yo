@@ -62,7 +62,7 @@ test("a reference to a value of a trait as the result", {
 });
 test("an iterator, a value of a trait and a future inside a result", {
   comptime_expect_error({
-    f :: (fn(n : i32) -> Option(Impl(Iterator(Item := i32))))(
+    f :: (fn(n : i32) -> Option(Impl(Iterator(Item :: i32))))(
       .Some(
         gen(() => {
           yield(n);
@@ -129,7 +129,7 @@ _boxed_mut :: (fn(a : i64) -> Option(Box(Dyn(FnMut() -> i64))))(
     )
   )
 );
-_boxed_iter :: (fn(n : i32) -> Option(Box(Dyn(Iterator(Item := i32)))))(
+_boxed_iter :: (fn(n : i32) -> Option(Box(Dyn(Iterator(Item :: i32)))))(
   .Some(
     dyn(
       Box.new(
@@ -226,6 +226,38 @@ test("a parameter", {
   a := i64(4);
   (g : Impl(Fn() -> i64)) = ({ a }() => a);
   assert(_call_in(Option(type_of(g)).Some(g)) == i64(4), "a closure");
+});
+test("a local and a value", {
+  comptime_expect_error({
+    (o : Option(Impl(Num))) = .Some(N(k : i64(1)));
+  }, "The type `Option(Impl(Num))` holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    (o : Tuple(Adder, i32)) = (() => i64(1), i32(1));
+  }, "The type `Tuple(Adder, i32)` holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    mut(xs) := ArrayList(Impl(Fn() -> i64)).new();
+  }, "The type `ArrayList(Impl(Fn() -> i64))` holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    o := Maybe.Some(N(k : i64(1)));
+  }, "The type `Maybe` holds an `Impl(...)` inside another type");
+  a := i64(2);
+  (f : Impl(Fn() -> i64)) = ({ a }() => a);
+  (o : Option(type_of(f))) = .Some(f);
+  assert(match(o, .Some(g) => g(), .None => i64(0)) == i64(2), "the closure's type");
+  mut(xs) := ArrayList(type_of(f)).new();
+  xs.push(f);
+  assert((xs.pop().unwrap())() == i64(2), "a list of it");
+});
+/// `Option(F)` is one type in the function and in its caller.
+_some_of :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> usize))) -> Option(F))(.Some(f));
+_ok_of :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> usize))) -> Result(F, String))(.Ok(f));
+test("a closure in the result of a generic function", {
+  s := String.from("four");
+  match(_some_of({ s }() => s.len()), .Some(h) => assert(h() == usize(4), "a literal"), .None => assert(false, "a value"));
+  n := usize(5);
+  (g : Impl(Fn() -> usize)) = ({ n }() => n);
+  match(_some_of(g), .Some(h) => assert(h() == usize(5), "a local"), .None => assert(false, "a value"));
+  match(_ok_of(() => usize(6)), .Ok(h) => assert(h() == usize(6), "a `Result`"), .Err(_) => assert(false, "a value"));
 });
 /// A value's own type may stand inside another type, under any name: what a
 /// function's `Impl(...)` result gives, a closure's type, a future's.

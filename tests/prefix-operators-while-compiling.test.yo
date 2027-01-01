@@ -1,0 +1,116 @@
+//! A prefix operator over other operators and compile-time calls has a
+//! compile-time value
+//! (issues/fixed/2026-12-31-a-prefix-operator-over-an-operator-on-a-compile-time-call-has-no-compile-time-value.md).
+{ assert } :: import("std/assert");
+_same :: (fn(comptime(x) : i32) -> comptime(i32))(x);
+_taken :: (fn(comptime(x) : bool) -> comptime(bool))(x);
+_Pair :: struct(a : i32, b : i32);
+_not_of_a_call :: _taken(!(_same(i32(3)) == i32(4)));
+_chosen :: (fn(comptime(n) : i32) -> comptime(i32))(if(!(_same(n) == i32(4)), i32(1), i32(2)));
+_minus_of_a_call :: (fn(comptime(n) : i32) -> comptime(i32))(-(_same(n) + i32(4)));
+_minus_of_operators :: (fn(comptime(n) : i32) -> comptime(i32))(-(n + (n + i32(1))));
+_minus_of_minus :: (fn(comptime(n) : i32) -> comptime(i32))(-(-(n + (n * i32(2))) - i32(1)));
+_minus_of_fields :: (fn(comptime(n) : i32) -> comptime(i32))({
+  p :: _Pair(a : n, b : i32(2));
+  -(p.a + (p.b * _same(p.a)))
+});
+_in_a_loop :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(i) :: i32(0);
+  mut(sum) :: i32(0);
+  while(comptime(!((i + i32(1)) > _same(n))), i = (i + i32(1)), {
+    sum = (sum - -(i + (i + i32(1))));
+  });
+  sum
+});
+_over_a_cond :: (fn(comptime(n) : i32) -> comptime(i32))(-(n + cond((n > i32(5)) => i32(1), true => i32(2))));
+_over_an_if :: (fn(comptime(n) : i32) -> comptime(i32))(if(!(n > if(n > i32(5), i32(9), i32(2))), i32(1), i32(2)));
+_over_a_match :: (fn(comptime(n) : i32) -> comptime(i32))(if(!(n > match(n, i32(3) => i32(1), _ => i32(9))), i32(1), i32(2)));
+_over_a_block :: (fn(comptime(n) : i32) -> comptime(i32))(
+  -(
+    n + {
+      k :: (n + i32(1));
+      k
+    }
+  )
+);
+// Without a value for `n` the operand has none: the function is defined all the same.
+_over_unknown_parts :: (fn(comptime(n) : i32) -> comptime(i32))({
+  (comptime(mut(p)) : _Pair) = _Pair(a : i32(3), b : n);
+  -if(_taken(if(_taken(i32(6) >= i32(6)), i32(4), i32(4)) != p.b), i32(1), p.a)
+});
+_nested :: (fn(comptime(n) : i32) -> comptime(i32))(if(!!(n > cond((n > i32(5)) => i32(1), true => i32(2))), i32(1), i32(2)));
+// The operand is evaluated once: its write is made once.
+_that_writes :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(a) :: n;
+  b :: -(
+    i32(100) + {
+      a = (a + i32(1));
+      _same(a)
+    }
+  );
+  (a * i32(1000)) + b
+});
+_in_an_argument :: (fn(comptime(n) : i32) -> comptime(i32))(if(_taken(!(n > cond((n > i32(5)) => i32(1), true => i32(2)))), i32(1), i32(2)));
+test("a prefix operator over a block, a `cond`, an `if` and a `match`", {
+  comptime_assert(_over_a_cond(i32(3)) == i32(-5));
+  comptime_assert(_over_a_cond(i32(6)) == i32(-7));
+  comptime_assert(_over_an_if(i32(3)) == i32(2));
+  comptime_assert(_over_an_if(i32(6)) == i32(1));
+  comptime_assert(_over_a_match(i32(3)) == i32(2));
+  comptime_assert(_over_a_match(i32(4)) == i32(1));
+  comptime_assert(_over_a_block(i32(3)) == i32(-7));
+  comptime_assert(_over_unknown_parts(i32(0)) == i32(-1));
+  comptime_assert(_over_unknown_parts(i32(4)) == i32(-3));
+  comptime_assert(_nested(i32(3)) == i32(1));
+  comptime_assert(_nested(i32(1)) == i32(2));
+  comptime_assert(_that_writes(i32(3)) == i32(3896));
+  comptime_assert(_in_an_argument(i32(3)) == i32(2));
+  comptime_assert(_in_an_argument(i32(1)) == i32(1));
+});
+test("a prefix operator in compile-time code", {
+  comptime_assert(_not_of_a_call);
+  comptime_assert(_chosen(i32(3)) == i32(1));
+  comptime_assert(_chosen(i32(4)) == i32(2));
+  comptime_assert(_minus_of_a_call(i32(3)) == i32(-7));
+  comptime_assert(_minus_of_operators(i32(3)) == i32(-7));
+  comptime_assert(_minus_of_minus(i32(3)) == i32(10));
+  comptime_assert(_minus_of_fields(i32(3)) == i32(-9));
+  comptime_assert(_in_a_loop(i32(3)) == i32(9));
+  // The value is there for code that runs.
+  k :: _minus_of_operators(i32(5));
+  assert(k == i32(-11), "used when the program runs");
+});
+_runs :: (fn(generic(T : Type), a : &T, b : &T, n : i32, where(T <: Eq(T))) -> i32)(
+  cond(
+    !((a == b) && !(n == (n + i32(0)))) => -(n + (n + i32(1))),
+    true => i32(0)
+  )
+);
+_made :: (fn() -> i32)(runtime(i32(3)));
+_partly :: (fn(comptime(k) : i32, n : i32) -> i32)(-(k + (n + i32(1))));
+test("a prefix operator in code that runs", {
+  assert(_runs(&i32(1), &i32(1), runtime(i32(3))) == i32(-7), "on parameters");
+  assert(_runs(&true, &false, runtime(i32(3))) == i32(-7), "on parameters of another type");
+  assert(_partly(i32(2), runtime(i32(3))) == i32(-6), "a compile-time operand and one of the run time");
+  n := runtime(i32(3));
+  assert(
+    -(
+      n + {
+        k :: i32(4);
+        k
+      }
+    ) == i32(-7),
+    "over a block with a name of the run time"
+  );
+  assert(
+    !(
+      _made() == {
+        k :: i32(4);
+        k
+      }
+    ),
+    "over a call that runs"
+  );
+  assert(!(_same(i32(3)) == (n + i32(1))), "a local");
+  comptime_expect_error(_taken(!(_same(i32(3)) == (n + i32(1)))), "requires a compile-time argument");
+});

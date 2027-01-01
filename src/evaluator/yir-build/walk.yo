@@ -528,11 +528,12 @@ Lower :: struct(
   /// each by its key (`_variable_key`): those at which the own type of one
   /// parameter at least is `static` (`_note_static_slots`).
   static_slots : ArrayList(String),
-  /// A whole local that an operand list moved into a settling temporary,
-  /// and that temporary (`_settle_operand`). A scheduled drop of the local
-  /// met while it holds nothing drops the temporary, if that still holds
-  /// the value: an exit in a later operand (`drops.yo`'s `place_drop`).
-  settled : HashMap(LocalId, LocalId),
+  /// A whole local that operand lists moved into settling temporaries, and
+  /// those temporaries in the order they were made (`_settle_operand`): the
+  /// local may be written again by a later operand, and moved again. A
+  /// scheduled drop of the local drops each of them that still holds a
+  /// value: an exit in a later operand (`drops.yo`'s `place_drop`).
+  settled : HashMap(LocalId, ArrayList(LocalId)),
   /// The body's own `Impl(...)` result carrying its hidden type, which the
   /// builder read from the body (`build.yo`'s `_opened`). The evaluator
   /// registers the function's type with it after the body's hook, and a
@@ -855,7 +856,7 @@ impl(
       pending_params : ArrayList(LocalId).new(),
       pending_slots : ArrayList(TypeValue).new(),
       static_slots : ArrayList(String).new(),
-      settled : HashMap(LocalId, LocalId).new(),
+      settled : HashMap(LocalId, ArrayList(LocalId)).new(),
       item : Option(LocalId).None,
       resume_arg : Option(LocalId).None,
       own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
@@ -1583,7 +1584,8 @@ impl(
   ///   an ordinary variable;
   /// - the opaque position of a parameter `Impl(...)`, or `&Impl(...)`, whose
   ///   hidden type the instance knows and which holds nothing but `static`
-  ///   (`_hides_only_static`): `'static`;
+  ///   (`_hides_only_static`), and a `static` position of a reference that is
+  ///   given for it (`_said_static`): `'static`;
   /// - in the result, a position the signature names nowhere (elided, or a
   ///   type variable's that no parameter has): what relate.yo's
   ///   `result_unions` says of it over the tables of the parameters and of
@@ -1665,7 +1667,7 @@ impl(
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
     );
     slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
-    said := if(local.kind == LocalKind.Param, self._said_static(sig, &local.ty), Result(ArrayList(usize), ShapeError).Ok(ArrayList(usize).new()));
+    said := if(local.kind == LocalKind.Param, self._said_static(sig, &local.ty, &own), Result(ArrayList(usize), ShapeError).Ok(ArrayList(usize).new()));
     static_at := match(said, .Ok(at) => at, .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl)))));
     count := own.positions.len();
     declared := match(positions(&mut self.types, &slot), .Ok(t) => if(t.positions.len() == count, Option(TypePositions).Some(t), Option(TypePositions).None), .Err(_) => Option(TypePositions).None);
@@ -1683,8 +1685,10 @@ impl(
   /// The positions of a parameter of the type `ty` that the bounds of its `Impl(...)` say
   /// are `static`, where its slot `sig` has one: the text in the `K(&str)` behind an
   /// `Impl(Give(&(str, static)))`. Each caller makes it true (`_behind_impl`,
-  /// `loans/derive.yo`).
-  _said_static : (fn(self : &mut Self, sig : &TypeValue, ty : &TypeValue, ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> Result(ArrayList(usize), ShapeError))({
+  /// `loans/derive.yo`). And the positions of a reference that such a parameter is
+  /// given, where the parameter's own type (`own`) is `static`: `v : Impl(Tr)` at a
+  /// `&(str, static)` is `'static` as `v : F` is (`_note_static_slots`).
+  _said_static : (fn(self : &mut Self, sig : &TypeValue, ty : &TypeValue, own : &TypePositions, ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> Result(ArrayList(usize), ShapeError))({
     out := ArrayList(usize).new();
     (mut(slot) : TypeValue) = Rc.clone(sig.*);
     (mut(hidden) : TypeValue) = step_base(ty);
@@ -1696,6 +1700,10 @@ impl(
       hidden = hidden_to;
       first = (first + usize(1));
       traits = impl_bounds(&slot);
+    });
+    (mut(k) : usize) = if(match(&hidden, Rc(.Reference(..)) => true, _ => false), first, own.positions.len());
+    while(k < own.positions.len(), k = (k + usize(1)), {
+      if(is_static_origin(&own.positions(k).origin), out.push(k));
     });
     for(&traits, of => for(&try(ties_of(&mut self.types, impls_written, &hidden, of, false, &ArrayList(String).new())), tie => match((tie.from, tie.into), (.Some(from), .None) => out.push(first + from), _ => ())));
     .Ok(out)
@@ -3429,7 +3437,9 @@ _settle_operand :: (
   // drops the local before the statement runs, the temporary is dropped.
   moved_whole := match(operand, .Move(_) => (pl.step_count == u32(0)), _ => false);
   if(moved_whole, {
-    _before := lx.settled.insert(pl.local, t);
+    mut(temps) := lx.settled.get(&pl.local).cloned().unwrap_or(ArrayList(LocalId).new());
+    temps.push(t);
+    _before := lx.settled.insert(pl.local, temps);
   });
   .Ok(_Settled(operand : try(lx.read(at, node)), in_temp : true))
 });

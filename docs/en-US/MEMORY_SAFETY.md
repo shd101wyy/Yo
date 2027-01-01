@@ -1,6 +1,6 @@
 # Memory Safety
 
-Yo is **memory-safe by default**. The code you write as a regular user cannot dereference a dangling pointer, walk off the end of an array, double-free, or otherwise trigger undefined behavior. The guarantee has two halves. References are checked at compile time, as in Rust, but their origins are elided in most code, so you rarely write one ([OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)). The rest is structural: the operations that cause memory unsafety in C (reading through a raw pointer, address-of, pointer arithmetic, FFI, inline assembly) are compile errors outside `unsafe(...)`. Where static analysis reaches its limit, the checked cells (`RefCell(T)`, `Mutex(T)`) turn a conflicting access into a deterministic panic or a wait instead of silent corruption.
+Yo is **designed to be memory-safe by default**: the code you write as a regular user should not be able to dereference a dangling pointer, walk off the end of an array, double-free, or otherwise trigger undefined behavior. The compiler still has holes in this, which are known and are treated as its bugs ([below](#what-this-doesnt-guarantee)). The design has two halves. References are checked at compile time, as in Rust, but their origins are elided in most code, so you rarely write one ([OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)). The rest is structural: the operations that cause memory unsafety in C (reading through a raw pointer, address-of, pointer arithmetic, FFI, inline assembly) are compile errors outside `unsafe(...)`. Where static analysis reaches its limit, the checked cells (`RefCell(T)`, `Mutex(T)`) turn a conflicting access into a deterministic panic or a wait instead of silent corruption.
 
 Stdlib internals use raw pointers to build the safe abstractions you call. Each of those operations is written inside `unsafe(...)`, and that marked code is audited as the trusted base. Your code stays clean.
 
@@ -12,7 +12,7 @@ This page describes the safety model from a user's perspective: what you can wri
 Code outside `unsafe(...)` cannot express undefined behavior.
 ```
 
-That is the design. No proof of it exists, and the cases where the compiler falls short of it are known and listed ([below](#what-this-doesnt-guarantee)). It is enforced by rejecting every raw operation written outside `unsafe(...)` rather than by proving its absence. The model parallels Swift, Go, and Java: a safe surface for users, and a small trusted base, mostly in the stdlib, that uses raw memory in marked places.
+That is the design. No proof of it exists, and the cases where the compiler falls short of it are known and listed ([below](#what-this-doesnt-guarantee)). It is enforced by rejecting every raw operation written outside `unsafe(...)` rather than by proving its absence. The model parallels Swift, Go, and Java: a safe surface for users, and a trusted base, mostly in the stdlib, that uses raw memory in marked places only.
 
 ## What Safe Code Can Do
 
@@ -147,7 +147,7 @@ Use cases:
 `ArrayList(T)`, `HashMap(K, V)`, `String`, and friends all carry raw pointers in their internal representation. They are safe to use because the implementation hides the pointer:
 
 1. **No public method has `*(T)` in its signature.** Methods take and return safe types only.
-2. **All indexing is bounds-checked.** `s.as_bytes()(i)` on a `str`, `arr.get(i)`, `list(usize(0))` either trap or return `Option(T)` on out-of-bounds. The pointer arithmetic that backs them lives inside `unsafe(...)` blocks with verified bounds invariants.
+2. **All indexing is bounds-checked.** `s.as_bytes()(i)` on a `str`, `list(usize(0))` stop the program on an index out of bounds, and `list.get(i)` returns an `Option(&T)` that is `.None`. The pointer arithmetic that backs them lives inside `unsafe(...)` blocks with verified bounds invariants.
 3. **No raw construction.** You can't build an `ArrayList(T)` with an arbitrary pointer; the constructors are safe.
 
 The language also closes the **dangling-view hole** that other languages with raw-pointer abstractions have to manage by hand, by construction:
@@ -160,7 +160,7 @@ The walkthrough of these rules is in [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AN
 
 ## Explicit Allocators
 
-An explicit allocator decides **where** a block lives. Reference counting still decides **when** it dies. An object placed by an explicit allocator is released the moment its last reference goes away, exactly like any other object, and the release is routed back to the allocator that made it: every block carries its owner in a 16-byte prefix, so there is no way to free it into the wrong allocator.
+An explicit allocator decides **where** a block lives. Ownership still decides **when** it dies. An object placed by an explicit allocator is released the moment its owner drops it (an `Rc` or `Arc` cell with its last handle), exactly like any other object, and the release is routed back to the allocator that made it: every block carries its owner in a 16-byte prefix, so there is no way to free it into the wrong allocator.
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -244,7 +244,23 @@ Its callers wrap the call too, because its signature takes raw pointers: `unsafe
 
 **The region is what is written between the parentheses.** A caller's `unsafe(...)` never admits a raw operation in the body of the function it calls, a generic one included. A function whose body contains `unsafe(...)` is an *unsafe function*: `yo unsafe-report` lists it, and its contract is checked at run time.
 
-`unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Two `&mut` references to one place made from one pointer, `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`, are accepted too: that they are never used as if each were the only one is part of what `unsafe(...)` promises. Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
+`unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Two `&mut` references to one place made from one pointer, `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`, are accepted too: that they are never used as if each were the only one is part of what `unsafe(...)` promises. So is this: **while a function that was given a `&T` runs, nobody writes that place by another way**, except what lies in an `UnsafeCell` (`Cell`, `RefCell`, `Mutex`, the atomics of `std/sync/atomic`). Without `unsafe(...)` the compiler refuses each such write (E0910, E0911, E0916). Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
+
+The compiler uses that promise: it passes a small `&T` as a copy of the value. In this program the callee writes the place through a raw pointer while it holds the `&`, so what `read_after` sees depends on the size and the shape of `P`. It is a bug of the program, and a check that `yo check --report` calls `proved` may fail in it:
+
+```yo
+P :: struct(a : usize);
+read_after :: (fn(r : &P, p : *P) -> usize)({
+  unsafe((p.*).a = usize(9)); // wrong: `r` names the same place
+  r.a
+});
+main :: (fn() -> unit)({
+  mut(x) := P(a : usize(5));
+  p := unsafe(addr_of(x));
+  _out := unsafe(read_after(&x, p)); // 5 or 9
+});
+export(main);
+```
 
 ## `unsafe(...)`: What Goes Inside
 
@@ -347,9 +363,8 @@ When you write `unsafe(...)`, you're claiming a specific contract holds. Documen
 match(
   self._ptr,
   // SAFETY: the clause `requires(self.has_index(&idx))` is idx < self._length;
-  // _ptr points at the Rc-managed heap buffer, alive while self
-  // holds the Rc.
-  .Some(_ptr) => _ptr.add(idx),
+  // _ptr points at the buffer that self owns, alive while self is.
+  .Some(_ptr) => unsafe(_ptr.add(idx)),
   .None => panic("ArrayList: index on empty list")
 )
 ```
@@ -360,35 +375,47 @@ match(
 
 ### `yo unsafe-report [path]`
 
-Lists every unsafe-related construct under a path:
+Lists every unsafe-related construct under a path. For a package with this one module:
+
+```yo
+// src/ascii.yo
+{ toupper } :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+
+upper :: (fn(b : u8) -> u8)(
+  // SAFETY: toupper is defined for 0..=255, every value of a u8.
+  u8(unsafe(toupper(i32(b))))
+);
+export(upper);
+```
 
 ```
-$ yo unsafe-report ./std
+$ yo unsafe-report ./src
 Unsafe surface report
 =====================
 
-Scanned 148 .yo file(s).
-  unsafe(...) sites: 78
-    extern-call: 64
-    deref:       4
-    arith:       2
-    addr-of:     7
-    other:       1
+Scanned 1 .yo file(s).
+  unsafe(...) sites: 1
+    extern-call: 1
+    deref:       0
+    arith:       0
+    addr-of:     0
+    other:       0
   asm(...) sites:    0
-  extern(...) sites: 20
+  extern(...) sites: 0
+  unsafe functions:  1 in 1 module(s)
 
 Top extern callees (by unsafe-wrapped call-site count):
-    26  snprintf
-    12  memcpy
-     8  fwrite
-     7  memcmp
-     2  memset
-     ...
+     1  toupper
 
 Findings (file:line:col):
-  std/collections/array-list.yo:521:24: unsafe(arith) — .Some(_ptr) => unsafe(_ptr.add(pos)),
-    SAFETY: assert above bounds `pos < self._length` and the
-  ...
+  src/ascii.yo:6:6: unsafe(extern-call:toupper) — u8(unsafe(toupper(i32(b))))
+    SAFETY: toupper is defined for 0..=255, every value of a u8.
+
+Unsafe functions (file:line:col):
+  src/ascii.yo:4:1: upper — 1 unsafe(...) site(s)
+
+Unsafe functions per module:
+  1  src/ascii.yo
 ```
 
 The classification (extern-call / deref / arith / addr-of / other) and top-callees summary turn the report into an audit inventory: an auditor scanning a release can see which C functions are the highest-volume callees, which `unsafe(...)` sites are pointer ops vs FFI, and which sites have explicit SAFETY: justifications.
@@ -470,8 +497,8 @@ The consuming file writes no wrap. It imports the `my_ffi.yo` above, so it needs
 main :: (fn() -> unit)({
   match(
     init(),
-    .Ok(_) => println("result: ${compute(i32(42))}"),
-    .Err(e) => println("init failed: ${e}")
+    .Ok(_) => println(`result: ${compute(i32(42))}`),
+    .Err(e) => println(`init failed: ${e}`)
   );
 });
 ```

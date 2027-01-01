@@ -1,0 +1,338 @@
+// A `&mut` that comes out of memory behind a raw pointer (PROOF_KERNEL section
+// 11.3, "Raw pointers", rule 4). `keep` forgets what it was lent, so no type
+// says that a later call of a function that has the keeper may write `x`. Each
+// writer calls itself first, so that no walk goes into it and only
+// `_may_write_raw` can say what it does. The marks are those of straight.yo;
+// `main` runs one program, by its number, and each stops at the check that is
+// marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+
+Holder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(usize, p)));
+hold :: (fn(generic(p : Origin), r : &mut(usize, p)) -> Holder(p))(Holder(p)(r : &mut r.*));
+Keeper :: struct(_p : *void);
+keep :: (fn(generic(T : Type), h : &mut T) -> Keeper)(unsafe(Keeper(_p : (*void)(addr_of(h.*)))));
+some_of :: (fn(generic(p : Origin), h : Holder(p)) -> Option(Holder(p)))(.Some(h));
+set :: (fn(r : &mut usize, v : usize) -> unit)({
+  r.* = v;
+});
+set_held :: (fn(generic(p : Origin), h : Holder(p), v : usize) -> unit)({
+  h.r.* = v;
+});
+// What nothing writes is still known.
+reads_it :: (fn(k : &Keeper, n : usize) -> usize)({
+  if(n > usize(0), {
+    return(recur(k, n - usize(1)));
+  });
+  p := (*Holder(static))(k._p);
+  unsafe(p.*.r.*)
+});
+only_read :: (fn(ensures(r == usize(1))) -> (r : usize))({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  consume(reads_it(&k, usize(1)));
+  x
+});
+// A struct with a `&mut` is copied out of memory.
+copied_out :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  h := unsafe(__yo_ptr_read((*Holder(static))(k._p)));
+  h.r.* = usize(9);
+});
+copied_out_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  copied_out(&k, usize(1));
+  x
+});
+// The memory is read at another type, whose one field is the `&mut`.
+Bare :: struct(r : &mut(usize, static));
+cast_to_reference :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  h := unsafe(__yo_ptr_read((*Bare)(k._p)));
+  set(&mut h.r.*, usize(9));
+});
+cast_to_reference_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := &mut x;
+  k := keep(&mut h);
+  x = usize(1);
+  cast_to_reference(&k, usize(1));
+  x
+});
+// A `match` binds what was read.
+bound_in_match :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  match(
+    unsafe(__yo_ptr_read((*Option(Holder(static)))(k._p))),
+    .Some(h) => {
+      h.r.* = usize(9);
+    },
+    .None => ()
+  );
+});
+bound_in_match_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := some_of(hold(&mut x));
+  k := keep(&mut h);
+  x = usize(1);
+  bound_in_match(&k, usize(1));
+  x
+});
+// A field of what the pointer points at is read.
+Pair :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(n : usize, h : Holder(p)));
+pair :: (fn(generic(p : Origin), h : Holder(p)) -> Pair(p))(Pair(p)(n : usize(1), h : h));
+a_field_of_it :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  p := (*Pair(static))(k._p);
+  h := unsafe(__yo_ptr_read(addr_of(p.*.h)));
+  h.r.* = usize(9);
+});
+a_field_of_it_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := pair(hold(&mut x));
+  k := keep(&mut h);
+  x = usize(1);
+  a_field_of_it(&k, usize(1));
+  x
+});
+// It is handed to a function as it comes out.
+handed_on :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  set_held(unsafe(__yo_ptr_read((*Holder(static))(k._p))), usize(9));
+});
+handed_on_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  handed_on(&k, usize(1));
+  x
+});
+// It is made a part of a value as it comes out.
+part_of_a_value :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  t := Pair(static)(n : usize(1), h : unsafe(__yo_ptr_read((*Holder(static))(k._p))));
+  t.h.r.* = usize(9);
+});
+part_of_a_value_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  part_of_a_value(&k, usize(1));
+  x
+});
+// A callee reads it and returns it.
+read_out :: (fn(p : *void) -> Holder(static))(unsafe(__yo_ptr_read((*Holder(static))(p))));
+returned :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  h := unsafe(read_out(k._p));
+  h.r.* = usize(9);
+});
+returned_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  returned(&k, usize(1));
+  x
+});
+// An array of them.
+array_element :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  (mut(l) : Array(Holder(static), usize(1))) = unsafe(__yo_ptr_read((*Array(Holder(static), usize(1)))(k._p)));
+  l(usize(0)).r.* = usize(9);
+});
+array_element_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  array_element(&k, usize(1));
+  x
+});
+// It is copied out from behind a `&`.
+set_shared :: (fn(generic(p : Origin), h : &Holder(p)) -> unit)({
+  t := unsafe(__yo_ptr_read(addr_of(h.*)));
+  t.r.* = usize(9);
+});
+through_a_shared :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  p := (*Holder(static))(k._p);
+  unsafe(set_shared(&p.*));
+});
+through_a_shared_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  through_a_shared(&k, usize(1));
+  x
+});
+// The caller calls it in a loop.
+in_a_loop :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  h := unsafe(__yo_ptr_read((*Holder(static))(k._p)));
+  h.r.* = usize(9);
+});
+in_a_loop_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  (mut(i) : usize) = usize(0);
+  while(i < usize(2), i = (i + usize(1)), {
+    in_a_loop(&k, usize(1));
+  });
+  x
+});
+// The borrow has not ended: nothing uses `x` before the writer has run.
+still_lent :: (fn(k : &Keeper, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(k, n - usize(1));
+    return(());
+  });
+  h := unsafe(__yo_ptr_read((*Holder(static))(k._p)));
+  h.r.* = usize(9);
+});
+still_lent_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  still_lent(&k, usize(1));
+  x
+});
+// A clause calls the writer. Both functions are safe to call.
+touches :: (fn(k : &Keeper, n : usize) -> bool)({
+  if(n > usize(0), {
+    return(recur(k, n - usize(1)));
+  });
+  h := unsafe(__yo_ptr_read((*Holder(static))(k._p)));
+  h.r.* = usize(9);
+  true
+});
+in_an_ensures :: (fn(k : &Keeper, ensures(touches(k, usize(1)))) -> unit)(()); // open
+in_an_ensures_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  in_an_ensures(&k);
+  x
+});
+in_a_requires :: (fn(k : &Keeper, requires(touches(k, usize(1)))) -> unit)(());
+in_a_requires_wrong :: (
+  fn(
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(1);
+  mut(h) := hold(&mut x);
+  k := keep(&mut h);
+  x = usize(1);
+  in_a_requires(&k); // open
+  x
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  cond(
+    (which == "0") => println(`${copied_out_wrong()}`),
+    (which == "1") => println(`${cast_to_reference_wrong()}`),
+    (which == "2") => println(`${bound_in_match_wrong()}`),
+    (which == "3") => println(`${a_field_of_it_wrong()}`),
+    (which == "4") => println(`${handed_on_wrong()}`),
+    (which == "5") => println(`${part_of_a_value_wrong()}`),
+    (which == "6") => println(`${returned_wrong()}`),
+    (which == "7") => println(`${array_element_wrong()}`),
+    (which == "8") => println(`${through_a_shared_wrong()}`),
+    (which == "9") => println(`${in_a_loop_wrong()}`),
+    (which == "10") => println(`${still_lent_wrong()}`),
+    (which == "11") => println(`${in_an_ensures_wrong()}`),
+    true => println(`${in_a_requires_wrong()}`)
+  );
+});
+export(main);
