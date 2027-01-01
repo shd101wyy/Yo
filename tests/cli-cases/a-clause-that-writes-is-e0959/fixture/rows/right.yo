@@ -1,0 +1,81 @@
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+up :: (fn(x : usize) -> usize)({
+  mut(t) := x;
+  t = (t + usize(1));
+  t
+});
+sum :: (fn(xs : &ArrayList(usize)) -> usize)({
+  mut(s) := usize(0);
+  for(xs, x => {
+    s = (s + x.*);
+  });
+  s
+});
+own_local :: (
+  fn(
+    n : usize,
+    requires({
+      mut(t) := n;
+      t = (t + usize(1));
+      t > n
+    }),
+    ensures({
+      mut(t) := r;
+      t = (t + usize(1));
+      t == up(r)
+    })
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(
+    i < n,
+    i = (i + usize(1)),
+    invariant({
+      mut(xs) := ArrayList(usize).new();
+      xs.push(i);
+      xs(usize(0)) = (xs(usize(0)) + usize(1));
+      sum(&xs) == up(i)
+    }),
+    decreases({
+      mut(t) := n;
+      t = (t - i);
+      t
+    }),
+    ()
+  );
+  i
+});
+closure_local :: (fn(n : usize) -> usize)({
+  mut(i) := usize(0);
+  while(
+    i < n,
+    i = (i + usize(1)),
+    invariant({
+      (g : Impl(Fn(a : usize) -> usize)) = (
+        a => {
+          mut(t) := a;
+          t = (t + usize(1));
+          t
+        }
+      );
+      g(i) > i
+    }),
+    ()
+  );
+  i
+});
+an_assert_writes :: (fn() -> usize)({
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(3));
+  mut(k) := usize(0);
+  assert(xs.pop().is_some());
+  assert({
+    k = usize(7);
+    k == usize(7)
+  });
+  k + xs.len()
+});
+a_match_reads :: (
+  fn(x : &mut Option(usize), ensures(match(x, .Some(v) => (v.* >= usize(0)), .None => true))) -> bool
+)(x.is_some());
