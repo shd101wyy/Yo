@@ -449,6 +449,9 @@ CodeGenContext :: struct(
   /// Set when generate_type_declarations starts. Before that, the on-demand
   /// hook only collects a type it meets: the passes declare it in order.
   type_declaration_passes_started : bool,
+  /// Whether a late type is being collected: what its collection names is
+  /// declared with it, by the on-demand hook, and not by a hook of its own.
+  collecting_a_late_type : bool,
   /// Future interfaces whose forward typedef the hook emitted while the
   /// passes were still running, by C name: pass 5 emits their bodies, and
   /// generate_type_declarations emits any pass 5 did not reach (one the hook
@@ -625,6 +628,7 @@ impl(
       on_demand_body_cnames : HashSet(String).new(),
       type_declaration_passes_done : false,
       type_declaration_passes_started : false,
+      collecting_a_late_type : false,
       on_demand_fwd_only : OrderedMap(String, TypeValue).new(),
       dyn_box_typedefs : HashSet(String).new(),
       dyn_impls : OrderedMap(String, DynImplEntry).new(),
@@ -1828,7 +1832,11 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
         array_type_name.push_str("_");
         array_type_name.push_str(length.to_string().as_str());
         if(!context.has_array_struct_type(array_type_name.clone()), {
-          context.register_array_struct_type(array_type_name.clone(), &element_type_string, &element.*, i64(length.*));
+          match(
+            g_on_demand_declare_fn,
+            (.Some(odf) && (context.type_declaration_passes_done && !context.collecting_a_late_type)) => odf(t, context),
+            _ => context.register_array_struct_type(array_type_name.clone(), &element_type_string, &element.*, i64(length.*))
+          );
         });
         array_type_name
       },

@@ -47,9 +47,12 @@ _hides :: (fn(ty : &TypeValue, ensures(!hides || !is_dyn_type(ty))) -> (hides : 
 _is_made :: (fn(ty : &TypeValue, ensures(!made || !is_dyn_type(ty))) -> (made : bool))(
   match(ty, Rc(.Reference(..)) => true, Rc(.Pointer(_)) => true, Rc(.SliceT(_)) => true, Rc(.Array(..)) => true, Rc(.Tuple(..)) => true, Rc(.Func({ result : _ })) => true, _ => false)
 );
-/// `ty` has a declaration in C, which naming it may write. The name of a number
-/// is a word that costs less than its key.
-_is_declared :: (fn(ty : &TypeValue, ensures(!declared || !_is_made(ty))) -> (declared : bool))(match(ty, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, Rc(.Union(..)) => true, _ => false));
+/// `ty` has a declaration of its own in C, which asking for its name may write.
+/// An enum that is a pointer in C has none: its name is that of what it points
+/// to, and costs less than its key.
+_is_declared :: (fn(ty : &TypeValue, ensures(!declared || !_is_made(ty))) -> (declared : bool))(
+  match(ty, Rc(.Struct({ id : _ })) => true, Rc(.Union(..)) => true, Rc(.EnumT({ id : _ })) => can_optimize_as_nullable_pointer(ty).is_none(), _ => false)
+);
 /// What two types that are typedefs of what they hold are compared by: the one
 /// field of two instances of one newtype (`Box(T)` over `F` and over the capture
 /// record that `F` hides are one pointer), and the pointer that two instances of
@@ -109,7 +112,7 @@ _agree_at :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, dep
       (has_no_bytes(&h) && has_no_bytes(&w)) => true,
       // Two types of one key have one name. It is not asked for: naming a type
       // that no C of the program uses declares it, without the types it holds.
-      (_is_declared(&h) && _is_declared(&w) && (type_key(&h) == type_key(&w))) => true,
+      (_is_declared(&h) && (type_key(&h) == type_key(&w))) => true,
       (n.type_c_name(&h) == n.type_c_name(&w)) => true,
       (depth > u32(100)) => false,
       true => match(_held_by(&pair), .Some((hf, wf)) => recur(n, &hf, &wf, depth + u32(1)), .None => false)
