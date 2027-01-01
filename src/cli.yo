@@ -322,17 +322,20 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
     )
   )
 );
-/// Resolve a path for exclude comparison: make it absolute against the cwd,
-/// normalize separators to `/`, and fold `.`/`..` segments.
+/// `p` absolute against the cwd, with `/` between its segments and its `.` and
+/// `..` folded. The text both compares (`--exclude`) and names the file to
+/// open, so a Windows drive stays its first segment: `C:/a`, never `/C:/a`,
+/// which no file has
+/// (issues/fixed/2027-01-01-on-windows-two-modes-of-yo-fix-find-no-path.md).
 _resolve_for_match :: (fn(p : &String) -> String)({
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   (joined : String) = p.clone();
-  is_abs := (p.starts_with("/") || ((p.len() > usize(1)) && (p.byte_at(usize(1)) == u8(58))));
-  if(!is_abs, {
+  if(!p.starts_with("/") && !_starts_with_drive(p), {
     joined = `${cwd_str}/${p}`;
   });
   norm := joined.replace(String.from("\\"), "/");
-  parts := norm.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
+  drive := if(_starts_with_drive(&norm), norm.substring(usize(0), usize(2)), String.new());
+  parts := norm.substring(drive.len(), norm.len()).split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   kept := ArrayList(String).new();
   (pi : usize) = usize(0);
   while(pi < parts.len(), {
@@ -348,7 +351,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
       }
     );
   });
-  (rebuilt : String) = String.from("");
+  (rebuilt : String) = drive.clone();
   (ki : usize) = usize(0);
   while(ki < kept.len(), {
     seg := match(kept.get(ki).cloned(), .Some(s) => s, .None => String.from(""));
@@ -361,6 +364,8 @@ _resolve_for_match :: (fn(p : &String) -> String)({
   });
   rebuilt
 });
+/// Whether `p` starts with a Windows drive (`C:`).
+_starts_with_drive :: (fn(p : &String) -> bool)((p.len() > usize(1)) && (p.byte_at(usize(1)) == u8(58)));
 /// Recursive helper for `collect_check_files` — walks a directory
 /// tree appending each `.yo` file path to `out`.
 /// Fill diagnostics.yo's std export index for the E0401 missing-import repair
@@ -2464,7 +2469,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
 /// (plans/backlog/UNUSED_CODE_WARNINGS.md; src/unused-imports.yo). `targets`
 /// are the files of the command, `reached` the modules it evaluated: of those,
 /// the ones of the targets' project are warned about, as for module names.
-warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(String)) -> unit)({
+warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(String), std_path : &String) -> unit)({
   if(!warnings_enabled() || targets.is_empty(), {
     return;
   });
@@ -2475,14 +2480,29 @@ warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(St
     .None => Option(String).None
   );
   cache_root := _resolve_for_match(get_global_cache_dir());
+  std_root := _resolve_for_match(std_path);
   seen := HashSet(String).new();
   paths := targets.clone();
+  // Beside the targets, only the modules of the package the command reads as
+  // its own: one of std (a checkout holds its own), of a path dependency (it
+  // has its own manifest) or of the store is not the user's to repair, and
+  // std is reached or not with the image of std
+  // (issues/fixed/2027-01-01-the-unused-import-warning-names-std-files-of-a-user-compile.md).
   match(
     &root,
     .Some(dir) => {
-      (ri : usize) = usize(0);
+      (mut(ri) : usize) = usize(0);
       while(ri < reached.len(), ri = (ri + usize(1)), {
-        if(_resolve_for_match(&module_fs_path(&reached(ri))).starts_with(`${dir}/`), {
+        abs := _resolve_for_match(&module_fs_path(&reached(ri)));
+        if(!abs.starts_with(`${dir}/`) || abs.starts_with(`${std_root}/`), {
+          continue;
+        });
+        own := match(
+          find_manifest(&_mn_parent(&abs)),
+          .Some(m) => (_mn_parent(&_resolve_for_match(&m)) == dir.*),
+          .None => false
+        );
+        if(own, {
           paths.push(reached(ri).clone());
         });
       });
@@ -3900,7 +3920,7 @@ run_check :: (
   mut(name_scope) := module_cache_keys();
   name_scope.extend(files.clone());
   warn_module_names(&name_scope, &files(usize(0)));
-  warn_unused_imports(&files, &name_scope);
+  warn_unused_imports(&files, &name_scope, &std_path);
   // Watch modes survive a failing initial pass — that is their whole point.
   // (Phase C, plans/reference/INCREMENTAL_COMPILATION.md; src/check-watch.yo.)
   if(watch_once, {
@@ -7634,7 +7654,7 @@ run_compile :: (
     warn_module_names(&name_scope, &entry_abs);
     entry_list := ArrayList(String).new();
     entry_list.push(entry_abs.clone());
-    warn_unused_imports(&entry_list, &name_scope);
+    warn_unused_imports(&entry_list, &name_scope, &std_path);
     // §4.9: the evaluation is what opens files, so the record is complete now.
     // Written before codegen so `--skip-codegen` and `--skip-c-compiler`
     // callers get a depfile too.
@@ -8483,7 +8503,7 @@ run_compile :: (
 // Exported for tests/internal/compile.test.yo, which drives the compile
 // command in-process (the test runner's own child compiles are separate yo
 // processes, so the corpus has no other handle on this entry point).
-export(run_compile, code_spill_path_for, _check_code_spill, _copy_code_spill_into);
+export(run_compile, code_spill_path_for, _check_code_spill, _copy_code_spill_into, _resolve_for_match);
 /// Recursively collect `*.test.yo` files under `path_str` (or `[path_str]`
 /// for a file) — the check walker, filtered to `.test.yo`.
 /// Every member's test files, for `yo test --workspace` (§4.6). The workspace
