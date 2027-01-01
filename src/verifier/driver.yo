@@ -46,7 +46,7 @@ json :: import("std/encoding/json");
 { coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run, coro_body_call } :: import("../evaluator/builtins/gen.yo");
 { parse } :: import("../parser.yo");
 { source_text } :: import("../lexer.yo");
-{ canonical_module_file } :: import("../utils.yo");
+{ canonical_module_file, line_of_row } :: import("../utils.yo");
 { is_test_harness_module } :: import("../evaluator/memory-safety.yo");
 { get_func_refined_params, get_func_decreases_expr } :: import("../evaluator/types/function.yo");
 { is_fn_rejected } :: import("../function-value.yo");
@@ -3925,7 +3925,7 @@ _invariants_that_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut Arr
   )
 );
 /// Each `assert(...)` of `e` that cannot run (`why_assert_cannot_run`), in written
-/// order: `assert@<row>:<column>: <why>`, the position counted from 1.
+/// order: `assert@<row>:<column>: <why>`, the position as a diagnostic says it.
 _asserts_that_cannot_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
   match(
     e,
@@ -3933,7 +3933,7 @@ _asserts_that_cannot_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, "assert", Option(usize).None), {
         tok := ast_expr_token(e);
-        match(why_assert_cannot_run(e, table), .Some(why) => out.push(`assert@${tok.*.row + u32(1)}:${tok.*.column + u32(1)}: ${why}`), .None => ());
+        match(why_assert_cannot_run(e, table), .Some(why) => out.push(`assert@${line_of_row(usize(tok.*.row))}:${tok.*.column + u32(1)}: ${why}`), .None => ());
       });
       recur(f, table, out);
       for(args, a => recur(a, table, out));
