@@ -4,6 +4,8 @@
 `REFERENCES_AND_ORIGINS.N2d-box`) cannot be cloned, and neither can any generic call of
 `(T <: CloneInto).clone_into(x, dst)` at a reference type.
 
+**Status:** FIXED in v0.2.99.
+
 Found 2026-12-20 by lane `v91-cells-b1` on its stage 1 (`17b27527f0`); the generic form reproduces
 on the R0 stage 1 (`bin-r0e`, before B1), so it is not B1's.
 
@@ -49,7 +51,13 @@ Not yet traced. `clone_into : (fn(self : &Self, dst : *Self) -> unit)` called qu
 blanket `impl(generic(T), where(T <: Clone), T, CloneInto(...))` at a reference `T` is the
 suspect.
 
-## Fix
+## The fix asked for
 
-Open. The test that pins it: the reproducer above as a `tests/` program, and
+The test that pins it: the reproducer above as a `tests/` program, and
 `b := Box.new(&x); c := b.clone();` reading both boxes (accept, ASan clean).
+
+## Fixed
+
+`x` at `x : &T`, `T := &i32` is `& &i32`, which is what `self : &Self` takes. The call saw a slot over a reference and lent `x` itself there, one reference too many. Both call paths ask `argument_of_reference_slot` (`src/evaluator/calls/helper.yo`) now: a name keeps its own type at such a slot, and any other operand is evaluated for the slot's type. A generic function that passes on its reference parameter had the same fault.
+
+Test: `tests/reference-type-arguments-nested.test.yo`, "a Box of a reference and its clone".
