@@ -1491,13 +1491,7 @@ _evaluate_match_impl :: (
   );
   scrutinee_type := Rc.clone(scr_info.ty());
   scrutinee_val_opt := scr_info.value();
-  // Check pointer type — dereference one level
   (matched_type : TypeValue) = Rc.clone(scrutinee_type);
-  (is_ptr_match : bool) = false;
-  if(is_pointer_type(&scrutinee_type), {
-    matched_type = match(&scrutinee_type, Rc(.Pointer(inner)) => Rc.clone(inner), _ => Rc.clone(scrutinee_type));
-    is_ptr_match = true;
-  });
   // Resolve a leaked recursive-enum SELF-SHELL (an empty-variant EnumT whose id
   // is registered in the enum-final registry) to its finalized form before
   // reading variants. The shell-patch in evaluate_enum_type replaces only ONE
@@ -1510,12 +1504,7 @@ _evaluate_match_impl :: (
   matched_type = resolve_enum_shell(&matched_type);
   scrutinee_is_enum := is_enum_type(&matched_type);
   scrutinee_is_primitive := is_matchable_primitive_type(&matched_type);
-  // The type patterns are compiled against: the scrutinee's own type (the
-  // compiler looks through one pointer level itself) with the shell resolved.
-  position_type := cond(
-    is_ptr_match => t_ptr(&matched_type),
-    true => Rc.clone(matched_type)
-  );
+  position_type := Rc.clone(matched_type);
   en_id := match(&matched_type, Rc(.EnumT(eid, _, _, _, _, _, _, _, _, _)) => eid.clone(), _ => String.new());
   // GADT match detection: the enum is a GADT, an expected
   // type exists to refine against, and this instantiation recorded its
@@ -2267,7 +2256,7 @@ _evaluate_match_impl :: (
             Rc(.EnumT(id, n, vn, vf, _, vfl, discs, eirs, eiar, etas)) => Rc.new(TypeValueNode.EnumT(id.clone(), n.clone(), Rc.clone(vn), Rc.clone(vf), Option(String).Some(vname.clone()), Rc.clone(vfl), Rc.clone(discs), eirs.*, eiar.*, Rc.clone(etas))),
             _ => Rc.clone(venum)
           );
-          cond(is_ptr_match => t_ptr(&sel), true => sel)
+          sel
         },
         _ => Rc.clone(scrutinee_type)
       );
