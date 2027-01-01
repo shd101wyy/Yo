@@ -1,6 +1,6 @@
 # `check` refuses a Send `Dyn` of `i32` after an import that holds `std/assert` and a `Drop` impl
 
-**Severity:** S3 (`check` refuses a program that `compile` accepts; the order of modules decides)
+**Severity:** S2: `check` refuses a valid program that `compile` accepts, and the order of two imports decides.
 
 ## Reproducer
 
@@ -35,6 +35,28 @@ The same happens with two files in one run, `yo check a.yo b.test.yo --test-bodi
 
 Seen with a compiler of the v0.2.99 batch tree `c644a07b0d`.
 
+## One file is enough
+
+```yo
+{ Display } :: import("std/fmt");
+_Tick :: struct(n : i32);
+impl(_Tick, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+main :: (fn() -> unit)({
+  (s : Box(Dyn(Display, Send))) = dyn(Box.new(i32(2)));
+});
+export(main);
+```
+
+`check` refuses it (E0906) and accepts it with the import written below the `impl`. With the `Drop` impl in a module of its own, `check` accepts `import("./tick.yo")` above the import of `std/fmt` and refuses it below. `compile --skip-c-compiler` accepts all of them.
+
+**Workaround** (run): import or define what has the `Drop` impl before the first import that loads `std/fmt` (`std/assert` loads it too).
+
 ## Root cause
 
-Not found. The message says that the `Send` check of the `dyn` found the `fmt` of `i32` not yet evaluated, so what was evaluated before decides whether the body is there.
+No body is left unevaluated. `function_reaches_non_send_global` (`src/evaluator/effects/mutation-summary.yo`) remembers its verdict on a function, and with it whether destructors were counted. They are counted once the program has a `Drop` impl outside std (`d1_drop_accounting_needed`), and a verdict without them is not used after that.
+
+`check` gives each module a table of its own, asks for the verdicts of the module's functions when the module is done (`summarize_function_bodies`) and drops the table. With `std/fmt` done before the `Drop` impl is registered, the verdict on `fmt` is one without destructors. Later it is not used, the body is looked for in a table that is gone, and "was never evaluated" is what the walk says. `compile` has one table for the program, so it walks the body again.
+
+## Fix direction
+
+The verdict that `summarize_function_bodies` takes has to hold whatever is registered later: count destructors there always. A test checks one small set of modules in both orders.
