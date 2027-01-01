@@ -232,7 +232,7 @@ import("std/fmt");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, reference_field_read_is_place, note_reference_read, is_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
+{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, reference_field_read_is_place, is_reference_deref_site, note_reference_read, is_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -1504,6 +1504,18 @@ _lends_the_place_it_names :: (fn(e : &AstExpr, place_ty : &TypeValue, ctx : &Eva
     .None => false
   )
 );
+/// `read`, typed `ty`, is a reference field's read `h.r` that gives the place the
+/// field refers to, where the position may take the field's reference instead.
+/// `h.r.*` is the same node with its label at the `*`
+/// (`is_reference_deref_site`): it asks for that place, and `&h.r.*` with
+/// `r : &mut(&U)` is a new `& &U`, never the field's own reference.
+_field_read_is_the_place_it_refers_to :: (fn(read : &AstExpr, ty : &TypeValue, ensures(!r || reference_field_read_is_place(ast_expr_id(read), ty))) -> (r : bool))(
+  reference_field_read_is_place(ast_expr_id(read), ty) && match(
+    read,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(usize(1)), .Some(label) => !is_reference_deref_site(&ast_expr_token(label)), .None => true),
+    Rc(.Atom(..)) => true
+  )
+);
 /// The read rule for a projection's result (decision 43 step 2 N1e-2b,
 /// VERDICTS-23 R1): where the call's position expects a reference
 /// (`reference_read_wanted`: a `&T` slot, payload, field or element, or a
@@ -1529,7 +1541,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   // `.Some(self._list.index(at))` over an `ArrayList(&str)`), and that place
   // still becomes the `&&U` value. Nor can it for a reference field's read: a
   // `& &U` field read as the place it refers to is typed `&U`
-  // (`reference_field_read_is_place`).
+  // (`_field_read_is_the_place_it_refers_to`).
   pr_marked := is_reference_read(ast_expr_id(result));
   note_reference_read(ast_expr_id(result), false);
   if(!reference_read_wanted(ast_expr_token(result), ast_expr_id(expr), at_binder, ctx) && !chain_ref_leaf_at(ast_expr_token(result), ast_expr_id(result)), {
@@ -1544,7 +1556,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(result)),
-    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || (pr_ref_ty.is_some() && !reference_field_read_is_place(ast_expr_id(result), &pr_info.ty())) || _lends_the_place_it_names(expr, &pr_info.ty(), ctx))), {
+    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || (pr_ref_ty.is_some() && !_field_read_is_the_place_it_refers_to(result, &pr_info.ty())) || _lends_the_place_it_names(expr, &pr_info.ty(), ctx))), {
       (pr_new_ty : Option(TypeValue)) = match(
         pr_ref_ty,
         .Some(rf_ty) => Option(TypeValue).Some(Rc.clone(rf_ty)),
