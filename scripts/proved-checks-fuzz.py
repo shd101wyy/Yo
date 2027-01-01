@@ -24,6 +24,9 @@ function of a member's name for the member (4 times in 12 programs, `--seed 7200
 runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
 and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
 
+`--shape nested` and `--shape integers` are the programs of proved_checks_shapes.py: values inside values, and the ten integer types at
+their ends.
+
 With `--erased` each program is also built with `--proved-checks erase`, and both builds must print the same: what a function gave
 back, and where it stopped.
 
@@ -32,6 +35,7 @@ without naming a check; with 5 when nothing is wrong but the report left out a c
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
+import proved_checks_shapes as shapes
 
 # What a call gave back, for `--erased`: a build without its proved checks must say the same.
 SAYS = '(_t : u32) = total; eprintln(`= ${_r} ${_t}`);'
@@ -1587,7 +1591,12 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read, opts.turns))
+        if opts.shape == 'bodies':
+            functions, inputs = opts.functions + opts.behind + opts.called + opts.read + opts.turns, opts.inputs
+            f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read, opts.turns))
+        else:
+            _, functions, inputs = shapes.SHAPES[opts.shape]
+            f.write(shapes.program(opts.shape, seed))
     exe = os.path.join(where, name)
     by_clock = waits_for_a_signal(open(path).read())
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-I', where, '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
@@ -1608,9 +1617,9 @@ def judge(opts, seed, where):
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
     failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
-    for fn in range(opts.functions + opts.behind + opts.called + opts.read + opts.turns):
+    for fn in range(functions):
         k = 0
-        while k < opts.inputs:
+        while k < inputs:
             def run(which):
                 return subprocess.run([which], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
 
@@ -1663,6 +1672,7 @@ def main():
     p.add_argument('--called', type=int, default=10, help='how many functions more, in which the run time or std calls code of the program that writes a place (class Called)')
     p.add_argument('--read', type=int, default=6, help='how many functions more, in which a read or a wait runs code that writes a place (class Read)')
     p.add_argument('--turns', type=int, default=8, help='how many functions more, whose loops have turns that depend on earlier ones (class Turns)')
+    p.add_argument('--shape', choices=['bodies'] + list(shapes.SHAPES), default='bodies', help='which programs: those of this script, or those of proved_checks_shapes.py, which have a fixed number of functions and inputs')
     p.add_argument('--erased', action='store_true', help='build each program without its proved checks too, and compare what both do')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
@@ -1676,6 +1686,8 @@ def main():
         os.makedirs(where, exist_ok=True)
         with open(os.path.join(where, 'fuzz_tick.h'), 'w') as f:
             f.write(HIDDEN_HEADER)
+        with open(os.path.join(where, 'overlaid.h'), 'w') as f:
+            f.write(shapes.OVERLAID)
         with ThreadPoolExecutor(opts.jobs) as pool:
             got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + count)))
     got = [g for g in got if g]
