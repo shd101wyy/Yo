@@ -3806,7 +3806,14 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
   __yo_pending_io_count++;
 }
 
+// What an abandoned operation that opened a descriptor or a socket does with it.
+static void __yo_io_discard_fd(int32_t fd) {
+  __yo_win_fd_unmark_append(fd);
+  __yo_file_close(fd);
+}
+
 static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
 
   if (!__yo_is_at_fdcwd(dirfd)) {
@@ -4396,6 +4403,7 @@ static uint64_t __yo_dirent_ino(void* entry) {
 // ============================================================================
 
 static void __yo_async_socket_op(__yo_io_future_t* future, int32_t domain, int32_t type, int32_t protocol) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
 
   SOCKET s = WSASocketW(domain, type, protocol, NULL, 0, WSA_FLAG_OVERLAPPED);
@@ -4535,6 +4543,7 @@ static void __yo_win_blocking_accept_op(__yo_io_future_t* future, SOCKET ls, voi
 }
 
 static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void* addr, uint32_t* addrlen) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
 
   SOCKET ls = (SOCKET)(uintptr_t)(uint32_t)sockfd;
