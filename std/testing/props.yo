@@ -1,0 +1,342 @@
+//! Values made from a list of choices, for `yo test --props`.
+//!
+//! A generator draws numbers from a `Tape`, which records them. Choice 0 is the
+//! simplest one everywhere: zero, `false`, the empty list. So whoever edits the
+//! recorded choices downwards and replays them gets a simpler value of the same type,
+//! and no type needs a shrinker.
+//!
+//! Integers, `bool`, arrays and lists implement `Arbitrary`. A type whose module keeps
+//! an invariant implements it by hand:
+//!
+//! ```yo
+//! { Arbitrary, Tape } :: import("std/testing/props");
+//!
+//! // `_n` is always even.
+//! Even :: struct(_n : u32);
+//! impl(
+//!   Even,
+//!   Arbitrary(
+//!     arbitrary : (fn(t : &mut Tape) -> Self)(Self(_n : (u32(t.pick(u64(1000))) * u32(2)))),
+//!     source : (fn(self : &Self) -> String)(`even(u32(${self._n}))`)
+//!   )
+//! );
+//! ```
+//!
+//! ## Stability
+//!
+//! unstable: which values a seed gives may change with any release. A list of
+//! choices that `Tape.replay` reads keeps its meaning only as long as the type's
+//! generator does not change.
+{ String } :: import("../string");
+{ ArrayList } :: import("../collections/array-list");
+/// Where a tape's choices come from.
+_Mode :: enum(
+  /// A generator of random bits, and the size that bounds lists and small numbers.
+  Random(state : u64, size : u64),
+  /// The recorded choices, then zeros.
+  Replay,
+  /// One tape of the small scope: the recorded choices, then zeros, each within what
+  /// `level` allows.
+  Scope(level : u64),
+  /// One tape of all there are: the recorded choices, then zeros.
+  Whole
+);
+/// A tape of choices that a generator reads.
+Tape :: struct(
+  _choices : ArrayList(u64),
+  // What each choice could be at most, for `next`.
+  _lasts : ArrayList(u64),
+  _at : usize,
+  _mode : _Mode,
+  // A choice was kept below what its type allows.
+  _narrowed : bool,
+  // A choice was made that no lower level allows.
+  _fresh : bool
+);
+/// The step of SplitMix64: 2^64 over the golden ratio.
+_STEP :: u64(0x9E3779B97F4A7C15);
+/// The most elements a list may have.
+_LONGEST :: u64(4294967295);
+_least :: (fn(a : u64, b : u64, ensures(r <= a), ensures(r <= b), ensures((r == a) || (r == b))) -> (r : u64))(if(a < b, a, b));
+/// The bits that SplitMix64 gives for `state`.
+_mix :: (fn(state : u64) -> u64)({
+  a := (state ^ (state >> u64(30))).wrapping_mul(u64(0xBF58476D1CE4E5B9));
+  b := (a ^ (a >> u64(27))).wrapping_mul(u64(0x94D049BB133111EB));
+  b ^ (b >> u64(31))
+});
+impl(
+  Tape,
+  _of : (fn(choices : ArrayList(u64), mode : _Mode, ensures(t._at == usize(0))) -> (t : Self))(
+    Self(_choices : choices, _lasts : ArrayList(u64).new(), _at : usize(0), _mode : mode, _narrowed : false, _fresh : true)
+  ),
+  /// A tape of random choices. The same `seed` and `size` give the same ones. Lists
+  /// have at most `size` elements, and every other number is small.
+  random : (fn(seed : u64, size : u64, ensures(t.made() == usize(0))) -> (t : Self))(
+    Self._of(ArrayList(u64).new(), .Random(state : seed, size : size))
+  ),
+  /// A tape that gives `choices` again, and 0 after the last one. A choice that is
+  /// more than its place allows is cut to what it allows.
+  replay : (fn(choices : ArrayList(u64), ensures(t.made() == usize(0))) -> (t : Self))(Self._of(choices, .Replay)),
+  /// The tape `choices` of the small scope of `level`: integers up to `level` in
+  /// size and lists of up to `level` elements. The first one has no choices, and
+  /// `next` gives the others.
+  scope : (fn(level : u64, choices : ArrayList(u64), ensures(t.made() == usize(0))) -> (t : Self))({
+    mut(t) := Self._of(choices, .Scope(level : level));
+    t.rewind();
+    t
+  }),
+  /// The tape `choices` of every value there is. The first one has no choices, and
+  /// `next` gives the others. `is_whole` says whether these are all: a list has no
+  /// longest one, and an integer of more than 8 bits is always 0 here.
+  whole : (fn(choices : ArrayList(u64), ensures(t.made() == usize(0))) -> (t : Self))(Self._of(choices, .Whole)),
+  /// How many choices were made so far.
+  made : (fn(self : &Self, ensures(n == self._at)) -> (n : usize))(self._at),
+  /// The choices made so far.
+  choices : (fn(self : &Self, ensures(r.len() == self.made())) -> (r : ArrayList(u64)))({
+    mut(out) := self._choices.clone();
+    out.truncate(self._at);
+    out
+  }),
+  /// No choice so far was kept below what its type allows.
+  is_whole : (fn(self : &Self, ensures(r == !self._narrowed)) -> (r : bool))(!self._narrowed),
+  /// A choice was made that the scope of the level below does not have.
+  is_fresh : (fn(self : &Self, ensures(r == self._fresh)) -> (r : bool))(self._fresh),
+  /// The next 64 random bits, 0 on a tape that is not random.
+  _bits : (fn(self : &mut Self, ensures(self.made() == old(self.made()))) -> u64)(
+    match(
+      &mut self._mode,
+      .Random(state, _) => {
+        state.* = state.*.wrapping_add(_STEP);
+        _mix(state.*)
+      },
+      _ => u64(0)
+    )
+  ),
+  /// Record a choice of at most `last`. `free` is the last one that `scope` and
+  /// `whole` take here, `lower` the last one of the level below, and `drawn` the
+  /// choice of a random tape.
+  _choose : (fn(self : &mut Self, last : u64, free : u64, lower : u64, drawn : u64, ensures(c <= last)) -> (c : u64))({
+    limit := match(&self._mode, .Scope(_) => _least(last, free), .Whole => _least(last, free), _ => last);
+    recorded := (self._at < self._choices.len());
+    c := _least(if(recorded, self._choices(self._at), drawn), limit);
+    if(recorded, {
+      self._choices(self._at) = c;
+    }, {
+      self._choices.push(c);
+    });
+    self._lasts.push(limit);
+    self._at = (self._at + usize(1));
+    if(limit < last, {
+      self._narrowed = true;
+    });
+    if(c > lower, {
+      self._fresh = true;
+    });
+    c
+  }),
+  /// A choice below `n`. 0 stands for the simplest case, because a failing input is
+  /// brought as near to it as it goes.
+  pick : (fn(self : &mut Self, n : u64, requires(n > u64(0), "there is no choice below 0"), ensures(c < n)) -> (c : u64))({
+    last := (n - u64(1));
+    drawn := (self._bits() % n);
+    self._choose(last, last, last, drawn)
+  }),
+  /// A number of elements, at most the tape's size.
+  length : (fn(self : &mut Self, ensures(self.made() == (old(self.made()) + usize(1)))) -> usize)({
+    free := match(&self._mode, .Random(_, size) => _least(size.*, _LONGEST), .Scope(level) => level.*, _ => u64(0));
+    lower := match(&self._mode, .Scope(level) => level.*.saturating_sub(u64(1)), _ => _LONGEST);
+    drawn := (self._bits() % free.saturating_add(u64(1)));
+    usize(self._choose(_LONGEST, free, lower, drawn))
+  }),
+  /// The code of an integer of `bits` bits: 0 for 0, and a greater one the farther
+  /// the integer is from 0. A signed integer has two codes for each step.
+  _integer : (fn(self : &mut Self, bits : u64, signed : bool, requires(bits >= u64(8)), requires(bits <= u64(64)), ensures(c <= (u64.MAX >> (u64(64) - bits)))) -> (c : u64))({
+    last := (u64.MAX >> (u64(64) - bits));
+    step := if(signed, u64(2), u64(1));
+    free := match(
+      &self._mode,
+      .Scope(level) => level.*.saturating_mul(step),
+      .Whole => if(bits == u64(8), last, u64(0)),
+      _ => last
+    );
+    lower := match(&self._mode, .Scope(level) => level.*.saturating_sub(u64(1)).saturating_mul(step), _ => last);
+    size := match(&self._mode, .Random(_, size) => size.*, _ => u64(0));
+    how := (self._bits() % u64(4));
+    width := (self._bits() % bits);
+    raw := self._bits();
+    drawn := cond(
+      // Small, as the size has it.
+      (how < u64(2)) => (raw % size.saturating_mul(step).saturating_add(u64(1))),
+      // At the end of the type or of a shorter one, or up to three steps beside it.
+      (how == u64(2)) => ((last >> width).wrapping_sub(u64(3)).wrapping_add(raw % u64(7)) & last),
+      // Any number, each length in bits as often as another.
+      true => ((raw & last) >> width)
+    );
+    self._choose(last, free, lower, drawn)
+  }),
+  /// Turn a tape of `scope` or `whole`, which a generator has read, into the one
+  /// after it. `false`: that was the last one.
+  next : (fn(self : &mut Self, ensures(self.made() == usize(0))) -> (more : bool))({
+    (mut(n) : usize) = self._at;
+    while((n > usize(0)) && (self._choices(n - usize(1)) >= self._lasts(n - usize(1))), {
+      n = (n - usize(1));
+    });
+    self._choices.truncate(n);
+    if(n > usize(0), {
+      self._choices(n - usize(1)) = (self._choices(n - usize(1)) + u64(1));
+    });
+    self.rewind();
+    n > usize(0)
+  }),
+  /// Read the recorded choices from the start again.
+  rewind : (fn(self : &mut Self, ensures(self.made() == usize(0))) -> unit)({
+    self._lasts.clear();
+    self._at = usize(0);
+    self._narrowed = false;
+    self._fresh = match(&self._mode, .Scope(level) => (level.* == u64(0)), _ => true);
+  })
+);
+/// A type whose values a tape can make.
+Arbitrary :: trait(
+  /// The value that the tape's next choices give. Choices of 0 give the simplest one.
+  arbitrary : (fn(t : &mut Tape, ensures(t.made() >= old(t.made()))) -> Self),
+  /// A Yo expression that makes this value.
+  source : (fn(self : &Self, ensures(!text.is_empty())) -> (text : String))
+);
+impl(
+  bool,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(t.pick(u64(2)) == u64(1)),
+    source : (fn(self : &Self) -> String)(`${self.*}`)
+  )
+);
+impl(
+  u8,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(u8(t._integer(u64(8), false))),
+    source : (fn(self : &Self) -> String)(`u8(${self.*})`)
+  )
+);
+impl(
+  u16,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(u16(t._integer(u64(16), false))),
+    source : (fn(self : &Self) -> String)(`u16(${self.*})`)
+  )
+);
+impl(
+  u32,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(u32(t._integer(u64(32), false))),
+    source : (fn(self : &Self) -> String)(`u32(${self.*})`)
+  )
+);
+impl(
+  u64,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(u64(t._integer(u64(64), false))),
+    source : (fn(self : &Self) -> String)(`u64(${self.*})`)
+  )
+);
+impl(
+  usize,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(usize(t._integer(u64(size_of(usize)) * u64(8), false))),
+    source : (fn(self : &Self) -> String)(`usize(${self.*})`)
+  )
+);
+/// The signed integer of `bits` bits with the code `c`: 0, 1, -1, 2, -2, …, and the
+/// least one last.
+_signed :: (fn(c : u64, bits : u64, requires(bits >= u64(8)), requires(bits <= u64(64)), ensures((n == i64(0)) == (c == u64(0)))) -> (n : i64))({
+  half := i64(c >> u64(1));
+  cond(
+    // The last code is odd, and it has no positive number.
+    (c == (u64.MAX >> (u64(64) - bits))) => (i64(-1) - half),
+    ((c & u64(1)) == u64(1)) => (half + i64(1)),
+    true => (i64(0) - half)
+  )
+});
+impl(
+  i8,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(i8(_signed(t._integer(u64(8), true), u64(8)))),
+    source : (fn(self : &Self) -> String)(`i8(${self.*})`)
+  )
+);
+impl(
+  i16,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(i16(_signed(t._integer(u64(16), true), u64(16)))),
+    source : (fn(self : &Self) -> String)(`i16(${self.*})`)
+  )
+);
+impl(
+  i32,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(i32(_signed(t._integer(u64(32), true), u64(32)))),
+    source : (fn(self : &Self) -> String)(`i32(${self.*})`)
+  )
+);
+impl(
+  i64,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(i64(_signed(t._integer(u64(64), true), u64(64)))),
+    source : (fn(self : &Self) -> String)(`i64(${self.*})`)
+  )
+);
+impl(
+  isize,
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)(isize(_signed(t._integer(u64(size_of(isize)) * u64(8), true), u64(size_of(isize)) * u64(8)))),
+    source : (fn(self : &Self) -> String)(`isize(${self.*})`)
+  )
+);
+/// The expressions of `items`, one after the other.
+_sources :: (fn(generic(T : Type), items : &[T], where(T <: Arbitrary), ensures(items.is_empty() == text.is_empty())) -> (text : String))({
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < items.len(), i = (i + usize(1)), {
+    if(i > usize(0), out.push_str(", "));
+    out.push_str(items(i).source().as_str());
+  });
+  out
+});
+impl(
+  generic(T : Type),
+  where(T <: Arbitrary),
+  ArrayList(T),
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)({
+      n := t.length();
+      mut(xs) := Self.new();
+      while(xs.len() < n, xs.push(T.arbitrary(t)));
+      xs
+    }),
+    source : (fn(self : &Self) -> String)(
+      cond(
+        self.is_empty() => `${Type.to_comptime_string(Self)}.new()`,
+        (self.len() == usize(1)) => `${Type.to_comptime_string(Self)}.from([${_sources(self.as_slice())},])`,
+        true => `${Type.to_comptime_string(Self)}.from([${_sources(self.as_slice())}])`
+      )
+    )
+  )
+);
+impl(
+  generic(T : Type, N : usize),
+  where(T <: (Arbitrary, Clone)),
+  Array(T, N),
+  Arbitrary(
+    arbitrary : (fn(t : &mut Tape) -> Self)({
+      mut(xs) := Self.fill(T.arbitrary(t));
+      (mut(i) : usize) = usize(1);
+      while(i < N, i = (i + usize(1)), {
+        xs(i) = T.arbitrary(t);
+      });
+      xs
+    }),
+    source : (fn(self : &Self) -> String)(
+      if(N == usize(1), `[${_sources(&self.*(usize(0) .. N))},]`, `[${_sources(&self.*(usize(0) .. N))}]`)
+    )
+  )
+);
+export(Tape, Arbitrary);

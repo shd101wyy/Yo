@@ -1,0 +1,91 @@
+{ assert, assert_eq } :: import("std/assert");
+{ ArrayList } :: import("../collections/array-list");
+{ String } :: import("../string");
+{ Tape, Arbitrary } :: import("./props");
+
+/// `T`'s values along all tapes of `t`, as their expressions.
+_all :: (fn(generic(T : Type), t : Tape, witness : T, where(T <: Arbitrary)) -> ArrayList(String))({
+  mut(tape) := t;
+  mut(out) := ArrayList(String).new();
+  (mut(more) : bool) = true;
+  while(more, {
+    out.push(T.arbitrary(&mut tape).source());
+    more = tape.next();
+  });
+  out
+});
+_choices :: (fn(generic(N : usize), cs : Array(u64, N)) -> ArrayList(u64))(ArrayList(u64).from(cs));
+
+test("a choice of 0 is the simplest value", {
+  mut(t) := Tape.replay(ArrayList(u64).new());
+  assert_eq(&i32.arbitrary(&mut t), &i32(0));
+  assert(!bool.arbitrary(&mut t), "false");
+  assert(ArrayList(i32).arbitrary(&mut t).is_empty(), "the empty list");
+  assert_eq(&Array(u8, usize(2)).arbitrary(&mut t).source(), &`[u8(0), u8(0)]`);
+  assert_eq(&t.made(), &usize(5));
+});
+
+test("integers go away from 0 by their codes, and the last one is the least", {
+  mut(t) := Tape.replay(_choices([u64(1), u64(2), u64(3), u64(4), u64(253), u64(254), u64(255), u64(999)]));
+  mut(got) := ArrayList(i8).new();
+  while(got.len() < usize(8), got.push(i8.arbitrary(&mut t)));
+  assert_eq(&got, &ArrayList(i8).from([i8(1), i8(-1), i8(2), i8(-2), i8(127), i8(-127), i8(-128), i8(-128)]));
+  mut(w) := Tape.replay(_choices([u64.MAX, u64.MAX - u64(1), u64.MAX - u64(2), u64.MAX, u64.MAX]));
+  assert_eq(&i64.arbitrary(&mut w), &i64.MIN);
+  assert_eq(&i64.arbitrary(&mut w), &i64(-9223372036854775807));
+  assert_eq(&i64.arbitrary(&mut w), &i64.MAX);
+  assert_eq(&i32.arbitrary(&mut w), &i32.MIN);
+  assert_eq(&u64.arbitrary(&mut w), &u64.MAX);
+});
+
+test("whole is every value once", {
+  all := _all(Tape.whole(ArrayList(u64).new()), u8(0));
+  assert_eq(&all.len(), &usize(256));
+  assert_eq(&all(usize(255)), &`u8(255)`);
+  assert_eq(&_all(Tape.whole(ArrayList(u64).new()), true).len(), &usize(2));
+  mut(t) := Tape.whole(ArrayList(u64).new());
+  _a := i8.arbitrary(&mut t);
+  assert(t.is_whole(), "a byte");
+  _b := i32.arbitrary(&mut t);
+  assert(!t.is_whole(), "i32 has more values than it tried");
+});
+
+test("the scope of a level has the integers and the lists up to it", {
+  assert_eq(&_all(Tape.scope(u64(2), ArrayList(u64).new()), i32(0)), &ArrayList(String).from([`i32(0)`, `i32(1)`, `i32(-1)`, `i32(2)`, `i32(-2)`]));
+  // 1 list of none, 2 of one and 4 of two... with the values 0, 1 and 2: 1 + 3 + 9.
+  lists := _all(Tape.scope(u64(2), ArrayList(u64).new()), ArrayList(u32).new());
+  assert_eq(&lists.len(), &usize(13));
+  assert_eq(&lists(usize(0)), &`ArrayList(u32).new()`);
+  assert_eq(&lists(usize(3)), &`ArrayList(u32).from([u32(2),])`);
+  assert_eq(&lists(usize(12)), &`ArrayList(u32).from([u32(2), u32(2)])`);
+});
+
+test("a tape is fresh when the level below does not have it", {
+  mut(t) := Tape.scope(u64(1), ArrayList(u64).new());
+  _a := u32.arbitrary(&mut t);
+  assert(!t.is_fresh(), "0 is of level 0");
+  assert(t.next(), "1 comes after it");
+  _b := u32.arbitrary(&mut t);
+  assert(t.is_fresh(), "1 is not");
+  assert(!t.next(), "and it is the last");
+});
+
+test("the choices of a random tape give its values again", {
+  (mut(seed) : u64) = u64(0);
+  (mut(edges) : usize) = usize(0);
+  while(seed < u64(300), seed = (seed + u64(1)), {
+    mut(t) := Tape.random(seed, u64(20));
+    xs := ArrayList(i32).arbitrary(&mut t);
+    n := i64.arbitrary(&mut t);
+    b := Array(u16, usize(3)).arbitrary(&mut t);
+    assert(xs.len() <= usize(20), "no longer than the size");
+    if((n == i64.MIN) || (n == i64.MAX), {
+      edges = (edges + usize(1));
+    });
+    mut(again) := Tape.replay(t.choices());
+    assert_eq(&ArrayList(i32).arbitrary(&mut again), &xs);
+    assert_eq(&i64.arbitrary(&mut again), &n);
+    assert_eq(&Array(u16, usize(3)).arbitrary(&mut again).source(), &b.source());
+  });
+  assert(edges > usize(0), "the ends of a type are drawn");
+});
