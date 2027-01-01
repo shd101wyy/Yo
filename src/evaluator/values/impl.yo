@@ -1815,7 +1815,7 @@ _is_marker_trait :: (fn(ty : &TypeValue) -> bool)(
 /// trait to ask about wherever it is asked, so the trait predicate can enforce
 /// it. A method signature's `Self` is the trait's own variable, not one of the
 /// impl's, so `Clone` qualifies; `Eq(T)` (its `rhs : T` names the impl's `T`)
-/// and `Iterator(Item := A)` do not. Without this, `Type.impls(Option(X),
+/// and `Iterator(Item :: A)` do not. Without this, `Type.impls(Option(X),
 /// Clone)` answered true for an `X` without `Clone`
 /// (issues/fixed/a-conditional-clone-impl-answers-yes-for-a-type-argument-without-clone.md).
 _where_trait_mentions_no_forall :: (fn(ty : &TypeValue, foralls : &ArrayList(TypeValue)) -> bool)(
@@ -1948,7 +1948,7 @@ _bind_var_beside :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String
 /// The binder `name` bound from two instances of one trait: `pattern`, the
 /// impl's own (over its binders), and `given`, a concrete one, read member
 /// by member, then by the associated-type bindings both spell (`Y` in
-/// `Coroutine(R)(Yield := Y)` beside a `Dyn`'s `Coroutine(i64)(Yield :=
+/// `Coroutine(R)(Yield :: Y)` beside a `Dyn`'s `Coroutine(i64)(Yield ::
 /// i64)`).
 _bind_var_in_traits :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String) -> Option(TypeValue))(
   match(
@@ -2384,9 +2384,9 @@ try_match_generic_impl :: (
   // substitution extraction. Checking a constraint with the FULL env-returning
   // type_implements_trait is what BINDS a generic param that appears ONLY in
   // the where clause, not in the receiver pattern's fields: for
-  // `impl(generic(I, A), where(I <: Iterator(Item := A)), MyWrap(I), ...)`,
+  // `impl(generic(I, A), where(I <: Iterator(Item :: A)), MyWrap(I), ...)`,
   // field synthesis binds I := CountIter but `A` is bound by satisfying
-  // `CountIter <: Iterator(Item := A)` (synthesizes A := i32 into the env).
+  // `CountIter <: Iterator(Item :: A)` (synthesizes A := i32 into the env).
   // Without this the bindings loop below saw `A` abstract, set
   // all_bound = false, and the impl silently never matched — `w.next()` had
   // no ExprInfo and codegen dropped the statement (issues/repros/v5_direct.yo,
@@ -2590,7 +2590,7 @@ try_match_generic_impl :: (
           },
           .None => {
             // THIRD recovery — through a where-constraint's ASSOCIATED-TYPE
-            // binding: a forall that appears ONLY as `Trait(Item := A)` in
+            // binding: a forall that appears ONLY as `Trait(Item :: A)` in
             // the entry's where clause (the bare-`I` blanket's `A`) is
             // normally bound by the where-pass's FULL trait check, but a
             // REPEAT check of the same (subject, trait) pair can satisfy the
@@ -2700,7 +2700,7 @@ try_match_generic_impl :: (
   // live ON the type). A repeat full trait check of the same (record, trait)
   // pair can satisfy enforcement through registered/marker short-circuits
   // that never re-run the where-pass binding synthesis, so the impl's
-  // where-only foralls (`A` in `Iterator(Item := A)`) stay unbound on
+  // where-only foralls (`A` in `Iterator(Item :: A)`) stay unbound on
   // repeat paths (iterator_combinators arms 16-18, the 3-deep chains).
   // Registering the SUBSTITUTED, fully-concrete associated types under the
   // record's type id lets every later resolution channel (step-4 assoc
@@ -6220,7 +6220,7 @@ get_generic_impl_doc_entries :: (
 /// instantiation is its constructor applied to its arguments
 /// (`lookup_trait_ctor_fid`, `lookup_trait_type_args`), so the constraint at
 /// `P` is that constructor applied again with `Self` replaced by `P`; an
-/// associated-type constraint (`Add(Self)(Output := Self)`) is kept, its
+/// associated-type constraint (`Add(Self)(Output :: Self)`) is kept, its
 /// types read at `P` likewise. A constraint that names `Self` nowhere, or
 /// whose constructor takes a non-type argument (recorded as a `unit`
 /// placeholder, so it cannot be applied again), is the constraint itself (`.None`).
@@ -6480,10 +6480,10 @@ _try_lookup_trait_type :: (
     });
   });
   // Honor the fast path ONLY when the constraint is a BARE atom
-  // (`I <: Iterator`). For a CALL (`Iterator(Item := A)`), the leftmost-atom
+  // (`I <: Iterator`). For a CALL (`Iterator(Item :: A)`), the leftmost-atom
   // walk found the base TraitT and silently DROPPED the application's
   // type/assoc-type arguments — the where-pass then checked `CountIter <:
-  // Iterator` (vacuously true) instead of `CountIter <: Iterator(Item := A)`,
+  // Iterator` (vacuously true) instead of `CountIter <: Iterator(Item :: A)`,
   // so the where-clause-only param `A` was never synthesized and the impl
   // never matched (issues/repros/v5_direct.yo).
   if(atom_result.is_some() && ast_expr_is_atom(trait_expr), {
@@ -8690,7 +8690,7 @@ _judge_after_impl_statement :: (fn(ensures(r.is_ok() || (old(g_taken_receivers.w
 _ImplTraitEntry :: struct(trait_ty : TypeValue, labels : ArrayList(String), types : ArrayList(TypeValue));
 derive(_ImplTraitEntry, Clone);
 /// The bounds a trait's `where` puts on its associated types
-/// (`where(Self.IntoIter <: Iterator(Item := Self.Item))`), and on `Self`
+/// (`where(Self.IntoIter <: Iterator(Item :: Self.Item))`), and on `Self`
 /// where the bound names an associated type, hold for the impl of
 /// `trait_ty` for `receiver_ty`, whose associated types are `labels` and
 /// `types`. `of_pattern`: the impl is generic, and every bound on `Self` is
@@ -10773,7 +10773,7 @@ _impl_entry_trait :: (fn(entry : &AstExpr, found : &Option(TypeValue), env : &En
       fixed_given := ArrayList(String).new();
       narrowed_owner := `the entry \`${ast_expr_to_string(&narrowed.*)}\``;
       for(&fixed, f => {
-        if(ast_expr_is_fn_call_of(f, BK_CONST, .Some(usize(2))), {
+        if(_is_definition_form(f), {
           try(_check_impl_member_form(f, &mut fixed_given, &narrowed_owner));
         });
       });

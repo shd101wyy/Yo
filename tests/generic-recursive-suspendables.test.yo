@@ -4,14 +4,14 @@
 //! issues/fixed/2026-12-22-a-recursive-generator-with-a-type-parameter-does-not-compile.md
 { assert } :: import("std/assert");
 { String } :: import("std/string");
-_sum :: (fn(generic(I : Type), it : I, where(I <: Iterator(Item := usize))) -> usize)({
+_sum :: (fn(generic(I : Type), it : I, where(I <: Iterator(Item :: usize))) -> usize)({
   (mut(all) : usize) = usize(0);
   for(it, v => {
     all = ((all * usize(10)) + v);
   });
   all
 });
-_by_value :: (fn(generic(U : Type), t : U, n : i32, where(U <: Copy)) -> Impl(Iterator(Item := usize)))(
+_by_value :: (fn(generic(U : Type), t : U, n : i32, where(U <: Copy)) -> Impl(Iterator(Item :: usize)))(
   gen({ n, t }() => {
     yield(size_of(U));
     if(n > i32(0), {
@@ -21,7 +21,7 @@ _by_value :: (fn(generic(U : Type), t : U, n : i32, where(U <: Copy)) -> Impl(It
     });
   })
 );
-_by_type :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+_by_type :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item :: usize)))(
   gen({ n }() => {
     yield(size_of(U));
     if(n > i32(0), {
@@ -40,7 +40,7 @@ test("a generator, at two instances", {
 });
 
 /// The item and the capture own memory.
-_copies :: (fn(generic(T : Type), t : T, n : i32, where(T <: Clone)) -> Impl(Iterator(Item := T)))(
+_copies :: (fn(generic(T : Type), t : T, n : i32, where(T <: Clone)) -> Impl(Iterator(Item :: T)))(
   gen({ n, t }() => {
     yield(t.clone());
     if(n > i32(0), {
@@ -61,7 +61,7 @@ test("an item of the parameter's type, dropped part way", {
   assert(it.next() == Option(String).Some(String.from("cd")), "the second, from the inner generator");
 });
 
-_even :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+_even :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item :: usize)))(
   gen({ n }() => {
     yield(size_of(U));
     if(n > i32(0), {
@@ -71,7 +71,7 @@ _even :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
     });
   })
 );
-_odd :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+_odd :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item :: usize)))(
   gen({ n }() => {
     yield(size_of(U) + usize(1));
     if(n > i32(0), {
@@ -86,7 +86,7 @@ test("two generators that call each other", {
   assert(_sum(_odd(u16, i32(2))) == usize(323), "u16, from the other one");
 });
 
-_depth :: (fn(comptime(U) : Type, n : usize) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+_depth :: (fn(comptime(U) : Type, n : usize) -> Impl(Coroutine(usize)(Yield :: usize, Return :: usize)))(
   coro({ n }(a : usize) => {
     b := yield(a + size_of(U));
     if(n == usize(0), return(b));
@@ -97,7 +97,7 @@ _depth :: (fn(comptime(U) : Type, n : usize) -> Impl(Coroutine(usize)(Yield := u
     y + n
   })
 );
-_step :: (fn(generic(C : Type), c : &mut C, a : usize, where(C <: Coroutine(usize)(Yield := usize, Return := usize))) -> usize)(match(c.resume(a), .Yielded(v) => v, .Complete(v) => v));
+_step :: (fn(generic(C : Type), c : &mut C, a : usize, where(C <: Coroutine(usize)(Yield :: usize, Return :: usize))) -> usize)(match(c.resume(a), .Yielded(v) => v, .Complete(v) => v));
 test("a coroutine", {
   mut(c) := _depth(u8, usize(1));
   assert(_step(&mut c, usize(10)) == usize(11), "its own step");
@@ -134,7 +134,7 @@ Tagged :: (fn(comptime(U) : Type) -> comptime(Type))(struct(d : usize));
 impl(
   generic(U : Type),
   Tagged(U),
-  walk : (fn(self : Self, n : usize) -> Impl(Iterator(Item := usize)))(
+  walk : (fn(self : Self, n : usize) -> Impl(Iterator(Item :: usize)))(
     gen({ n, d : self.d }() => {
       yield(d + size_of(U));
       if(n > usize(0), {
@@ -148,7 +148,7 @@ impl(
 Plain :: struct(d : usize);
 impl(
   Plain,
-  walk : (fn(self : Self, n : usize) -> Impl(Iterator(Item := usize)))(
+  walk : (fn(self : Self, n : usize) -> Impl(Iterator(Item :: usize)))(
     gen({ n, d : self.d }() => {
       yield(d);
       if(n > usize(0), {
@@ -161,7 +161,7 @@ impl(
 );
 Walk :: trait(
   step : (fn(self : Self) -> Self),
-  (walk_default : (fn(self : Self, n : usize) -> Impl(Iterator(Item := usize)))) ?= (
+  (walk_default : (fn(self : Self, n : usize) -> Impl(Iterator(Item :: usize)))) ?= (
     (self, n) -> gen({ n, self }() => {
       yield(size_of(Self));
       if(n > usize(0), {
