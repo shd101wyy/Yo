@@ -922,6 +922,10 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > | any statement | it names no `thread_local` and no name of C's, in whatever way, and loads or stores no value of a type that only C knows (`_runs_unseen`; "Names that run code" and "Other threads" below). This comes before all other rows |
 > | a call through a function value, a closure or a `Dyn`; `asm`; `suspend`; what the lowering left in the tree | never |
 > | `drop` | the type has no destructor to run |
+>
+> This is the one question that is asked about what a statement may write (v0.2.100). The walk asks it at each statement: one that is not let through forgets every place whose address was ever taken, before what the
+> statement itself writes and again after it. A call that is not walked asks it of every statement behind the call. A clause asks it of the statements of its range, which besides write no place but a local of their own. A loop does not ask: what a
+> turn writes is what the walk of the turn finds.
 > | `storage_dead`, `read`, `check`, a branch, a jump, `return` | always |
 >
 > *Why.* Follow the run of such a call, with every call that it makes. The claim: each `&mut` in a local of one of its frames was reachable from an argument of
@@ -973,6 +977,16 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > has fields, an enum of a known variant with its payload, the one payload of a `Box`), and a part is again such a value, a reference to a known place, or an unknown value, for which its type
 > answers. A scalar alone is a term, and a scalar is a `bool` or an integer.
 >
+> *An enum without a tag.* C has an enum of two variants, one of them empty and the other with one pointer, as that pointer, and a null one is the empty variant (`can_optimize_as_nullable_pointer`; found by the third reader on 2027-01-01). So
+> `Option(*T).Some(p)` is `.None` when `p` is null, which is how a program takes what a C function returns. The variant of such a value is the answer of its pointer (`nullable_variant`, `_variant_by_pointer`): known when that is the address of a place
+> which lies behind no raw pointer, or was a reference, and otherwise a symbol of the pointer, the same one in every value that holds it; a store into the payload may change the variant. A payload that is never null keeps its variant:
+> a reference, a `Box`, a counted handle (the second promise).
+>
+> *A struct of C's.* `c_include("h", Name : Type)` puts the name of a C type on a Yo struct or enum, and the header decides the rest (`is_foreign_type`; the third reader, 2027-01-01). A field may be a bit-field, which keeps fewer bits than it is given; two fields
+> may be members of a union; one may be `volatile` or an atomic; the name of each may be a macro. The compiler checks that each field takes the values of its Yo type at run time (E0638), and no more. So such a value is never taken apart: what is read of a part
+> is a new symbol each time, a store into a part leaves the whole unknown, and naming a part counts as code that is not seen (`_reaches_into_c`, the first row of the table). An enum of C's has no known variant. A value of Yo's own that holds one keeps its other parts.
+> Of `size_of` of any type nothing is said, and `align_of` is at least 1.
+>
 > *A `&T` parameter.* C gets a copy of a small value or the caller's address, as `fn_param_is_ptr_borrow` chooses (VALUES_AND_OWNERSHIP, "Parameters"). The prover takes `r.*` in the callee for the caller's place, which is right for both as
 > long as nobody writes the place in between. That is a rule of the language: while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`, and a value with one in
 > its own storage goes by its address. Safe code cannot break it: a `mut` global or a `mut` `thread_local` is not lent to a call (E0916), a local that is lent is not written by another argument or a closure (E0910,
@@ -993,9 +1007,9 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
    stay true. Where a value does change it gets a new symbol and the turn is walked again, until nothing more changes. So a write that reaches a
    place in the third turn only is found. The rule believes nothing about statements that the walk of straight code does not believe already:
    aliasing, cells, raw pointers and callees are handled where they are met. `break`, `return` and `try` leave the loop with what they wrote; they
-   are no way back, and `continue` is one. A place is also kept when the types of the loop's statements say that no turn can write it (the
-   rule before this one): both describe the same run, so a place that either keeps is unchanged. After 6 rounds, or 20,000
-   statements in the turns of one body, that older rule is taken alone. `through` gets every contracted callee of the turn, on every way.
+   are no way back, and `continue` is one. After 6 rounds, or 20,000 statements in the turns of one body, or when a turn holds a statement that the walk
+   cannot read, only the locals are kept that no statement of the loop stores in and whose address nobody has. (Until v0.2.100 a second list said from the types of the loop's statements what no turn can write.
+   It was one more answer to the question of rule 4, and on std it won nothing.) `through` gets every contracted callee of the turn, on every way.
 2. *Bounds of a counter.* A claim `a <= b` over integers that a turn changes and terms that no turn changes is **guessed** from the terms
    of the turn (`src/verifier/yir/guess.yo`; only `claim_term` in that file is trusted, which writes the claim and decides one between literals). It is a fact at the head only if
    the kernel accepts a proof that it holds at the entry and, for each way back, that it holds again. The proof of a way back may
@@ -1021,8 +1035,8 @@ has no check, and nothing from what the rest of the callee's body does.
    the store of the result, and other such checks; a path that enters below the check does not count. Its range, the statements that are there for
    the check alone (rule V13), has to only read. So the state after step 2 describes the moment of the check, and the range is walked there
    with the arguments, the snapshots and a new symbol for the result. Its operand is a fact.
-4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it, never lends it as `&mut` and never
-   takes its address, and it holds no cell; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
+4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it and never lends it, as `&` or as `&mut`, nor
+   takes its address; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
    the result has the result. Any other is a new symbol: the clause is true of *some* value there, which is what the run had.
 5. *One range for all returns.* The builder makes a range anew for each return. `_same_range` compares them statement by statement, up to the names of
    temporaries and of the local that holds the result, and a clause whose ranges differ is not used. Without that, a range made for
@@ -1150,7 +1164,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 >
 > 1. **Nothing in them can end a run** (the note in §11.2), in them or in a function that they call.
 > 2. **Nothing in them changes what is there after the check**: no write through a pointer or to a `mut` global, no drop with glue, no
->    C function, no `asm`, no call through a function value. The same holds for a function that they call.
+>    C function, no `asm`, no call through a function value. Nor do they do in C what YIR does not show: name a
+>    `thread_local` (its first use runs the initializer) or a name of a C header (it may be a macro), load or store a value of a type
+>    that only C knows (an atomic's load is an acquire) or reach into a struct that a header defines. The same holds for a function that they call.
 > 3. **A check among them goes on its own verdict.** Where it stays, the outer check stays, whole.
 > 4. **The copy of an `old(...)`** goes when no check reads it any more and both its own statements and its drop pass 1 and 2. A
 >    clone that allocates does not pass.
@@ -1160,7 +1176,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
 >
 > *As built (2026-12-29, `src/verifier/erasable.yo`):* 1, 2 and 3 hold; what a closure captured counts as a global in 2, because
-> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report of
+> its next call finds it again. Each kind of statement is listed once, in `leaves_no_trace` (`src/yir/erase.yo`); what one does unseen
+> is the question `runs_unseen` (`src/yir/unseen.yo`), which the generator asks as well (2027-01-01,
+> `issues/fixed/2027-01-01-erasing-a-proved-check-takes-code-with-it-that-a-name-in-it-runs.md`). 4 is not built: every copy stays. The report of
 > a build that erases says why a proved check stays (`leave_out`, `src/verifier/prove.yo`).
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,

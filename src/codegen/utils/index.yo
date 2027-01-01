@@ -2184,6 +2184,23 @@ get_variable_type_string :: (
   result.push_str(sanitize_for_c_identifier(var_name, false).as_str());
   result
 });
+/// The discriminant of the variant `name` of `enum_type`, whose name may begin
+/// with the `.` of the source.
+_discriminant_of :: (fn(enum_type : &TypeValue, name : &String, ensures(number.is_none() || match(enum_type, Rc(.EnumT(..)) => true, _ => false))) -> (number : Option(i64)))(
+  match(
+    enum_type,
+    Rc(.EnumT({ variant_names, variant_discriminants })) => {
+      wanted := name.trim_start_matches(".");
+      for(usize(0) .. variant_names.len(), i => {
+        if(variant_names.get_cloned(i).unwrap_or(String.new()).trim_start_matches(".") == wanted.*, {
+          return(.Some(variant_discriminants.get(i).unwrap_or(i64(i))));
+        });
+      });
+      .None
+    },
+    _ => .None
+  )
+);
 /// Generate the C name for an enum variant: `<ENUM_CNAME>_<VARIANT>` (both
 /// upper-cased).
 get_enum_variant_c_name :: (
@@ -2191,6 +2208,9 @@ get_enum_variant_c_name :: (
 )(
   match(
     context.get_type_c_name(type_key(enum_type)),
+    // The header's enum declares constants of its own names: the number is what
+    // the two enums share.
+    (.Some(enum_c_name) && get_adopted_extern_c_type(enum_type).is_some()) => `((${enum_c_name})${_discriminant_of(enum_type, variant_name).unwrap()})`,
     .Some(enum_c_name) => {
       // An enum VALUE's variant name (from `EnumVal.variant`) carries the
       // leading `.` of the `.Variant` source form (e.g. `.Green`); the match

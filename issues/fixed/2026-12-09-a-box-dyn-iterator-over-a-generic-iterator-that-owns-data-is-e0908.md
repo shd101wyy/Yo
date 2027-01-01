@@ -1,5 +1,7 @@
 # A `Box(Dyn(Iterator(...)))` over a generic iterator that owns data is rejected with E0908 on a synthesized binding
 
+**Fixed:** v0.2.100, with `tests/dyn-of-a-generic-impl-with-a-mut-receiver.test.yo` and `issues/fixed/2027-01-01-a-dyn-of-a-generic-impl-with-a-mut-receiver-is-e0908.md`.
+
 **Severity:** S2 — a valid program is rejected: a std iterator that owns its
 list (`ArrayList(T).into_iter()`) cannot be erased behind `Dyn(Iterator)`,
 and the error points at line 1 and a compiler-made name.
