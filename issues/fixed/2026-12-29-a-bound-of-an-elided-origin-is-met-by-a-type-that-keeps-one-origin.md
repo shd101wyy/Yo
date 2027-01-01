@@ -44,7 +44,7 @@ Both borrow checkers accepted it, in v0.2.96 as in v0.2.95. The programs are `te
 | Where the bound stands | Program | v0.2.96 |
 | --- | --- | --- |
 | a `&Dyn(...)`, an argument or a local | `-a-dyn-argument`, `-a-local-dyn`, and both `-of-an-option` | accepted |
-| a `&mut Dyn(...)` | `-a-mut-dyn`, `-a-mut-dyn-of-an-option`, `-a-local-mut-dyn-of-an-option` | E0908 for another reason (`issues/2026-12-09-a-box-dyn-iterator-over-a-generic-iterator-that-owns-data-is-e0908.md`) |
+| a `&mut Dyn(...)` | `-a-mut-dyn`, `-a-mut-dyn-of-an-option`, `-a-local-mut-dyn-of-an-option` | E0908 for another reason (`issues/fixed/2026-12-09-a-box-dyn-iterator-over-a-generic-iterator-that-owns-data-is-e0908.md`); E0923 since v0.2.100 |
 | an `&Impl(...)` parameter | `-an-impl-parameter` | accepted |
 | a `Dyn` that names an origin of the callee, `&Dyn(Sink(&(str, p)))` | `-a-dyn-over-a-declared-origin` | accepted |
 | the `where` of a function | `-a-parameter`, `-a-declared-origin` | E0923, in the body of the callee |
