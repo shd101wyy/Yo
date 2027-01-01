@@ -559,10 +559,13 @@ header_files :: (fn(cc : &String, flags : &ArrayList(String), c_file : &String, 
   args.push(c_file.clone());
   match(_run_tool(cc, &args, io), .Some(rule) => .Some(rule_files(&String.from_bytes(rule), c_file)), .None => .None)
 });
-/// The file a line of the linker's list (`-t`) names: the path itself, an
+/// The file a line of the linker's list (`--trace`) names: the path itself, an
 /// archive's member as `(libx.a)member.o` or `libx.a(member.o)`, or a library
-/// as `-lm (/usr/lib/libm.so)`.
+/// as `-lm (/usr/lib/libm.so)`. mold writes `trace: ` in front of each.
 _listed_file :: (fn(line : &String, ensures(r.len() <= line.len())) -> (r : String))({
+  if(line.starts_with("trace: "), {
+    return(_listed_file(&line.substring(usize(7), line.len())));
+  });
   open := line.find("(");
   if(open.is_some() && (line.starts_with("(") || line.starts_with("-l")), {
     from := (open.unwrap() + usize(1));
@@ -570,7 +573,7 @@ _listed_file :: (fn(line : &String, ensures(r.len() <= line.len())) -> (r : Stri
   });
   match(open, .Some(at) => line.substring(usize(0), at), .None => line.clone())
 });
-/// The files the linker read, from what it prints with `-t`. A file that is
+/// The files the linker read, from what it prints with `--trace`. A file that is
 /// gone was the C compiler's own, and a shared object is named by its content.
 linked_files :: (fn(printed : &String, objects_dir : &String, ensures(r.is_empty() || !printed.is_empty())) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();

@@ -39,6 +39,8 @@ Without the capture list (`s => { s.* = .Some(v); }`) the first error is uncoded
 error: Cannot capture the borrow 'v' in a closure implicitly: 'v' is a local borrow (`v := &place`, `v := &mut place`), a second-class borrow of another place, and an implicit capture would copy the borrow into a closure that may outlive it. Name it in the capture list: `{ v }(...) => ...` copies a `&T` reference (the closure then refers to what `v` refers to), and `{ v : &mut v.* }(...) => ...` reborrows a `&mut T`.
 ```
 
+Since v0.2.100 (the tree borrow checker is deleted) the loan-facts pass refuses it, as E0923: the capture's origin and the `r` of `s` are two origins to it, and nothing says that the one lives as long as the other, although both are the `r` of `_store`.
+
 ## Root cause
 
 Traced by behaviour only. `{ v }` copies the reference, so the capture's value carries `v`'s origin `r`; the store check through the closure's `&mut` parameter instead roots the stored value at the capture binding `v` itself, a local of the closure's frame, and so reports E0912 (the return rule for a store through a parameter's pointee). The implicit-capture message (`src/evaluator/values/anonymous-function.yo`, "Cannot capture the borrow") carries no E-code and describes every reference binding as `v := &place`, a parameter included.

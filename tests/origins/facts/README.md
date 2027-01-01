@@ -1,22 +1,19 @@
-# The two ledgers of the loans pass
+# Programs and a ledger of the loan-facts pass
 
-[`LOAN_FACTS_PASS.md`](../../../plans/backlog/LOAN_FACTS_PASS.md) §8. Under `YO_BORROW_FACTS` the tree checker
-records its rejections of the five codes the pass owns (E0910, E0911, E0912, E0923, E0942) and goes on, the pass
-judges the same body from its lowered form, and each body that either side rejects prints one line:
+[`LOAN_FACTS_PASS.md`](../../../plans/backlog/LOAN_FACTS_PASS.md) §8. The pass judges each body from its lowered
+form. Under `YO_BORROW_FACTS` it refuses nothing, and each body that it would refuse prints one line, whose text
+`src/evaluator/loans/report.yo` writes:
 
 ```text
-[loan-facts] <key> instance=<i|-> checker=<code>@<token> then=<code>@<token> … pass=<code>@<token>:<rule> pass-then=… [unreached=…] [needs=…] [skip=…]
+[loan-facts] <key> pass=<code>@<token>:<rule> pass-then=… [unreached=…] [needs=…]
 ```
-
-`src/evaluator/loans/rejections.yo` writes the line and `src/evaluator/loans/report.yo` the text from `pass=` on.
-`scripts/yir-facts-gate.sh` runs the corpora one program a process and hands the logs to
-`scripts/yir-facts-compare.py`, which reads the two files of this directory.
 
 ## `review/`
 
-Programs the pass is judged on that are no part of `tests/origins/unsound/`, whose every negative program the TREE
-checker must reject in CI (`scripts/origins-unsound.sh`): here are the ones it accepts and the pass must not. Each has
-the header `// expect: E0xxx | accept`, as there, and is a unit `review/<name>` of `scripts/yir-facts-gate.sh`.
+Programs that the pass was judged on before it decided alone. The checker that it replaced, the tree checker,
+accepted unsound ones of them and refused right ones; what follows says what each set is about, and names that checker where
+it matters. Each has the header `// expect: E0xxx | accept` of `tests/origins/unsound/`, and
+`scripts/origins-unsound.sh` runs both directories.
 
 The first set is an independent review's of 2026-12-24: 18 programs that are a use-after-free where a borrow rule
 accepts them (`f*`, `extra-*`) and 4 right ones a stricter rule refused (`r*`). Each names the review's hole in its
@@ -40,9 +37,8 @@ outer origin). The pass rejects all three (the second since the tree of combined
 
 `binder-*` (34 programs, 2026-12-25) are pairs that differ in one name: in `-p` the calling function's origin
 binder is `p`, the name of the binder of the impl whose method it calls, and in `-q` it is `q`. The tree checker
-reads the method result's origin as the caller's binder of that name, so of the nine rejecting shapes
-(`binder-list-enumerate`, `binder-method-*`) it accepts `-p` and rejects `-q`: nine `hole` rows, which name the
-issue on `v0294/iterator-origin-binder` by its stem until that branch lands. The eight right shapes (`binder-r-*`)
+read the method result's origin as the caller's binder of that name, so of the nine rejecting shapes
+(`binder-list-enumerate`, `binder-method-*`) it accepted `-p` and rejected `-q`. The eight right shapes (`binder-r-*`)
 are accepted under both names. The pass gives both programs of a pair one verdict (combined-12).
 
 `r01-loop-field-text-renamed` is `r01-loop-field-text` with its origin parameter named `q`: the tree checker
@@ -51,10 +47,7 @@ accepts one and refuses the other, and both are right.
 Four right programs of 2026-12-25 are entry conditions of rule O2-d (a type definition names every origin it
 holds), which waits for B4 because the tree checker refuses them and the pass accepts them:
 `static-field-beside-named-origin` and `static-field-beside-generic-field` (P1), `member-self-result-assigned-twice`
-(P5) and `holder-copy-through-reference-returned` (P6). Each has a `precision` row, so the gate fails if the pass refuses one. An
-accepted program of `tests/origins/unsound/` that the tree checker refuses has a row in
-`tests/origins/BOTH-REFUSE.tsv` as well: a user gets the tree checker's error for it until the pass decides alone
-(LOAN_FACTS_PASS §8.5, item 2a).
+(P5) and `holder-copy-through-reference-returned` (P6).
 
 `typevar-result-lends-parameter` (with its accepted twin `-pos`) and `typevar-result-lends-receiver` are the
 generic-body half of the open S1 on a result written with a type variable: the tree checker accepts both and the
@@ -132,85 +125,11 @@ returns `static`.
 `bound-gives-*` (2026-12-28) are generic functions that return what a member of a bound gives them, and their callers
 (`issues/fixed/2026-12-28-a-result-of-a-bounds-method-is-refused-as-another-type-variables.md`).
 
-## `DISAGREEMENTS.tsv`
-
-One row for each difference that the rules below do not excuse. Columns, separated by tabs:
-
-| Column | Holds |
-| --- | --- |
-| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>`, `review/<name>` for a program of a corpus; `run/src` or `run/std` for the check of a whole tree, whose bodies without a verdict are counted and whose rows are judged only where the manifest has the run. Never a `#<node>` |
-| `checker` | the checker's entry the row is about, `<code>@<module>:<row>`; `-` when it has none |
-| `pass` | the pass's entry, the same way; `ACCEPT` or `-` when it has none |
-| `kind` | one of the kinds below |
-| `evidence` | what shows the row is right: a rustc twin and a sanitizer run, the reason of a `code` or `site` row, the twin's unit id of a `follow-on` row or `mark`, `dead-after:<module>:<row>` of a `design` row for an unreached line |
-| `issue` | the stem of the `issues/` doc; a `hole` always has one |
-
-The kinds, as §8.1 defines them: `hole` (the checker accepts what the pass rejects, and the program is unsound),
-`precision` (the checker rejects what the pass accepts; the row covers every left-over entry of the checker in
-that unit), `missed` (the checker rejects what the pass accepts, and the program is unsound: a user is safe while
-both must accept, and the pass may not decide alone while such a row stands; it names an issue), `pass-bug`, `facts-wrong`, `design`, `code` (one line under two codes, or the two sides' first
-entries differ by code), `site` (one violation on two lines, or the firsts differ by line), `follow-on` (an entry
-that exists only because its side went on after an earlier rejection; its `evidence` is the unit of the twin
-`<name>.repaired.yo`, which that side accepts), `cut-short` (a rule the pass does not own ended the body after an
-owned rejection; a row by name), `no-verdict` (a body that runs and that the pass does not judge: it is not lowered;
-where the pass decides, the checker's rejection of it stands, and B4 wants no such row).
-
-A difference with no row fails the job. So does a row that explains nothing any more.
-
-**An entry in the caller of a refused callee.** The pass judges a call by the callee's written signature, as
-rustc does, so a body that breaks its signature is one entry, in that body. The checker often refuses the caller
-too. When it refuses the caller also with the callee repaired (its body keeps its signature), its entry there is
-an over-refusal and the row is `precision` with `-` in the `pass` column: the evidence names the rule that makes
-the caller right, the rustc twin that reports the callee alone, and the repaired callee the checker was run on.
-
-## What needs no row
-
-- **Both sides reject a line under different codes** and one of the codes is paired: the other entry is listed in
-  the report (`same-line`) and needs no row. The checker's first entry is never excused this way.
-- `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
-  units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
-- **An entry at `auto-generated:<row>:<column>`**, of either side, in a body of another module is read as that
-  module's `<row>`: a statement made from a node the evaluator rewrote (a projection tail's `&mut place`) carries a
-  generated token with the source's row and column. In a body that is itself generated (a `Drop` impl's `drop`) it is
-  read as the row of the module that the other side's entry of that code and row names.
-- **The definition-time trial of a generic body** (`pass=skip:open` or `pass=skip:unlowered` with `skip=abstract`, or
-  `pass=skip:open` beside an instance at the same position that has a verdict). §2 does not lower a trial: its
-  instances are judged. The run counts it (`trial`). What the checker says of the trial is an entry like any other:
-  the same entry of an instance pairs it, or it needs its row.
-
-## Two marks the pass writes, and the evidence each gives its row
-
-The pass differs from the checker in two ways that it can see itself, and it writes each into its half of the
-line. The tool counts the left-over entries that carry a mark in every run (`marked:n-follow-on`,
-`marked:unreached`, printed also when they are 0). **A marked entry is a left-over like any other: it needs its
-row.** B2 decides whether the pass may replace the checker, so nothing is excused there by position. What the
-mark buys is cheaper evidence than a twin, checked by the tool in every run:
-
-- **An entry that exists only because of an earlier refusal** (`:N1+`, `:N2+`, `:N3+`, `:N4+`). A placeholder or
-  a loan that N1 to N4 refused stays in the class it entered, so a later flow out of that class is refused
-  again. The solver solves such a body a second time, where a refused put does not enter the class (it is still
-  judged and reported at that put), and marks each N entry that only the first solve has. The mark is by cause:
-  a second, independent violation is in both solves and carries none. Its row is `follow-on` with the evidence
-  `mark`, and the tool checks that the entry the row names carries the mark.
-- **A line no path reaches** (`unreached=<module>:<row>;…`). The solver judges the statements a path from the
-  body's entry reaches, as rustc does; the checker also judges code after a `return` or a `panic`. The pass lists
-  a line when every statement of it is unreached. Its row is `design` with the evidence
-  `dead-after:<module>:<row>`, the line of the `return(…)` or `panic(…)` that ends the path, and the tool checks
-  two things that share no code: the entry's line is in the body's `unreached=`; and in the source text the named
-  line begins with `return(` or `panic(`, the entry's line comes after it, and between the two the nesting of `{`
-  and `(` never falls below the named line's. A `design` row whose evidence held blocks no gate; any other
-  `design` row is an open fault.
-
-`--excuse-known` (the gate script and the tool) takes the marked entries that no row names out of the
-left-overs and counts them as `excused:…`, for reading a first report. No gate runs with it, and it never
-excuses the checker's first entry. If a full run shows many such rows, that is a reason to change the pass, not
-to excuse them. `--source-root <dir>` says where a `<module>` is read from (default: the working directory).
-
 ## The ablation run
 
 With `YO_BORROW_FACTS_ABLATE=1` the pass solves each body again with each rule switched off and writes the rules
-whose absence changes the body's entries as `needs=<rule>,…`. The gate prints, for each rule, how many units need
-it; a rule that no unit needs is reported, and gets a row of the corpus before B3 (§8.3).
+whose absence changes the body's entries as `needs=<rule>,…`. `scripts/yir-facts-ablation.sh`
+prints, for each rule, how many programs need it, and fails for a rule that none needs (§8.3).
 `YO_BORROW_FACTS_OFF=<rule>,…` switches rules off for a whole run. `YO_BORROW_FACTS_SHOW=<name>` prints, before the
 line of each closed body of that name (`*`: of every body), a `[loan-facts-show] <key> <name>` line and the
 facts the pass derived for it, one a line: the loans, the flows, the equalities, the bounds. A verdict is traced
@@ -223,15 +142,3 @@ with it: the body from `YO_YIR=dump:<name>`, its facts from this knob.
 lowered, when a skip has a reason §2 does not name, when rule V8 found something, or when a body that does not
 suspend holds an `opaque`. `--sum <log>…` adds up logs that exist, such as the ones the two scripts above keep
 under `$OUT`.
-
-## What B4 deletes
-
-`python3 -I scripts/yir-b4-list.py` prints the list for the `b4` lanes
-([`LOWERED_IR.md`](../../../plans/backlog/LOWERED_IR.md) §14.4, step 2), from the tree it is run in: every
-definition of `src/evaluator` and `src/types` that names one of the five constants the pass owns (`raise`), and,
-repeated until nothing joins, every definition all of whose uses are in the list (`dead-with`: a helper, a table,
-a type). A definition that calls `note_signature_rejection`, and a raise only such a one calls, is `signature`:
-the check of an impl member's signature against its trait's raises the same codes and stays. For each row the
-last column names the definitions outside the list that use it, which for a raise are the call sites to edit.
-The list is a superset to read: a raise that also computes what the evaluator keeps loses its rejection and
-keeps the rest. It is printed, not stored, because the tree checker still changes; `--summary` counts by file.
