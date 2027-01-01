@@ -24,7 +24,7 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
   `test.yml`. The language suite and `./std` stay far under the default.
 - **Always save verbose output to a file**: `yo test ./tests/x.test.yo --bail -v --parallel 1 &> out.txt`.
   Without `-v` a FAILING test loses its own `println` lines and its assert message (only
-  `Test failed with exit code 6` remains). CI passes `--verbose`, so a missing expected
+  `Test failed: killed by signal SIGABRT (6)` remains). CI passes `--verbose`, so a missing expected
   diagnostic line in a CI log is evidence that the code printing it never ran.
 - **The fast language suite needs both excludes**:
   `yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail` (~30 min).
