@@ -335,11 +335,13 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   // The program is far too small to spill, so nothing may be spliced: not a
   // file at this compile's own (pid) path, nor one at the old shared path.
   planted := String.from("#error a spill this compile never wrote\n");
-  own := `${scratch}/fx.${process_id().to_string()}.yo-code-spill`;
-  shared := `${scratch}/fx.yo-code-spill`;
+  // A spill is named after the program, and that has an extension on Windows.
+  program := if(platform == Platform.Windows, `${scratch}/fx.exe`, `${scratch}/fx`);
+  own := `${program}.${process_id().to_string()}.yo-code-spill`;
+  shared := `${program}.yo-code-spill`;
   // No process has this pid: above Linux's pid_max ceiling (2^22) and
   // macOS's, and not a multiple of 4 as every Windows pid is.
-  dead := `${scratch}/fx.4294967.yo-code-spill`;
+  dead := `${program}.4294967.yo-code-spill`;
   io.await(write_string(Path.new(own.as_str()), planted.as_str(), io)).expect("unexpected error");
   io.await(write_string(Path.new(shared.as_str()), planted.as_str(), io)).expect("unexpected error");
   io.await(write_string(Path.new(dead.as_str()), planted.as_str(), io)).expect("unexpected error");

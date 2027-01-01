@@ -688,11 +688,12 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `YO=<binary>` runs `YO_AUDIT_ORIGIN_TOTALITY=1 yo check` over `./src`, `./std`, the corpus and the
   reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
   but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
-- The loans pass's ledgers (`tests/origins/facts/README.md`; CI job `yir-ledgers`, whose legs past `tools`
-  run only while the repository variable `YO_CI_YIR_LEDGERS` is 1). `YO=<binary> bash
+- The loans pass's ledgers (`tests/origins/facts/README.md`; CI job `yir-ledgers`: `tools` and
+  `lower` always run, the `facts` legs only while the repository variable `YO_CI_YIR_LEDGERS` is 1). `YO=<binary> bash
   scripts/yir-facts-gate.sh` checks every program of the three corpora under `YO_BORROW_FACTS` and compares
   the pass's rejections with the checker's against `DISAGREEMENTS.tsv` (`--ablation` for the rules each
-  program needs); `scripts/yir-lower-all.sh` adds up the builder's `[yir]` counts over `./src`, `./std` and the tests. Each
+  program needs); `scripts/yir-lower-all.sh` adds up the builder's `[yir]` counts over `./src`, `./std` and the tests, and with
+  `--pass` (the `lower` leg, a gate) fails where the pass alone rejects a body or has no verdict on one. Each
   keeps its logs under `OUT=<dir>`; the first takes `SHARD=i/n` and `JOBS=<n>`, and its comparison
   tool (`yir-facts-compare.py`) has a `--self-test`.
 
