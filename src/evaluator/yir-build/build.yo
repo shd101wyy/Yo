@@ -63,7 +63,7 @@
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, for_printing, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, measures_an_open_type, for_printing, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
@@ -1463,8 +1463,8 @@ _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensur
   })
 );
 /// Under what a built body whose locals are not closed is counted:
-/// "skipped: abstract trial" when a local's type names an open type
-/// variable, a binder bound to nothing, or a parameter's type an
+/// "skipped: abstract trial" when it measures an open type or a local's type
+/// names an open type variable, a binder bound to nothing, or a parameter's type an
 /// `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
 /// every open variable is an `Impl(...)` in a local that is no parameter
 /// and whose hidden type is not known yet (listed by the survey).
@@ -1473,6 +1473,7 @@ _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensur
 /// types the local before its own hidden type is known. The walk is
 /// `body_is_closed`'s: a hidden type is read for the variables it names.
 _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason : String))({
+  if(body.consts.iter().any({ body }(row) => measures_an_open_type(&row.kind, &body.future_instances)), return(String.from("skipped: abstract trial")));
   // The types to read, and the local each is found in.
   mut(work) := ArrayList(TypeValue).new();
   mut(from) := ArrayList(usize).new();
