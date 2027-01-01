@@ -328,6 +328,12 @@ candidates as code outside it, wherever the members stand: in `T2`'s impl for
 `Point`, `self.get_number()` is E0616, and `(Self <: T2).get_number(self)` is
 the member of that impl.
 
+A name that goes through a type parameter means the bound's member, whatever the
+type declares itself: under `where(T <: T1)`, `T.get_number(x)` and
+`x.get_number()` call `T1`'s on a `Point` too, and so do `Self.get_number(self)`
+and `self.get_number()` in a default of `T1`. A member of a supertrait of the
+bound is reached the same way.
+
 ## A trait as an interface: handlers and contracts
 
 A trait is also how a function takes a capability it has no type for: the

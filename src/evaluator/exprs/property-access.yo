@@ -76,7 +76,7 @@
 :: import("../values/impl.yo");
 { MethodEntry, get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
-{ note_trait_member_site, trait_of_member_site, all_member_entries, member_entry_of_trait } :: import("../types/trait-in-env.yo");
+{ note_trait_member_site, is_site_of_several_bounds, trait_of_member_site, all_member_entries, member_entry_of_trait } :: import("../types/trait-in-env.yo");
 // ---------------------------------------------------------------------------
 // Local helpers
 // ---------------------------------------------------------------------------
@@ -998,6 +998,27 @@ _member_of_noted_trait :: (fn(receiver : &TypeValue, label : &String, trait_ty :
 _function_of_bound :: (fn(receiver : &TypeValue, property_expr : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(m) => (is_function_type(&m.ty) && m.value.is_some()), .None => true))) -> (r : Option(MethodEntry)))(
   trait_of_member_site(&ast_expr_token(property_expr), &trait_of_default_in_progress(ctx), env).and_then({ receiver, property_expr, env }(t) => _member_of_noted_trait(receiver, &ast_expr_text(property_expr).*, &t, env)).filter(m => is_function_type(&m.ty))
 );
+/// Whether two of `bounds` declare a function `label`.
+_two_bounds_declare_function :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensures(!r || (bounds.len() > usize(1)))) -> (r : bool))({
+  (first : Option(String)) = .None;
+  for(
+    bounds,
+    t => match(
+      t,
+      Rc(.TraitT({ id, body })) => if(body.field_labels().index_of(label).is_some_and({ body }(at) => is_function_type(&body.field_types()(at))), {
+        match(
+          &first,
+          .Some(first_id) => if(first_id.* != id.*, return(true)),
+          .None => {
+            first = .Some(id.clone());
+          }
+        );
+      }),
+      _ => ()
+    )
+  );
+  false
+});
 /// What is known of the function `receiver.label` before the lookups by name.
 MemberAtHand :: enum(
   /// The type's own member, which hides every trait's.
@@ -2033,6 +2054,8 @@ _evaluate_property_access_node :: (
       .None => t_unit()
     );
     if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
+      // Left to the call, which knows the bounds and the arguments.
+      if(is_site_of_several_bounds(&ast_expr_token(&property_expr), &trait_of_default_in_progress(ctx)), return(.Ok(Rc.clone(expr.*))));
       match(
         _function_of_bound(&type_val_inner, &property_expr, &env, ctx),
         .Some(m) => {
@@ -2767,7 +2790,7 @@ _evaluate_property_access_node :: (
               st_fidx,
               .Some(st_fi) => {
                 st_ft := match(st_types.get(st_fi).cloned(), .Some(t) => t, .None => t_unit());
-                note_trait_member_site(&st_prop_tok, &st_trait, &env);
+                note_trait_member_site(&st_prop_tok, &st_trait, _two_bounds_declare_function(&candidate_traits, &st_prop_name), &env);
                 // For assoc-type fields (declared `Item : Type` etc.), every
                 // `Self.Output` must name
                 // ONE SomeType object. The stand-in for that per-field
