@@ -114,7 +114,7 @@
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_mentions_open_parameter, fn_trait_call_func_type, is_closure_capture_struct, type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
-{ type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
+{ type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings, ValueBindings, bound_value_text } :: import("../../types/type-key.yo");
 { fnv1a64, stable_func_id, debug_knob, trace_dispatch, trace_impl_origins, trace_warm, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int, stable_type_id_owner, trace_bind, line_of_row } :: import("../../utils.yo");
 { find_closure_fid_by_capture_struct_id, register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
@@ -1684,6 +1684,44 @@ _any_type_has_some_type :: (fn(tys : &ArrayList(TypeValue)) -> bool)({
   });
   false
 });
+/// Whether one of a trait's value arguments (`lookup_trait_value_args`) is open:
+/// a parameter whose value is not known.
+_has_open_value :: (fn(values : &ArrayList(String)) -> bool)(values.contains(&String.from(OPEN_VALUE_ARGUMENT)));
+/// The value arguments of the trait instance `ty` (`Cap(N)`), the parameters
+/// that `bound` gives a value written as that value.
+_trait_values_under :: (fn(ty : &TypeValue, bound : &ValueBindings, ensures(!bound.names.is_empty() || (r.len() == lookup_trait_value_args(&type_id_or_empty(ty)).len()))) -> (r : ArrayList(String)))({
+  id := type_id_or_empty(ty);
+  values := lookup_trait_value_args(&id);
+  args := lookup_trait_type_args(&id).unwrap_or(ArrayList(TypeValue).new());
+  out := ArrayList(String).new();
+  for(usize(0) .. values.len(), i => out.push(match(args.get(i), .Some(a) => bound_value_text(a, bound), .None => Option(String).None).unwrap_or(values(i).clone())));
+  out
+});
+/// The value parameters of `entry` that `values` (one per binder,
+/// `_matched_value`) gives a value.
+_value_bindings :: (fn(entry : &GenericImplEntry, values : &ArrayList(EvalValue), ensures(!values.is_empty() || r.names.is_empty())) -> (r : ValueBindings))({
+  mut(out) := no_value_bindings();
+  for(
+    usize(0) .. entry.forall_names.len(),
+    k => match(
+      _binder_value_text(values, k),
+      .Some(text) => {
+        out.names.push(entry.forall_names(k).clone());
+        out.texts.push(text);
+      },
+      .None => ()
+    )
+  );
+  out
+});
+/// What a match wrote in `env` for the value parameter `name`; unit for a type's.
+_matched_value :: (fn(env : &Environment, name : &String, ensures(match(&r, Rc(.IntLit(_) | .UnitVal) => true, _ => false))) -> (r : EvalValue))(
+  match(
+    get_variables_from_env(env, name).last(),
+    .Some(v) => match(v.*.*.value().get(usize(0)), .Some(Rc(.IntLit(raw))) => Rc.new(EvalValueNode.IntLit(raw.clone())), _ => Rc.new(EvalValueNode.UnitVal)),
+    .None => Rc.new(EvalValueNode.UnitVal)
+  )
+);
 /// Whether an argument of the parameterized trait `ty` names a type variable or
 /// an open value: `Tag(A)`, where `A` is a parameter.
 _trait_has_open_argument :: (fn(ty : &TypeValue, ensures(!r || !type_id_or_empty(ty).is_empty())) -> (r : bool))({
@@ -1691,7 +1729,7 @@ _trait_has_open_argument :: (fn(ty : &TypeValue, ensures(!r || !type_id_or_empty
   if(id.is_empty(), {
     return(false);
   });
-  (open : bool) = lookup_trait_value_args(&id).contains(&String.from(OPEN_VALUE_ARGUMENT));
+  (open : bool) = _has_open_value(&lookup_trait_value_args(&id));
   match(
     lookup_trait_type_args(&id),
     .Some(args) => for(
@@ -1735,6 +1773,11 @@ _is_marker_trait :: (fn(ty : &TypeValue) -> bool)(
 /// Clone)` answered true for an `X` without `Clone`
 /// (issues/fixed/a-conditional-clone-impl-answers-yes-for-a-type-argument-without-clone.md).
 _where_trait_mentions_no_forall :: (fn(ty : &TypeValue, foralls : &ArrayList(TypeValue)) -> bool)(
+  // A value argument that no member mentions (`Cap(N)`) names a binder too.
+  !_has_open_value(&lookup_trait_value_args(&type_id_or_empty(ty))) && _where_trait_names_none_of(ty, foralls)
+);
+/// `_where_trait_mentions_no_forall`, the open value arguments left aside.
+_where_trait_names_none_of :: (fn(ty : &TypeValue, foralls : &ArrayList(TypeValue), ensures(r || !foralls.is_empty() || !match(ty, Rc(.TraitT(..)) => true, _ => false))) -> (r : bool))(
   match(
     ty,
     Rc(.TraitT({ body : wf_fts_body, assoc_constraint_types : wf_acts })) => {
@@ -1749,11 +1792,7 @@ _where_trait_mentions_no_forall :: (fn(ty : &TypeValue, foralls : &ArrayList(Typ
         match(wf_acts.get(wf_j), .Some(t) => parts.push(t), .None => ());
       });
       // An argument that no member mentions (`Tag(A)`) names the binder too.
-      wf_id := type_id_or_empty(ty);
-      if(lookup_trait_value_args(&wf_id).contains(&String.from(OPEN_VALUE_ARGUMENT)), {
-        return(false);
-      });
-      match(lookup_trait_type_args(&wf_id), .Some(wf_args) => parts.extend(wf_args), .None => ());
+      match(lookup_trait_type_args(&type_id_or_empty(ty)), .Some(wf_args) => parts.extend(wf_args), .None => ());
       (wf_p : usize) = usize(0);
       while(wf_p < parts.len(), wf_p = (wf_p + usize(1)), {
         part := match(parts.get(wf_p).cloned(), .Some(t) => t, .None => t_unit());
@@ -2088,6 +2127,8 @@ _trait_arg_clauses_hold :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
   while((k < entry.forall_some_types.len()) && (k < bindings.len()), k = (k + usize(1)), {
     match(&entry.forall_some_types(k), Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &bindings(k)), _ => ());
   });
+  // Read before a clause's own matches write it.
+  values := _value_bindings(entry, &g_last_match_binding_vals.with(xs => xs.clone()));
   rec_somes := ArrayList(TypeValue).new();
   (r : usize) = usize(0);
   while(r < entry.forall_some_types.len(), r = (r + usize(1)), {
@@ -2103,7 +2144,7 @@ _trait_arg_clauses_hold :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
     subject := substitute(&mut s, &ws);
     if(!is_type_variable(&subject), {
       holds := cond(
-        !_where_trait_mentions_no_forall(&wt, &rec_somes) => _param_clause_holds(&subject, &wt, &s, env),
+        !_where_trait_mentions_no_forall(&wt, &rec_somes) => _param_clause_holds(&subject, &wt, &s, &values, env),
         recovered.contains(&ws_name) => match(
           g_type_implements_trait_full_fn,
           .Some(f) => {
@@ -2391,6 +2432,11 @@ try_match_generic_impl :: (
       pwi = (pwi + usize(1));
     });
   };
+  matched_values := ArrayList(EvalValue).new();
+  if(entry.where_constraint_traits.iter().any(t => _has_open_value(&lookup_trait_value_args(&type_id_or_empty(t)))), {
+    for(&entry.forall_names, n => matched_values.push(_matched_value(&match_env, n)));
+  });
+  value_bindings := _value_bindings(entry, &matched_values);
   // The binders the receiver does not fix.
   left_open := ArrayList(TypeValue).new();
   for(usize(0) .. n_forall, i => if(pre_where_bindings(i).is_none(), left_open.push(Rc.clone(entry.forall_some_types(i)))));
@@ -2418,9 +2464,13 @@ try_match_generic_impl :: (
             // the receiver does not fix (`C <: Feed(R)`) binds it, and is not
             // judged here.
             wcj_judged := (_is_marker_trait(&wcj_trait) || _where_trait_mentions_no_forall(&wcj_trait, &entry.forall_some_types));
+            // A clause over a number (`G <: Cap(N)`) is stored with the number
+            // open, which `wcj_f` takes for any: the substituted one decides,
+            // where the receiver fixes the number.
+            wcj_of_number := (_has_open_value(&lookup_trait_value_args(&type_id_or_empty(&wcj_trait))) && !_has_open_value(&_trait_values_under(&wcj_trait, &value_bindings)));
             wcj_enforced := (
               ((enforce_all_where || _is_blanket_receiver_pattern(&entry.receiver_type_pattern)) && wcj_judged)
-              || (enforce_all_where && !type_mentions_some_type(&wcj_bound) && _where_trait_mentions_no_forall(&wcj_trait, &left_open))
+              || (enforce_all_where && !type_mentions_some_type(&wcj_bound) && (_where_trait_mentions_no_forall(&wcj_trait, &left_open) || (wcj_of_number && _where_trait_names_none_of(&wcj_trait, &left_open))))
               || is_some_type(&entry.receiver_type_pattern)
             );
             // Lazy impls (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): the
@@ -2443,8 +2493,8 @@ try_match_generic_impl :: (
             // binder, which no type implements by id; it is judged with the
             // bindings substituted (`_param_clause_holds`)
             // (issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md).
-            if(!wcj_impl && wcj_enforced && !_where_trait_mentions_no_forall(&wcj_trait, &entry.forall_some_types), {
-              wcj_impl = _param_clause_holds(&wcj_bound, &wcj_trait, &_forall_substitution(entry, &pre_where_bindings, &match_env, unify_base - usize(1)), &match_env);
+            if((!wcj_impl || wcj_of_number) && wcj_enforced && !_where_trait_mentions_no_forall(&wcj_trait, &entry.forall_some_types), {
+              wcj_impl = _param_clause_holds(&wcj_bound, &wcj_trait, &_forall_substitution(entry, &pre_where_bindings, &match_env, unify_base - usize(1)), &value_bindings, &match_env);
             });
             if(!wcj_impl && wcj_enforced, {
               wc_ok = false;
@@ -2473,24 +2523,7 @@ try_match_generic_impl :: (
     // VALUE side-channel (see g_last_match_binding_vals): a value binder's
     // IntLit lives on the env var the synthesizer bound; record it
     // index-aligned with `bindings`.
-    (fa_val2 : EvalValue) = Rc.new(EvalValueNode.UnitVal);
-    {
-      fv_vars := get_variables_from_env(&match_env, &fa_name2);
-      if(fv_vars.len() > usize(0), {
-        match(
-          fv_vars.last().cloned(),
-          .Some(fv_var) => match(
-            fv_var.*.value().get(usize(0)),
-            .Some(Rc(.IntLit(fv_raw))) => {
-              fa_val2 = Rc.new(EvalValueNode.IntLit(fv_raw.clone()));
-            },
-            .Some(_) => (),
-            .None => ()
-          ),
-          .None => ()
-        );
-      });
-    };
+    fa_val2 := _matched_value(&match_env, &fa_name2);
     match(
       _pre_where_or_resolve(&entry.forall_some_types, &pre_where_bindings, &match_env, &fa_some2, &fa_name2, unify_base - usize(1)),
       .Some(t) => {
@@ -3769,7 +3802,7 @@ _claim_absent :: (fn(subject : &TypeValue, trait_ty : &TypeValue, renamed : &Sub
     c_env := snapshot_env(env);
     c_env.push_frame(false);
     holds := match(g_type_implements_trait_full_fn, .Some(f) => f(subject, trait_ty, &c_env), .None => true);
-    if(!holds && !_param_clause_holds(subject, trait_ty, &s, env), {
+    if(!holds && !_param_clause_holds(subject, trait_ty, &s, &no_value_bindings(), env), {
       mut(asked) := claim;
       asked.any = true;
       out.push(asked);
@@ -3982,17 +4015,18 @@ _bindings_substitution :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(T
   out
 });
 /// Whether `bound` implements the where-clause trait `clause` with the impl's
-/// binders substituted (`subst`): an impl of the same base trait for `bound`,
+/// binders substituted (`subst`, and `values` for its value parameters): an impl of the same base trait for `bound`,
 /// concrete or generic, whose members agree with the substituted ones, as
 /// `_trait_instances_agree` judges a generic impl's own trait against a
 /// concrete instance. A `Dyn` implements the instances it lists
 /// (`_dyn_lists_trait_instance`).
-_param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Substitution, env : &Environment) -> bool)({
+_param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Substitution, values : &ValueBindings, env : &Environment) -> bool)({
   if(g_param_clause_depth >= usize(8), {
     note_question_cut();
     return(false);
   });
   mut(s_w) := _subst_clone(subst);
+  for(usize(0) .. values.names.len(), i => match(parse_raw_int(&values.texts(i)), .Some(n) => if(n >= i64(0), subst_add_len_var(&mut s_w, &values.names(i), usize(n))), .None => ()));
   wanted := substitute(&mut s_w, clause);
   if(get_all_some_types(&wanted).len() > usize(0), {
     return(false);
@@ -4005,7 +4039,7 @@ _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Sub
     return(true);
   });
   wanted_args := _trait_args_under(clause, subst);
-  wanted_values := lookup_trait_value_args(&type_id_or_empty(clause));
+  wanted_values := _trait_values_under(clause, values);
   (out : bool) = false;
   (ci : usize) = usize(0);
   while((ci < g_concrete_trait_impls.with(_c_len_5)) && !out, ci = (ci + usize(1)), {
@@ -4026,7 +4060,7 @@ _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Sub
       ge := bucket(bi).clone();
       match(
         try_match_generic_impl(bound, ge.as_ref(), env, true),
-        .Some(ge_b) => if(_trait_instances_agree(ge.as_ref(), &ge_b, &wanted) && _trait_arguments_agree(&_trait_args_under(&ge.*.trait_type, &_bindings_substitution(ge.as_ref(), &ge_b)), &lookup_trait_value_args(&type_id_or_empty(&ge.*.trait_type)), &wanted_args, &wanted_values), {
+        .Some(ge_b) => if(_trait_instances_agree(ge.as_ref(), &ge_b, &wanted) && _trait_arguments_agree(&_trait_args_under(&ge.*.trait_type, &_bindings_substitution(ge.as_ref(), &ge_b)), &_trait_values_under(&ge.*.trait_type, &_value_bindings(ge.as_ref(), &g_last_match_binding_vals.with(xs => xs.clone()))), &wanted_args, &wanted_values), {
           out = true;
         }),
         .None => ()
@@ -5481,7 +5515,7 @@ _drop_where_failed_candidates :: (
               while(bj < bs.len(), bj = (bj + usize(1)), {
                 opt.push(bs.get(bj).cloned());
               });
-              first_failed_impl_where(en.as_ref(), &opt, env).is_some()
+              first_failed_impl_where(en.as_ref(), &opt, &no_value_bindings(), env).is_some()
             }
           ),
           .None => false
@@ -5524,7 +5558,7 @@ impls_excluded_by_where :: (fn(ty : &TypeValue, name : &String, env : &Environme
             given := ArrayList(Option(TypeValue)).new();
             for(&bound, b => given.push(Option(TypeValue).Some(Rc.clone(b.*))));
             match(
-              first_failed_impl_where(entry.*.as_ref(), &given, env),
+              first_failed_impl_where(entry.*.as_ref(), &given, &_value_bindings(entry.*.as_ref(), &g_last_match_binding_vals.with(xs => xs.clone())), env),
               .Some((binder, its_type, wanted)) => lines.push(`${if(entry.*.*.site.starts_with("auto-generated://"), String.from("the derived impl"), `the impl at ${entry.*.*.site}`)} has it only for \`where(${binder} <: ${trait_written_text(&wanted, &ArrayList(String).new())})\`, which ${type_to_string(&its_type)} does not meet`),
               .None => ()
             );
@@ -13212,9 +13246,10 @@ _binding_through_resolution :: (fn(b : &TypeValue) -> TypeValue)({
 /// open) fails, judged as `try_match_generic_impl` judges a constructed
 /// receiver's clauses under `enforce_all_where`: a marker bound, one whose
 /// trait mentions none of the impl's binders, or, where every binder is bound to
-/// a type without type variables, one that names them (`T <: Eq(T)`). `(binder,
-/// its binding, the trait)`; `.None` when every judged clause holds.
-first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(Option(TypeValue)), env : &Environment) -> Option(Tuple(String, TypeValue, TypeValue)))({
+/// a type without type variables, one that names them (`T <: Eq(T)`). `values`:
+/// what is known of the value binders; a clause over another is not judged.
+/// `(binder, its binding, the trait)`; `.None` when every judged clause holds.
+first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(Option(TypeValue)), values : &ValueBindings, env : &Environment) -> Option(Tuple(String, TypeValue, TypeValue)))({
   known := ArrayList(TypeValue).new();
   for(bindings, b => match(b, .Some(t) => if(!type_mentions_some_type(t), known.push(Rc.clone(t))), .None => ()));
   all_known := (known.len() == entry.forall_some_types.len());
@@ -13234,7 +13269,8 @@ first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
               (w_env : Environment) = snapshot_env(env);
               w_env.push_frame(false);
               judged_as_stored := (_is_marker_trait(&w_trait) || _where_trait_mentions_no_forall(&w_trait, &entry.forall_some_types));
-              if(!f(&bound, &w_trait, &w_env) && (judged_as_stored || (all_known && !_param_clause_holds(&bound, &w_trait, &_bindings_substitution(entry, &known), env))), {
+              of_number := (_has_open_value(&lookup_trait_value_args(&type_id_or_empty(&w_trait))) && !_has_open_value(&_trait_values_under(&w_trait, values)));
+              if((!f(&bound, &w_trait, &w_env) || of_number) && (judged_as_stored || (all_known && !_param_clause_holds(&bound, &w_trait, &_bindings_substitution(entry, &known), values, env))), {
                 return(Option(Tuple(String, TypeValue, TypeValue)).Some((w_name, bound, w_trait)));
               });
             },
