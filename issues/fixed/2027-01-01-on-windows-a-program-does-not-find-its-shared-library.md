@@ -21,11 +21,10 @@ On Linux and macOS the library's directory travels with the program as an rpath 
 `src/build-runner.yo`). Windows has none. It looks in the program's own directory, in the system's and in `PATH`, and the library lies
 in `lib/` beside `bin/`.
 
-## Way around
+`-1` stood for a program that ended by a signal, and Windows' code for a library that is not found counts as one.
 
-Put the `lib` directory on `PATH`, or copy the `.dll` beside the program.
+## Fix
 
-## To do
-
-Put a copy of each linked `.dll` beside the program when it is built, so that it also runs without `yo build run`, and say why a program
-did not start in place of `-1`.
+`yo build` puts a copy of each linked `.dll` beside the program (`_bring_dlls`), so the program also starts without `yo build run`. A
+program that a signal ended is said to be: `Executable was ended by signal 11`. Test: the CLI case `build-shared-library`, run on
+Windows by `backend-llvm.yml`.

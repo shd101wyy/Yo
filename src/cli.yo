@@ -5044,6 +5044,10 @@ _write_depfile :: (
     match(e.await(write_string(Path.new(owned_path.as_str()), body.as_str(), e)), .Ok(v) => .Ok(v), .Err(err) => return(.Err(dyn(Box.new(err)))))
   })
 });
+/// What a library in several units is compiled with: a function of its own that
+/// two units need is no `static`, and neither is it one of the library's exports
+/// (issues/fixed/2027-01-01-a-dll-built-through-llvm-exports-the-runtime-as-well.md).
+HIDDEN_BY_DEFAULT :: "-fvisibility=hidden";
 /// Run the `compile` subcommand.
 /// Phase 4 (§7 step 1) gate — the 47-stub experiment re-run as a command
 /// (hidden debug surface, not in `--help`): compile the input TWICE in this
@@ -8254,6 +8258,7 @@ run_compile :: (
     obj_path := `${output}.o`;
     chunk_compile_flags = _program_flags(&unit_flags, &link_only_sources);
     if(!is_target_windows(&target), chunk_compile_flags.push(String.from("-fPIC")));
+    chunk_compile_flags.push(HIDDEN_BY_DEFAULT.to_owned());
     cmd.arg("-c");
     if(!is_target_windows(&target), {
       cmd.arg("-fPIC");
@@ -8349,6 +8354,7 @@ run_compile :: (
         });
         rfi = (rfi + usize(1));
       });
+      if(shared_library, chunk_compile_flags.push(HIDDEN_BY_DEFAULT.to_owned()));
       (cci : usize) = usize(0);
       while(cci < chunk_c_files.len(), {
         match(
