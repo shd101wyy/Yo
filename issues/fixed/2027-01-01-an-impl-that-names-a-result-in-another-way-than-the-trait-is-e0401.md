@@ -1,6 +1,6 @@
 # An impl with clauses of its own that names a result or a parameter in another way than the trait is E0401
 
-**Severity:** S3: a valid program is refused, with a message about the trait's text that does not name the impl.
+**Severity:** S2: a valid program is refused, with a message about the trait's text that does not name the impl.
 
 **Status:** FIXED 2027-01-01 (v0.2.100). Found by the prover's fourth reader.
 

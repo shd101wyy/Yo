@@ -7,18 +7,17 @@
 //!
 //! ## Why iterative
 //!
-//! Nesting in a pattern is unbounded (`((((a))))`), and a recursive-descent
-//! parser turns that into unbounded native stack. `parse` keeps an explicit
-//! `ArrayList(ParseFrame)` instead: `(` pushes the enclosing frame and starts a
-//! fresh one, `)` pops and folds the finished group into its parent's current
-//! sequence. So pattern depth costs heap, not stack, and a deeply nested
-//! pattern from untrusted input cannot overflow.
+//! `parse` keeps an explicit `ArrayList(ParseFrame)`: `(` pushes the enclosing
+//! frame and starts a fresh one, `)` pops and folds the finished group into its
+//! parent's current sequence. So the parser takes no stack for the depth of a
+//! pattern. The compiler does, and so does the drop of the tree: groups nest at
+//! most 128 deep, and a deeper pattern is `RegexError.NestedTooDeep`.
 //!
 //! Alternation is handled by the same frames rather than by precedence: `|`
 //! closes the current sequence into the frame's `alternatives` list and starts
-//! a new one, and the frame is folded into right-nested binary
-//! `RegexNode.alternation` nodes when it closes. That is why `a|b|c` becomes
-//! `alternation(a, alternation(b, c))` and not a three-child node.
+//! a new one, and the frame is folded into binary `RegexNode.alternation` nodes
+//! when it closes: neighbours in pairs, so a list of 10,000 words is a tree 14
+//! levels deep.
 //!
 //! Positions are BYTE offsets into the pattern throughout — `_pos` indexes
 //! `_bytes` — and every `RegexError` reports one. Bytes outside ASCII are
@@ -40,6 +39,9 @@
 { unicode_property_ranges } :: import("./unicode.yo");
 { RegexError } :: import("./error.yo");
 utf8 :: import("../encoding/utf8.yo");
+/// How deep groups may nest: the compiler calls itself for each level, and the
+/// smallest stack it runs on is a thread's 2 MiB.
+_MAX_DEPTH :: usize(128);
 /// One suspended enclosing context, pushed on `(` and popped on `)`.
 ///
 /// Everything about a group EXCEPT its contents: the alternation state of the
@@ -750,13 +752,25 @@ impl(
       true => ()
     );
     alts.push(seq.clone());
-    mut(result) := self._make_sequence(&alts(usize(0)));
-    mut(i) := usize(1);
-    while(i < alts.len(), i = (i + usize(1)), {
-      right := self._make_sequence(&alts(i));
-      result = RegexNode.alternation(result, right);
+    mut(nodes) := ArrayList(RegexNode).new();
+    for(alts.iter(), branch => nodes.push(self._make_sequence(branch)));
+    while(nodes.len() > usize(1), {
+      mut(pairs) := ArrayList(RegexNode).new();
+      mut(left) := Option(RegexNode).None;
+      for(nodes, node => {
+        left = match(
+          left,
+          .Some(l) => {
+            pairs.push(RegexNode.alternation(l, node));
+            Option(RegexNode).None
+          },
+          .None => Option(RegexNode).Some(node)
+        );
+      });
+      match(left, .Some(l) => pairs.push(l), .None => ());
+      nodes = pairs;
     });
-    result
+    nodes.pop().unwrap()
   }),
   /// Parse the whole pattern into an AST, or report the first fault.
   ///
@@ -795,6 +809,9 @@ impl(
       cond(
         (b == u8(40)) => {
           // '(' — open group
+          if(stack.len() == _MAX_DEPTH, {
+            return(.Err(RegexError.NestedTooDeep(_MAX_DEPTH, self._pos)));
+          });
           self._pos = (self._pos + usize(1));
           stack.push(
             ParseFrame(
