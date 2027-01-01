@@ -524,6 +524,8 @@ export(main);
 - `with_lock(body, io)` runs a plain closure under the lock, and
   `with_lock_async(section, io)` a future. Both release the lock however the
   section ends: an early `return`, a failed `try`, an abort.
+- The closure of `with_lock` has the value to itself: `get`, `set` and `unlock` on the
+  same mutex panic until it returns. Write through the `&mut T` that it is given.
 - `lock(io)` and `unlock()` are the two halves for a section that no single scope
   holds. Nothing releases the lock if you forget `unlock`.
 - The lock goes to the waiting tasks in the order they came. `try_lock()` does not

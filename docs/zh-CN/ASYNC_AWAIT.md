@@ -487,6 +487,7 @@ export(main);
 
 - `with_lock(body, io)` 在锁内运行一个普通闭包，`with_lock_async(section, io)` 在锁内运行一个 future。无论这一段如何结束
   （提前 `return`、`try` 失败、被中止），两者都会释放锁。
+- `with_lock` 的闭包独占该值：在它返回之前，对同一把互斥锁调用 `get`、`set` 或 `unlock` 都会 panic。请通过传给它的 `&mut T` 写入。
 - `lock(io)` 和 `unlock()` 是分开的两半，用于没有单一作用域的情形。忘了 `unlock`，锁就一直不释放。
 - 锁按到达的先后交给等待的任务。`try_lock()` 不等待。
 - 当 `T` 是 `Send` 时，不同线程的事件循环上的任务可以共用一个 `Mutex(T)`。
