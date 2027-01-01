@@ -231,7 +231,7 @@
   flush_stdout
 } :: import("./diagnostics.yo");
 { set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
-{ set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
+{ set_generic_bounds_check, gbc_is_duck_binder, set_mut_repairs_collect } :: import("./evaluator/utils.yo");
 { get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
 { empty_value_cell } :: import("./value.yo");
 { set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
@@ -3319,6 +3319,12 @@ run_fix :: (
     return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
   try(_index_std_exports(std_path.clone(), io));
+  set_mut_repairs_collect(true);
+  // The files asked for, by where they are: a repair names its module.
+  targets := HashMap(String, String).new();
+  for(&files, f => {
+    targets.insert(module_fs_path(&mm_resolve_entry_abs(f.clone(), std_path.clone())), f.clone());
+  });
   (total_applied : usize) = usize(0);
   (pass : usize) = usize(0);
   (progress : bool) = true;
@@ -3395,32 +3401,46 @@ run_fix :: (
           ddj = (ddj + usize(1));
         });
       });
-      pending := ArrayList(_PendingFix).new();
+      // The repairs, one group a file: an evaluation reports the sites of the
+      // modules it imports too, and every one of them that was asked for is
+      // repaired now.
+      paths := ArrayList(String).new();
+      mut(groups) := ArrayList(ArrayList(_PendingFix)).new();
       // One entry per repair (its first span), for the report and the count:
       // a rename's `also_at` edits belong to the one repair.
       announced := ArrayList(_PendingFix).new();
+      announced_in := ArrayList(String).new();
       (dj : usize) = usize(0);
       while(dj < diags.len(), {
         match(
           diags.get(dj).cloned(),
           .Some(d) => match(
             &d.repair,
-            .Some(r) => if(r.span.path == file, {
-              pending.push(
-                _PendingFix(
-                  row : r.span.row,
-                  col : r.span.col,
-                  len : r.span.len,
-                  replacement : r.replacement.clone(),
-                  description : r.description.clone()
-                )
+            .Some(r) => {
+              target := if(r.span.path == file, Option(String).Some(file.clone()), targets.get(module_fs_path(&r.span.path)).cloned());
+              match(
+                target,
+                .Some(tf) => {
+                  (gi : usize) = usize(0);
+                  while((gi < paths.len()) && !(paths(gi) == tf), gi = (gi + usize(1)), ());
+                  if(gi == paths.len(), {
+                    paths.push(tf.clone());
+                    groups.push(ArrayList(_PendingFix).new());
+                  });
+                  // Two writes of one binding carry the same repair: one edit.
+                  if(!groups(gi).iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
+                    groups(gi).push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced_in.push(tf.clone());
+                    // A rename's other edits (E0407): the uses of the binder.
+                    for(&r.also_at, sp => {
+                      groups(gi).push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    });
+                  });
+                },
+                .None => ()
               );
-              announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              // A rename's other edits (E0407): the uses of the binder.
-              for(&r.also_at, sp => {
-                pending.push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              });
-            }),
+            },
             .None => ()
           ),
           .None => ()
@@ -3431,7 +3451,7 @@ run_fix :: (
       while(pi < announced.len(), {
         match(
           announced.get(pi).cloned(),
-          .Some(p) => println(`fix: ${file}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
+          .Some(p) => println(`fix: ${announced_in(pi)}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
         pi = (pi + usize(1));
@@ -3448,38 +3468,44 @@ run_fix :: (
       // error; issues/fixed/evaluator-diagnostics-are-flattened-to-strings-before-the-typed-stash.md).
       // Both paths are pinned: fix-applies-an-evaluator-rename asserts the
       // repair lands, fix-says-what-it-cannot-repair asserts this message.
-      if(pending.len() == usize(0), {
+      if(paths.len() == usize(0), {
         println(
           `fix: ${file} has errors, but no machine-applicable repair was available — run \`yo check ${file}\` for the diagnostics`
         );
       });
-      if(!dry_run && (pending.len() > usize(0)), {
-        n_applied := try(_apply_fixes_to_file(file.clone(), &mut pending, io));
+      (wi : usize) = usize(0);
+      while(!dry_run && (wi < paths.len()), wi = (wi + usize(1)), {
+        target := paths(wi).clone();
+        mut(pending) := groups(wi).clone();
+        n_applied := try(_apply_fixes_to_file(target.clone(), &mut pending, io));
         if(n_applied > usize(0), {
-          total_applied = (total_applied + announced.len());
           progress = true;
           // The bytes changed, so this module and everything that imported it
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
           mm_invalidate_document(
-            module_fs_path(&mm_resolve_entry_abs(file.clone(), std_path.clone()))
+            module_fs_path(&mm_resolve_entry_abs(target.clone(), std_path.clone()))
           );
           // A parse-error repair can leave the file failing to parse at
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
-          if(_parse_or_none(&fixed_src, &file).is_some(), {
+          fixed_src := source_text(try(io.await(read(Path.new(target.as_str()), io))));
+          if(_parse_or_none(&fixed_src, &target).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
             fmt_argv.push(String.from("fmt"));
-            fmt_argv.push(file.clone());
+            fmt_argv.push(target.clone());
             try(run_fmt(&fmt_argv, io));
           });
         });
       });
+      if(!dry_run, {
+        total_applied = (total_applied + announced.len());
+      });
     });
   });
+  set_mut_repairs_collect(false);
   cond(
     dry_run => println(`fix: dry run — nothing written`),
     (total_applied == usize(0)) => println(`fix: no repairs applied`),
