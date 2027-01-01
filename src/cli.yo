@@ -206,7 +206,7 @@
 { record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
 { coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
 { E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
-{ Diagnostic, Span, Severity } :: import("./diagnostics.yo");
+{ Diagnostic, Span, Severity, set_repairs_collected } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 { reject_batch_test_values } :: import("./evaluator/test-body.yo");
 {
@@ -229,7 +229,7 @@
   flush_stdout
 } :: import("./diagnostics.yo");
 { set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
-{ set_generic_bounds_check, gbc_is_duck_binder, set_mut_repairs_collect } :: import("./evaluator/utils.yo");
+{ set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
 { get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
 { empty_value_cell } :: import("./value.yo");
 { set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
@@ -3476,7 +3476,7 @@ run_fix :: (
     return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
   try(_index_std_exports(std_path.clone(), io));
-  set_mut_repairs_collect(true);
+  _ := set_repairs_collected(true);
   // The files asked for, by where they are: a repair names its module.
   targets := HashMap(String, String).new();
   for(&files, f => {
@@ -3492,7 +3492,10 @@ run_fix :: (
   (still_failing : usize) = usize(0);
   // The files that did not evaluate in the last pass.
   failing := HashSet(String).new();
-  while(progress && (pass < usize(10)), {
+  // Each text that a pass read of a file it rewrote. A pass that gives a file one of
+  // them again goes round, and its repairs are no progress.
+  read_texts := HashSet(String).new();
+  while(progress, {
     progress = false;
     pass = (pass + usize(1));
     still_failing = usize(0);
@@ -3638,9 +3641,9 @@ run_fix :: (
       while(!dry_run && (wi < paths.len()), wi = (wi + usize(1)), {
         target := paths(wi).clone();
         mut(pending) := groups(wi).clone();
+        _ := read_texts.insert(`${target}:${sha256_hex(&try(io.await(read(Path.new(target.as_str()), io))))}`);
         n_applied := try(_apply_fixes_to_file(target.clone(), &mut pending, io));
         if(n_applied > usize(0), {
-          progress = true;
           // The bytes changed, so this module and everything that imported it
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
@@ -3659,6 +3662,9 @@ run_fix :: (
             fmt_argv.push(target.clone());
             try(run_fmt(&fmt_argv, io));
           });
+          if(!read_texts.contains(&`${target}:${sha256_hex(&try(io.await(read(Path.new(target.as_str()), io))))}`), {
+            progress = true;
+          });
         });
       });
       if(!dry_run, {
@@ -3666,7 +3672,7 @@ run_fix :: (
       });
     });
   });
-  set_mut_repairs_collect(false);
+  _ := set_repairs_collected(false);
   // Unused imports go last, and only from a file that evaluates: in one that
   // does not, a name may look unused because its use is what is wrong.
   clean := ArrayList(String).new();
@@ -14515,8 +14521,8 @@ Apply the mechanical repairs the compiler already computed. A repair is
 attached to a diagnostic only when exactly ONE edit fixes it, so 'fix' never
 guesses between alternatives; '--error-format json' carries the same repair
 as a structured field. Evaluation stops at the first error in a file, so fix
-re-runs until a pass changes nothing (at most 10 passes), formatting each
-file it rewrites.
+re-runs until a pass changes nothing, formatting each file it rewrites. It
+repairs the bodies of tests too.
 
 Options:
   --exclude <path>          Exclude a directory/file (repeatable)
@@ -14595,7 +14601,7 @@ Examples:
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
 才会附带修复方案，因此 'fix' 从不在多种候选之间猜测；'--error-format json'
 也会以结构化字段携带同一修复。求值在每个文件的第一个错误处停止，因此 fix 会
-反复运行直到某一轮没有任何改动（最多 10 轮），并对它改写过的文件执行格式化。
+反复运行直到某一轮没有任何改动，并对它改写过的文件执行格式化。测试体也会被修复。
 
 选项：
   --exclude <path>          排除目录/文件（可重复）
