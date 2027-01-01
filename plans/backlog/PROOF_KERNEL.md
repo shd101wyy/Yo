@@ -893,16 +893,94 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > 2. **A write to a local that was lent** may change what a reference that a callee returned points at (`_forget_made`). A
 >    reference that the function was handed cannot name the local.
 > 3. **A write through a raw pointer** may change all of these and every local whose address left (`forget_raw`).
-> 4. **A call that is not followed is a write as in 3 when it may make one.** It may, unless every body it can enter is at
->    hand and none of them writes through a raw pointer or to a `mut` global, makes a `&mut` of what one points at, drops a value with glue,
->    calls through a function value, a closure or a `Dyn`, calls an `extern` function, holds `asm` or suspends
->    (`_may_write_raw`). A `drop` with glue may too. Which value holds the pointer does not matter: it may lie in a private
->    field, in a `mut` global or in a capture.
+> 4. **A call that is not followed is a write as in 3, unless it is shown to write only what its arguments lent it**
+>    (`_may_write_raw`). It is shown when every body it can enter is at hand and every statement of those bodies is one that the table
+>    below lets through. The table lists what is harmless, and all else counts as a write as in 3 (v0.2.99; until then the list was one of
+>    writes, and a `&mut` that was copied out of memory was not on it:
+>    [the S1](../../issues/fixed/2027-01-01-a-check-is-proved-over-a-callee-that-copies-a-mut-reference-out-of-memory.md)).
+>    Which value holds the pointer does not matter: it may lie in a private field, in a `mut` global or in a capture. A `drop` with glue that stands in the
+>    walked body is a call too.
 > 5. **A `&mut` that a callee returned may have been made of a raw pointer**, so a write through it is a write as in 3.
 > 6. **The head of a loop** forgets what 1 to 5 say of any statement in it.
 >
-> So a proof trusts `unsafe(...)` for nothing about which names are one place. `tests/prove-yir/aliases.yo` and
-> `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
+> **What a call may do and still write only what it was lent** (rule 4; `_writes_only_lent` in `gen.yo`). Call a place *lent* when it is a part of a
+> parameter or of a local that the body made, or lies behind a `&mut` in one: its path has no step through a raw pointer, through a `&` or through memory
+> that a value owns, it begins in no global and no capture record, and no step reads a union. A type *lends* when a value of it may hold a `&mut`, a closure or a `Dyn`
+> (`reach_of`; a type that is not listed there lends).
+>
+> | A statement | is let through when |
+> | --- | --- |
+> | an assignment | the place it writes is lent, and its right side is let through |
+> | `ref &mut` | the place is lent |
+> | `ref &`, `addr_of`, `len`, `discriminant` | always. A pointer is only an address: a write through one has a raw step, wherever it stands |
+> | a value that is copied or moved: on its own, into an aggregate, as an argument, into a conversion | its type does not lend, or it comes out of a lent place, one that a `Box` or a handle in a lent place owns included. A constant always: it was made before the program ran and holds no address of a place in it |
+> | an operator | its result does not lend. The one that makes a slice reference of an address and a length does not pass, all-zero bytes do |
+> | a conversion | its result does not lend; or its operand does and it is one of the four that turn a pointer to a value into one to a view of the same value (`unsize`, and the three of a `Dyn`) |
+> | a call of a function | its arguments are let through and so is every statement of its body, which is asked for in the same way. A function without a body does not pass |
+> | an aggregate | it is a value where it stands. A literal of a counted (`ref`) type and a future of a function value are blocks of an allocator, which may be the program's |
+> | a call of the run time | it is one of two (`_runtime_is_quiet`; the table "The run time" below) |
+> | any statement | it names no `thread_local` and no name of C's, in whatever way, and loads or stores no value of a type that only C knows (`_runs_unseen`; "Names that run code" and "Other threads" below). This comes before all other rows |
+> | a call through a function value, a closure or a `Dyn`; `asm`; `suspend`; what the lowering left in the tree | never |
+> | `drop` | the type has no destructor to run |
+> | `storage_dead`, `read`, `check`, a branch, a jump, `return` | always |
+>
+> *Why.* Follow the run of such a call, with every call that it makes. The claim: each `&mut` in a local of one of its frames was reachable from an argument of
+> the first call when it began, or names a local of one of these frames or memory that was allocated since. It holds at the start, and each row keeps it. A `&mut` gets into a local in three ways: it is made by
+> `ref &mut`, whose place is lent, so it names a part of a frame or of what an earlier `&mut` names; or it is a part of a value that is read,
+> which came from such a place; or an operator, a conversion or the run time made it, which the rows leave out but for a conversion to a view, and that names what its operand named. A callee's parameters get values that were let through, and its
+> result is a value of a frame. Now take a write. Its place is lent, so it is a part of a frame, or it lies behind a `&mut`, which the claim speaks of. A place that is neither was not
+> written. What the arguments lent is forgotten at the call in any case (`hand_over`), and so is what they own (rule 1).
+>
+> The claim uses no promise about names, since the table asks the statements and no type, but for `lends`, whose answer rests on the types of the fields.
+> No promise about when a borrow ended is used either: the writers of `tests/prove-yir/moved-loans.yo` all write through a `&mut` whose borrow had ended.
+>
+> **The run time: what each of its functions does in C, and why it passes or not** (rule 4; found by a reader on 2027-01-01). A name in YIR says nothing of the C behind
+> it. A statement calls the program in three places that it does not show: an *allocator* (the one given as `alloc : .Some(a)`, or the root module's `global_allocator`), and the
+> *destructor* of what a counted cell holds, and the *initializer* of a `thread_local`. They are the program's code and may write any place whose address was ever taken.
+>
+> | Run-time function | The C, and what it calls | Passes |
+> | --- | --- | --- |
+> | `cell-new`, `atomic-cell-new` | `__yo_new_<T>`: `__yo_rc_alloc_in`, which calls `alloc` of the given allocator, or `__yo_malloc`, which is `__yo_ga_alloc` and so the root module's `alloc` when there is one. Then it fills the new block | no |
+> | `rc-decr`, `rc-decr-atomic` | `__yo_decr_rc`, `__yo_decr_rc_atomic`, for a `Dyn` `__yo_dyn_release`. At the last count: `__yo_dispose_dispatch`, which is the destructor, and `__yo_rc_free`, which calls `free` of the allocator that placed the block. The atomic one is an acquire, too | no |
+> | `rc-incr`, `rc-incr-atomic` | adds one to the word of the count behind the address it is given, for a `Dyn` by its table (`__yo_dyn_retain`). It calls nothing, but it is a write through an address, and `unsafe` code may give it any | no |
+> | `rc-forget-payload` | sets the word of the type to 0 behind the address it is given | no |
+> | `gen-next`, `gen-drop`, `coro-resume`, `future-start` | run or end a body of the program | no |
+> | `getrandom`, `arc4random_buf`, `BCryptGenRandom`, `getentropy` | the system fills the buffer whose address it is given | no |
+> | `va-start` | writes the list it is given | no |
+> | `panic` | prints its message and calls `abort`. It does not return, so no state is after it | yes |
+> | `ms-sleep` | `usleep`, on Windows `Sleep`. It calls nothing, but a signal handler may run in it | no |
+> | `errno` | reads `errno`, the thread's own | yes |
+>
+> What other statements do in C was read in the same way (`src/codegen/yir/values.yo`, `casts.yo`, `ops.yo`). Two more allocate: the literal of a counted type (`_counted`), and a future of a function
+> value. The conversions of a `Dyn` read its table and call `payload_of`, which the compiler makes and which computes an address. A `drop` calls the destructor and the free (`has_drop_glue`,
+> the question by which the drop is printed). The rest are loads, stores and operators.
+>
+> **Names that run code** (by the same reader). In C a use of a `thread_local` is `(*<name>__tl_get())`, which runs the initializer when this thread uses it first, whatever the use is: a read, a write, a
+> `ref`, an `addr_of`, an operand of a check. A name of C's is written into the C as it is, and the preprocessor reads it first: it may be a macro that calls a function (`errno` and `stdout` are such in some C libraries). `_runs_unseen` asks for
+> every place that the statement touches (`stmt_accesses`, the one list that the validator and the loans pass read, too), and for a function of C's used as a value. Such a statement may write, for a call that is not walked, a clause, a loop's head and the walk itself; the walk
+> forgets before it and, for an assignment, again after it, because C does not say which part of an assignment comes first. Each reading of a name of C's is a value of its own, as of a `mut` global. An `extern` object counts as well, since some header
+> of the program may define its name. The run time's own objects (`__yo_…`) are no macros.
+>
+> *Other threads.* What another thread writes to a place of this program becomes visible here at an acquire. Without one it is a data race, which `unsafe` code promises not to make. So a fact about shared memory must not
+> live over an acquire. Each acquire that a body can make is a call without a body at hand (an operation of `<stdatomic.h>`, a lock, a join), a
+> `suspend`, `rc-decr-atomic`, or **a plain load of an atomic**: `i32(s.done)` over an `atomic_int` is one in C, with the strongest order, and nothing in YIR says so. The body knows such a type only as
+> one that C declares, so each load and store of a value of such a type counts (`_runs_unseen`). None of these passes. A struct that holds an atomic is copied without order, so whoever copies it while another thread writes it races. `rc-incr-atomic` is relaxed and orders nothing. A place whose address was never taken has no other thread.
+>
+> *Signal handlers.* A handler runs between any two instructions of the thread that it interrupts, and no statement shows it. So this is a promise (below): it writes nothing that the interrupted code keeps, but through an atomic. A
+> sleep is off the list all the same, since a handler that ends one is what a program would write.
+>
+> *A value that is known in parts* is handed to a callee part by part (`hand_over`), and that misses no `&mut`: a value has the form of its parts only when all parts of its type are there (an aggregate with as many operands as the type
+> has fields, an enum of a known variant with its payload, the one payload of a `Box`), and a part is again such a value, a reference to a known place, or an unknown value, for which its type
+> answers. A scalar alone is a term, and a scalar is a `bool` or an integer.
+>
+> *A `&T` parameter.* C gets a copy of a small value or the caller's address, as `fn_param_is_ptr_borrow` chooses (VALUES_AND_OWNERSHIP, "Parameters"). The prover takes `r.*` in the callee for the caller's place, which is right for both as
+> long as nobody writes the place in between. That is a rule of the language: while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`, and a value with one in
+> its own storage goes by its address. Safe code cannot break it: a `mut` global or a `mut` `thread_local` is not lent to a call (E0916), a local that is lent is not written by another argument or a closure (E0910,
+> E0911), and a `RefCell` stops the run. `unsafe(...)` promises it. Without it `ensures(out == r.*.a)` of a callee that writes the place through a raw pointer speaks of the old value, and the caller would read it as the new one
+> (the example in MEMORY_SAFETY.md). The prover models neither choice, since a program that can tell them apart has no one meaning.
+>
+> So a proof trusts `unsafe(...)` for one thing about which names are one place, that rule, and for nothing about two `&mut` or about when a borrow ended. `tests/prove-yir/aliases.yo`, `moved-loans.yo` and
+> `two-names.yo` hold programs against each rule, `program-code.yo`, `own-heap.yo`, `names-that-run.yo` and `c-names.yo` such whose writes no statement shows; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
 > develop's 2,617 proved checks, and one more is proved: 2,513 of the 4,462 for which a proof is looked for. A contract that runs at the call wins part of them back (§11.4, Y2).
 
 **Loops: why each rule is sound** (v0.2.97). At the head of a loop the state has to describe the run before *every* turn.
@@ -1043,7 +1121,8 @@ a clause that cannot run and is not proved; the `ensures` of an `assumed()` func
 > erases a check on one.
 >
 > What every proof rests on is the same for all, so it is no part of a row: the kernel and the generator, the three axioms of Lean, the theorems of
-> the slice (K-D15), and that no `unsafe(...)` in the program writes outside the memory it was given. Which functions hold `unsafe(...)`,
+> the slice (K-D15), and five promises of the `unsafe(...)` code in the program, one of them about aliasing: it writes only memory that is alive, inside the
+> value or the block that the pointer was made for; what it makes is a value of its type; it takes part in no data race; a signal handler writes nothing that the interrupted code keeps, but through an atomic; and nobody writes a place while a function runs that was given a `&` to it, except what lies in an `UnsafeCell`. `FORMAL_VERIFICATION.md` ("What is proved") says them to a user. Which functions hold `unsafe(...)`,
 > `extern` or `assumed()` is what `yo audit` lists ([`SERIES_0_3`](SERIES_0_3.md) §2).
 
 SAFE_MODE_5B §5.1's rule 2 (a function is all or nothing) is replaced by this rule, and rules 1, 3, 4 and 5 stand.
