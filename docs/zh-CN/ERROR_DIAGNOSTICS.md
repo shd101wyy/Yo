@@ -63,7 +63,7 @@ yo --color never check ./src     # 强制纯文本
 YO_COLOR=always yo build         # 通过环境变量设置
 ```
 
-`auto`（默认）仅当 stderr 是终端、`NO_COLOR` 未设置（https://no-color.org）且 `TERM` 不为 `dumb` 时着色；显式的 `--color always` 覆盖这三者。`short` 输出保持纯文本 —— 它本就是为 grep 而生 —— `json` 输出则永不携带 ANSI 转义序列，包括其 `rendered` 字段内嵌的 human 文本，因此机器使用方无论 `--color` 如何设置，得到的都是字节一致的负载。`yo lsp` 忽略该标志：协议帧是数据通道。
+`auto`（默认）仅当 stderr 是终端、`NO_COLOR` 未设置（https://no-color.org）且 `TERM` 不为 `dumb` 时着色；显式的 `--color always` 覆盖这三者。`short` 输出保持纯文本 —— 它本就是为 grep 而生 —— `json` 输出则永不携带 ANSI 转义序列，包括其 `rendered` 字段内嵌的 human 文本，因此机器使用方无论 `--color` 如何设置，得到的都是字节一致的载荷。`yo lsp` 忽略该标志：协议帧是数据通道。
 
 ### 修复与 `yo fix`
 
@@ -111,13 +111,13 @@ YO_COLOR=always yo build         # 通过环境变量设置
 - 无法解析的导入会改为指向其 kebab-case 写法所对应的唯一模块，因此依赖重命名了模块的包只需运行一次 `yo fix . --module-names`。有多个候选时列出它们并保持原样。
 - 若某个名字的新写法已经存在（`foo_bar.yo` 与 `foo-bar.yo` 并存），或两个名字会变成同一个，整次运行在写入任何内容之前就被拒绝。
 
-**`--generic-bounds`** 针对 E0634 报告的每处用法（[见下文](#泛型约束e0634)），在恰有一个 trait 提供它时写出该约束：`x + y` 是 `Add(T)(Output :: T)`，`x == y` 是 `Eq(T)`，`x < y` 是 `Ord(T)`，`x.clone()` 是 `Clone`，调用的 `where(U <: Hash)` 是 `Hash`。同一参数的多个约束写进声明它的 `fn(...)` 或 `impl(...)` 上的一个 `where(T <: (A, B))`。`T(0)` 改为 `T.from_int_literal(0)` 并添加 `T <: FromIntLiteral`；把 `T` 传给被调函数的 `duck(U)` 参数时，给调用方加上 `duck(T)`。没有已知约束能提供的用法（`T` 的字段、数值转换、没有 trait 或有多个 trait 声明的方法）会被报告并保持原样，此时以非零状态退出。请重复运行，直到不再报告：函数体中第一个失败之后的用法，要等该失败消除后才会出现。
+**`--generic-bounds`** 针对 E0634 报告的每处用法（[见下文](#泛型约束e0634)），在恰有一个 trait 提供它时写出该约束：`x + y` 是 `Add(T)(Output :: T)`，`x == y` 是 `Eq(T)`，`x < y` 是 `Ord(T)`，`x.clone()` 是 `Clone`，调用的 `where(U <: Hash)` 是 `Hash`。同一参数的多个约束写进声明它的 `fn(...)` 或 `impl(...)` 上的一个 `where(T <: (A, B))`。`T(0)` 改为 `T.from_int_literal(0)` 并添加 `T <: FromIntLiteral`；把 `T` 传给被调用方的 `duck(U)` 参数时，给调用方加上 `duck(T)`。没有已知约束能提供的用法（`T` 的字段、数值转换、没有 trait 或有多个 trait 声明的方法）会被报告并保持原样，此时以非零状态退出。请重复运行，直到不再报告：函数体中第一个失败之后的用法，要等该失败消除后才会出现。
 
 **`--rest-patterns`** 把 `match` 分支中任意深度的、子模式全是 `_` 且不少于两个的变体模式写成 `.V(..)`：`.Rect(_, _)` 变为 `.Rect(..)`，这样 `Rect` 增加字段后该分支仍能编译（[模式匹配](./PATTERN_MATCHING.md#模式的形式)）。`.Some(_)`、绑定或指名了字段的模式，以及元组和结构体模式保持不变。括号内带注释的模式会被报告并保持原样。该命令不做求值，因此不能求值的文件也会被改写。
 
 ## 泛型约束（E0634）
 
-泛型函数体在定义处、依照其签名声明的约束检查一次，无论该函数是否被调用：类型变量只提供其 `where(...)` 约束所声明的东西，以及这些约束的父 trait 和以它们为条件的 blanket impl。类型变量上的运算符、方法、字段、`T.member`、`T(...)` 或数值转换，以及把它传给要求调用方约束无法蕴含之约束的被调函数的调用，都是错误 E0634；把受检的类型变量传给被调函数的 `duck(...)` 参数，除非调用方用自己的 `duck(...)` 指出它，也是 E0634 ——
+泛型函数体在定义处、依照其签名声明的约束检查一次，无论该函数是否被调用：类型变量只提供其 `where(...)` 约束所声明的东西，以及这些约束的父 trait 和以它们为条件的 blanket impl。类型变量上的运算符、方法、字段、`T.member`、`T(...)` 或数值转换，以及把它传给要求调用方约束无法蕴含之约束的被调用方的调用，都是错误 E0634；把受检的类型变量传给被调用方的 `duck(...)` 参数，除非调用方用自己的 `duck(...)` 指出它，也是 E0634 ——
 
 ```text
 error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)

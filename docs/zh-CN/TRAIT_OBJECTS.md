@@ -69,7 +69,7 @@ typedef struct {
 | --- | --- |
 | `__yo_type_id` | 具体类型的 id，`downcast` 用它比较 |
 | `size`、`align` | 载荷的大小和对齐，由 `size_of_val(d)` 和 `align_of_val(d)` 读取 |
-| `drop_in_place` | 就地销毁载荷 |
+| `drop_in_place` | 原地销毁载荷 |
 | `clone_into` | 把载荷克隆到调用方提供的存储中；trait 列表不含 `Clone` 时为 `NULL` |
 | `payload_of`、`retain`、`release`、`clone` | 装箱载荷的槽位，供两次分配的 `Rc`/`Arc` 单元使用 |
 
@@ -142,7 +142,7 @@ d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dy
 
 trait 列表取自该位置所期望的类型：形参、带标注的绑定 `(x : Box(Dyn(Trait))) = dyn(Box.new(v))`、声明的结果、结构体字段或集合的元素。如果没有任何东西期望一个 `Dyn`，例如 `d := dyn(Box.new(v))` 或 `downcast(dyn(&v), T)` 的操作数，`dyn(...)` 就是编译错误：请标注该值，或先绑定它。具体类型必须实现列出的每个 trait。对已经是 `Dyn` 的值写 `dyn(d)` 是一个错误，并会提示使用 `upcast`：载荷的类型已被擦除，没有东西可以用来构造新的虚表。
 
-对具名的 `Rc`/`Arc` 句柄写 `dyn(h)` 会被拒绝：句柄的单元可能是共享的，就地在其上构造的 `Dyn` 不会知道其他句柄。请写 `dyn(Rc.new(v))`，在创建共享对象的地方构造它；或写 `dyn(Box.new(v))` 来独占它。
+对具名的 `Rc`/`Arc` 句柄写 `dyn(h)` 会被拒绝：句柄的单元可能是共享的，原地在其上构造的 `Dyn` 不会知道其他句柄。请写 `dyn(Rc.new(v))`，在创建共享对象的地方构造它；或写 `dyn(Box.new(v))` 来独占它。
 
 `dyn` 之下 `Box.new`、`Rc.new` 或 `Arc.new` 内的闭包字面量，其类型取自期望的 `Dyn(Fn(...))`，因此它的参数不需要标注：
 
@@ -223,7 +223,7 @@ match(
 
 第二个参数是一个**类型**，在编译期求值。`std/error.yo` 里 `AnyError` 的 `err.is(T)` 就是用 `downcast` 构建的。
 
-对拥有型 `Box` 写 `downcast(b, V)` 会把 box 移入并在失败时交还：结果是 `Result(Box(V), Box(Dyn(T)))`，其 `.Ok` 是同一块内存改型而来（没有拷贝，所以仅移动的 `V` 不需要 `Clone`）。只读载荷时请写 `downcast(&b.*, V)` 得到 `Option(&V)`。对 `Rc(Dyn)`/`Arc(Dyn)` 的拥有型形式是错误；请写 `downcast(&h.*, V)`。
+对拥有型 `Box` 写 `downcast(b, V)` 会把 box 移入并在失败时交还：结果是 `Result(Box(V), Box(Dyn(T)))`，其 `.Ok` 是同一块内存改型而来（没有复制，所以仅移动的 `V` 不需要 `Clone`）。只读载荷时请写 `downcast(&b.*, V)` 得到 `Option(&V)`。对 `Rc(Dyn)`/`Arc(Dyn)` 的拥有型形式是错误；请写 `downcast(&h.*, V)`。
 
 **检查是怎么做的。** 每个具体类型都有一个静态变量，其**地址**就是它的类型 id，每个虚表都在 `__yo_type_id` 中带着它。检查就是一次指针比较，`d.vtable->__yo_type_id == (uintptr_t)&__yo_typeid_Cat`，没有字符串比较，也没有 RTTI 表。
 
@@ -292,7 +292,7 @@ d.*.speak(); // error[E0901]: use of moved value: `d`
 
 **`Send` 和 `Sync` 来自 trait 列表。** `Box(Dyn(T, Send))` 可以移动到另一个线程。`Arc(Dyn(...))` 需要写明 `Send, Sync` 的列表。`Rc(Dyn(...))` 两者都不是。
 
-**错误按值移动。** `Result(T, AnyError)` 拥有它的错误，所以匹配 `.Err(err)` 的调用者通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error))`。
+**错误按值移动。** `Result(T, AnyError)` 拥有它的错误，所以匹配 `.Err(err)` 的调用方通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error))`。
 
 ## 存在类型
 
@@ -381,17 +381,17 @@ Showable :: enum(
 
 ## Impl 与 Dyn 的对比
 
-- **Impl**：静态分发，编译时多态，无运行时开销
-- **Dyn**：动态分发，运行时多态，放在指针后面使用（`Box(Dyn(...))`、`&Dyn(...)`）
+- **Impl**：静态分派，编译期多态，无运行时开销
+- **Dyn**：动态分派，运行时多态，放在指针后面使用（`Box(Dyn(...))`、`&Dyn(...)`）
 
 ```yo
-// Impl — 静态分发（单态化）
+// Impl — 静态分派（单态化）
 use_impl :: (fn(generic(T : Type), value : T, where(T <: SomeTrait)) -> unit)({
-  value.method(); // 静态分发
+  value.method(); // 静态分派
 });
 
-// Dyn — 动态分发（虚函数表）
+// Dyn — 动态分派（虚函数表）
 use_dyn :: (fn(value : &Dyn(SomeTrait)) -> unit)({
-  value.method(); // 动态分发
+  value.method(); // 动态分派
 });
 ```

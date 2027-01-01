@@ -151,9 +151,9 @@ test("Runtime assertions", {
 });
 ```
 
-### 编译时断言
+### 编译期断言
 
-使用 `comptime_assert` 进行编译时验证：
+使用 `comptime_assert` 进行编译期验证：
 
 ```yo
 test("Compile-time assertions", {
@@ -170,7 +170,7 @@ test("Compile-time assertions", {
 
 ## 测试预期错误
 
-验证某些代码会产生编译时错误：
+验证某些代码会产生编译期错误：
 
 ```yo
 test("Expected compile errors", {

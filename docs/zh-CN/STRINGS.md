@@ -2,11 +2,11 @@
 
 本页讲 Yo 的字符串：`String`、`str` 与 `comptime_str` 这几种类型，如何索引、读取和写入它们，以及模板字符串和它的格式说明符。
 
-Yo 的字符串是 UTF-8 编码的，**每一个字符串索引都是字节偏移**，与 Rust 和 Go 相同。这对所有字符串类型都成立，无论运行期还是编译期：
+Yo 的字符串是 UTF-8 编码的，**每一个字符串索引都是字节偏移**，与 Rust 和 Go 相同。这对所有字符串类型都成立，无论运行时还是编译期：
 
 | 类型 | `len()` | 切片 | 元素访问 |
 | --- | --- | --- | --- |
-| `String`（`std/string`） | 字节数，O(1) | `&s(a..b)` —— 借用 `s` 的 `&str`；`substring(a, b)` —— 独立的拷贝 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
+| `String`（`std/string`） | 字节数，O(1) | `&s(a..b)` —— 借用 `s` 的 `&str`；`substring(a, b)` —— 独立的副本 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
 | `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `as_bytes()(i)` → `u8`（越界即中止） |
 | `StringBuilder`（`std/string`） | 字节数 | — | — |
 | `comptime_str`（编译期） | 字节数 | `slice(a, b)` / `s(a..b)` —— 字节 | `s(i)` → 单 rune 的 `comptime_str` |
@@ -44,7 +44,7 @@ s.find("中"); // .Some(usize(3)) —— 字节偏移，
 - **`try_substring(a, b)`** 是不 panic 的形式：对 `a > b`、`b > len()` 或
   rune 内部的端点返回 `.None`（对应 Rust 的 `s.get(a..b)`）。
 - **`floor_char_boundary(i)` / `ceil_char_boundary(i)`** 把任意字节偏移向
-  前/向后吸附到边界上（钳制到 `len()`），供做字节运算的调用者使用。
+  前/向后吸附到边界上（钳制到 `len()`），供做字节运算的调用方使用。
 - **`is_char_boundary(i)`** 直接回答这个问题：`0` 和 `len()` 永远是边界；
   超出末尾的索引永远不是。
 
@@ -75,7 +75,7 @@ rune 边界。
   内部的 `i` 和超过 `len()` 的 `i`。（JavaScript 的 `indexOf("")` 会钳制到
   长度；这里不钳制。）
 - `rfind("", i)` 无视 `i`，一律返回 `len()`（Rust `rfind("")` 的
-  形状），因此这是结果可能超过调用者所给上限的唯一情形。
+  形状），因此这是结果可能超过调用方所给上限的唯一情形。
 
 超出末尾的偏移在下游是无害的，因为 `substring` 会钳制；但 rune 中间的偏移会
 让 `substring` panic。既把搜索结果直接回喂给切片、又可能拿到空 needle 的调用
@@ -114,10 +114,10 @@ first := s.chars().next(); // Option(rune)
 
 `byte_at(i)` 返回偏移 `i` 处的**字节**（`u8`）—— 对 UTF-8 缓冲区的字节级访问，
 不要求 rune 边界 —— 并要求 `i < s.len()`。`get_byte(i)` 是带检查的形式：越界返回 `.None`
-（对应 Rust 的 `s.as_bytes().get(i)`）。两者都就地读取字符串。解码用 `at(i)`。
+（对应 Rust 的 `s.as_bytes().get(i)`）。两者都原地读取字符串。解码用 `at(i)`。
 
 `s(i)` 读取同一个字节：`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现
-`IndexMut`。`s(i) = b` 是编译错误：按字节写入可能留下非法的 UTF-8。区间 `s(a..b)` 是覆盖这些字节的 `str` 位置，而不是拷贝（[`String` 作为 `str`](#string-作为-str)）。
+`IndexMut`。`s(i) = b` 是编译错误：按字节写入可能留下非法的 UTF-8。区间 `s(a..b)` 是覆盖这些字节的 `str` 位置，而不是副本（[`String` 作为 `str`](#string-作为-str)）。
 
 ```yo
 { String } :: import("std/string");
@@ -182,7 +182,7 @@ export(main);
 
 ## `String` 作为 `str`
 
-`String` 不经拷贝就能把自己的字节作为 `&str` 借出：`s.as_str()`、`&s.*`（`String` 实现了
+`String` 不经复制就能把自己的字节作为 `&str` 借出：`s.as_str()`、`&s.*`（`String` 实现了
 `Target : str` 的 `Deref`），以及区间 `&s(a..b)` / `&s(a..=b)`。`s.*.m()` 在这些字节上调用 `str` 的方法。
 区间遵循上面的边界策略：超过 `len()` 的终点被截到 `len()`，落在 rune 内部的端点会 panic。
 
@@ -210,7 +210,7 @@ std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
 带类型标注的局部变量或集合元素都会拒绝它（字符串是局部变量时为 E0912，是形参传入时为 E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
-或 `String.from(v)` 把它拷贝出来。
+或 `String.from(v)` 把它复制出来。
 
 ```yo
 { String } :: import("std/string");
@@ -300,7 +300,7 @@ s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
 ```
 
 修改方法 `push_str`、`push_byte`、`push`、`reserve`、`clear`、`truncate`、`insert_str`、
-`insert`、`remove` 和 `pop` 接受 `self : &mut Self` 并就地写入。要用许多片段拼出一个字符串，
+`insert`、`remove` 和 `pop` 接受 `self : &mut Self` 并原地写入。要用许多片段拼出一个字符串，
 请使用 `StringBuilder`：它是拥有自己字节缓冲区的值，`into_string()` 把缓冲区直接交还为
 `String`，不新分配。
 
@@ -315,7 +315,7 @@ s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
   请接受 `out : &mut String`；要产生新字符串，就克隆它，或按值接受 `out : String`
   并重新绑定（`mut(t) := out;`），然后返回结果。
 - **`for` 或 `match` 的绑定**同样是借用：`for(&xs, s => s.push_str("!"))` 是
-  E0908。`for(&mut xs, s => s.push_str("!"))` 会就地写入每个元素，
+  E0908。`for(&mut xs, s => s.push_str("!"))` 会原地写入每个元素，
   `xs(i).push_str("!")` 也一样。
 - **结构体字段**通过它的位置写入：在 `p : &mut T` 形参或 `mut(p)` 局部变量上写
   `p.name.push_str("!")`。
@@ -357,7 +357,7 @@ main :: (fn() -> unit)({
   names.push(String.new());
   names.push(String.from("n"));
   for(&mut names, s => {
-    s.push_str("!"); // 就地写入元素
+    s.push_str("!"); // 原地写入元素
   });
   println(`"${names(usize(0))}" "${names(usize(1))}"`); // "!" "n!"
 });
@@ -400,7 +400,7 @@ std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-
 
 ```yo
 s :: "aé中𝄞";
-comptime_assert(s.len() == 10); // 字节数，与运行期 len() 一致
+comptime_assert(s.len() == 10); // 字节数，与运行时 len() 一致
 comptime_assert(s.slice(3, 6) == "中"); // 字节偏移，与 substring 一致
 comptime_assert(s(1) == "é"); // 从字节 1 开始的那个 rune
 comptime_assert(s(3 .. 6) == "中"); // 字节区间
@@ -412,8 +412,8 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
   `s(2)`（"not on a UTF-8 character boundary"）而不是中止进程。越界索引同样
   是编译错误；`slice` 对越界钳制。
 - **`s(i)` 产出的是单 rune 的 `comptime_str`，不是字节。** 编译期字符串是
-  文本，不是字节缓冲区，所以编译期 `s(i)` 对应运行期的 `at(i)`（从字节 `i`
-  开始的 rune），而不是运行期的 `s(i)` 或 `byte_at(i)` 所读取的 `u8`。这个结果类型上的
+  文本，不是字节缓冲区，所以编译期 `s(i)` 对应运行时的 `at(i)`（从字节 `i`
+  开始的 rune），而不是运行时的 `s(i)` 或 `byte_at(i)` 所读取的 `u8`。这个结果类型上的
   差异是有意的。
 
 ## 实用规则

@@ -1,7 +1,7 @@
 # 错误处理
 
 Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)`；可能不存在的值是
-`Option(T)`；`try(expr)` 把失败传递出去；`Error` trait 与 `AnyError` 承载调用者不需要
+`Option(T)`；`try(expr)` 把失败传递出去；`Error` trait 与 `AnyError` 承载调用方不需要
 知道具体类型的错误。程序无法继续执行下去的失败是 panic，而
 [panic 会结束整个进程](#panic-会结束整个进程)。
 
@@ -16,21 +16,21 @@ Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)
 | 操作失败 | 文件不存在、连接已关闭、文本无法解析、键不在映射中 | 一个值：`Result(T, E)`；如果唯一的失败是“不存在”，则为 `Option(T)` |
 | 任务被中止 | `handle.abort()`、超时的 `timeout` | 一个值：任务的局部变量被释放，等待其句柄得到 `.None`（[ASYNC_AWAIT.md](./ASYNC_AWAIT.md#取消任务)） |
 
-前三种结束程序。最后两种是由调用者处理的值。内存不足属于哪一边，由调用者选择。
+前三种结束程序。最后两种是由调用方处理的值。内存不足属于哪一边，由调用方选择。
 
-你自己的函数的失败属于哪一边，由一个问题决定：**调用者能否通过检查参数来排除它？**
+你自己的函数的失败属于哪一边，由一个问题决定：**调用方能否通过检查参数来排除它？**
 
-- **能：它是违反契约。** 调用者有 bug。把条件写成 `requires`，它为假时 panic。
+- **能：它是违反契约。** 调用方有 bug。把条件写成 `requires`，它为假时 panic。
   条件之后的消息会一起打印：`requires(i < xs.len(), "no such row")`。
-- **不能，它取决于外部世界**（文件、网络、用户输入的内容）：它是 `Result`。调用者
-  无法避免它，所以由类型要求调用者处理它。
+- **不能，它取决于外部世界**（文件、网络、用户输入的内容）：它是 `Result`。调用方
+  无法避免它，所以由类型要求调用方处理它。
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
 EmptyInput :: struct();
 
-// 调用者可以把 `i` 与 `xs.len()` 比较：这是契约。
+// 调用方可以把 `i` 与 `xs.len()` 比较：这是契约。
 nth :: (fn(xs : &ArrayList(i32), i : usize, requires(i < xs.len())) -> i32)(xs(i));
 
 // 列表来自外部，空列表是普通情况：这是值。
@@ -133,7 +133,7 @@ export(main);
 遇到 `.Err(e)` 时生成器把 `.Err(From.from(e))` 作为最后一项交出。在 `coro` 体中，它以该失败作为结果
 完成协程（[GENERATORS.md](./GENERATORS.md)）。
 
-若要就地恢复而不是把失败传递出去，就在调用处 `match`。各分支能看到调用者的局部变量：
+若要原地恢复而不是把失败传递出去，就在调用处 `match`。各分支能看到调用方的局部变量：
 
 ```yo ignore
 entries := match(
@@ -154,7 +154,7 @@ entries := match(
 { Display, println } :: import("std/fmt");
 
 // 错误枚举手写它的 `Display` impl（每个变体一条消息）以及 `Error()`。
-// 变体的负载在它的分支里按位置绑定：
+// 变体的载荷在它的分支里按位置绑定：
 //   .NotFound(path)  =>  `not found: ${path}`
 MathError :: enum(DivisionByZero, NegativeSqrt);
 impl(
@@ -204,7 +204,7 @@ export(main);
 blanket `From` 实现负责装箱——因此 `try` 能从错误类型为 `AnyError` 的体中把任何这样
 的错误传递出去，无需按类型手写实现。`source()` 以 `Option(&Dyn(Error))` 借出错误的
 原因；`root_cause(&err.*)` 与 `error_chain(&err.*)`（`std/error`）沿这条链遍历而不
-拷贝，`Context` 为错误附加一条消息。
+复制，`Context` 为错误附加一条消息。
 
 ## 一个错误枚举覆盖多个
 
@@ -280,17 +280,17 @@ export(main);
   直接粘贴。
 - **没有 `ParseError | NetError` 这种写法。** 两个类型之间的 `|` 是 E0642，它的帮助
   信息会打印同样的两行。
-- **处理仍然是 `match`。** 只处理一个成员、其余继续传出的调用者，匹配那个成员，
+- **处理仍然是 `match`。** 只处理一个成员、其余继续传出的调用方，匹配那个成员，
   其他一切原样返回。
 - **嵌套的结果每层一个 `try` 展平。** 对可失败 future 加超时得到
   `Result(Result(T, E), TimeoutError)`。若外围体的错误类型有 `From(E)` 和
   `From(TimeoutError)`，`try(try(io.await(timeout(f, d, io))))` 会把任一失败传出。
-- 当源的集合是开放的，或调用者只需报告失败时，改为返回 `AnyError`，下面仍保留
+- 当源的集合是开放的，或调用方只需报告失败时，改为返回 `AnyError`，下面仍保留
   有类型的枚举。
 
 ### 扩大与缩小
 
-调用一个已经合并了多种失败的函数时，调用者常常会再加上自己的一种，或者处理其中一种、
+调用一个已经合并了多种失败的函数时，调用方常常会再加上自己的一种，或者处理其中一种、
 把其余的继续传出。两者同样都是声明的枚举：
 
 ```yo
@@ -341,24 +341,24 @@ export(main);
 
 - **扩大** 也可以嵌套枚举：`User(e : UserError)`，配上
   `` From(UserError)(from : (e -> .User(e))) ``。这是一行而不是一个 `match`，
-  调用者则要多看一层，`.Err(.User(.NotFound(_)))`。
+  调用方则要多看一层，`.Err(.User(.NotFound(_)))`。
 - **新增的失败会被发现。** 给 `UserError` 再加一个变体，`From` 里的 `match` 就是
   E0607，直到写明这个变体变成什么。
-- **缩小** 在调用者依赖“这种失败已经不存在”时值得单独声明一个枚举。否则就返回较宽的
+- **缩小** 在调用方依赖“这种失败已经不存在”时值得单独声明一个枚举。否则就返回较宽的
   枚举，用 `other => other` 把其余的传出。
 
 ## 只有一种退出
 
 函数只通过它自己的 `return` 离开，`try(...)` 也是一种：它的失败分支从写着它的
-函数返回。没有别的东西会把值交给调用者，所以函数的结果类型，以及它带有的
-`ensures`，覆盖了调用者收到的每一个值
+函数返回。没有别的东西会把值交给调用方，所以函数的结果类型，以及它带有的
+`ensures`，覆盖了调用方收到的每一个值
 （[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#只有一种退出)）。
 
-这就是失败是一个 `Result` 值、而不是跳到另一个栈帧的原因：调用者在类型中看到它，
+这就是失败是一个 `Result` 值、而不是跳到另一个栈帧的原因：调用方在类型中看到它，
 决定如何处理它，契约也像描述其他结果一样描述它。这也是作为参数传入的处理器
-（[CAPABILITIES.md](./CAPABILITIES.md#处理器)）不能结束其调用者的原因：它的操作
-会返回，可能失败的操作返回一个 `Result`，由调用者用 `try` 传下去。panic 不是向
-调用者的退出：它结束整个进程。
+（[CAPABILITIES.md](./CAPABILITIES.md#处理器)）不能结束其调用方的原因：它的操作
+会返回，可能失败的操作返回一个 `Result`，由调用方用 `try` 传下去。panic 不是向
+调用方的退出：它结束整个进程。
 
 ## panic 会结束整个进程
 

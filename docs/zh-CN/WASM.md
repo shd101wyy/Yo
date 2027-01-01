@@ -173,16 +173,16 @@ export(wasm_alloc, wasm_free, transform);
 
 ### 把输入借用为 `&str`
 
-`str.from_raw_parts(ptr, len)` 不拷贝地把调用方的字节包装成字符串视图 `&(str, static)`，函数便可以对其使用
+`str.from_raw_parts(ptr, len)` 不复制地把调用方的字节包装成字符串视图 `&(str, static)`，函数便可以对其使用
 `str` 的 API。这个类型声称字节是静态的，因此视图的有效期取决于背后的缓冲区：只在调用期间使用；若有内容需要活过本次调用，
-就拷贝一份（`String.from(view)`）。
+就复制一份（`String.from(view)`）。
 
 ```yo
 //! 在一次调用期间把调用方的字节借用为 `&str`。
 
 /// 统计 `input_ptr` 处 `input_len` 个字节中等于 `needle` 的字节数。
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
-  // 是视图而非拷贝：只在调用方释放 `input_ptr` 之前有效。
+  // 是视图而非副本：只在调用方释放 `input_ptr` 之前有效。
   view := unsafe(str.from_raw_parts(input_ptr, input_len));
   (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
@@ -237,7 +237,7 @@ install.depend_on(wasm_api);
 ```
 
 `yo build` 生成 `yo-out/wasm32-unknown-emscripten/bin/my_lib_wasm_api.js` 和 `.wasm`；
-把两者拷贝到 `npm/`。这个库用到了 `unsafe(...)`，而 `yo build` 会按模块统计它：第一次构建前先运行一次
+把两者复制到 `npm/`。这个库用到了 `unsafe(...)`，而 `yo build` 会按模块统计它：第一次构建前先运行一次
 `yo unsafe-report . --write-baseline`（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
 各个标志的作用：

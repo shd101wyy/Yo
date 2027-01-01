@@ -42,7 +42,7 @@ dot :: (fn(a : vec2, b : vec2) -> f64)(
   unsafe(vec2_dot(a, b))
 );
 scale :: (fn(v : &mut vec2, k : f64) -> unit)(
-  // SAFETY: 这是调用者的 vec2 的地址，C 不会留下它的副本。
+  // SAFETY: 这是调用方的 vec2 的地址，C 不会留下它的副本。
   unsafe(vec2_scale(addr_of(v.*), k))
 );
 
@@ -60,7 +60,7 @@ $ yo compile main.yo --cflags vec.c -o app && ./app
 ```
 
 任何文件都可以写声明。对 C 函数的每次**调用**都要写在 `unsafe(...)` 里，因为编译器看不到 C 做了什么
-（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。`dot` 和 `scale` 的签名是安全的，所以它们的调用者不用写 `unsafe`。
+（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。`dot` 和 `scale` 的签名是安全的，所以它们的调用方不用写 `unsafe`。
 
 ## 编译与链接
 
@@ -330,7 +330,7 @@ bytes := (*u8)(first); // 转换只改变类型
 `addr_of(x)` 是绑定、字段或元素的地址。只要那个位置还存在、没有被移动，它就有效。
 
 **对 `&T` 参数取 `addr_of` 是 E0921**，对它的字段或对它的捕获取地址也一样。较小的 `&T` 以副本传递，取到的会是副本的地址。需要
-调用者的地址时，请接受 `x : *T` 或 `x : &mut T`。有两种 `&T` 参数总是按地址传递，可以使用 `addr_of`：结果可能持有这个引用的函数
+调用方的地址时，请接受 `x : *T` 或 `x : &mut T`。有两种 `&T` 参数总是按地址传递，可以使用 `addr_of`：结果可能持有这个引用的函数
 的参数，以及类型中含有 `UnsafeCell` 的参数。
 
 ### 算术与比较

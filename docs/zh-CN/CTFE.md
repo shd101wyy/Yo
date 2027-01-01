@@ -50,20 +50,20 @@ comptime_assert(TEN == i32(55), "1 + 2 + ... + 10");
 用 `::` 定义的名字是编译期常量：
 
 ```yo
-// 编译时整数
+// 编译期整数
 x :: 42; // comptime_int
 y :: (x + 10); // comptime_int = 52
-// 编译时类型
+// 编译期类型
 MyInt :: i32; // comptime(Type)
 value := MyInt(100); // 运行时 i32
-// 编译时计算
+// 编译期计算
 factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
   cond(
     (n <= 1) => 1,
     true => (n * recur(n - 1))
   )
 );
-result :: factorial(5); // 编译时计算：120
+result :: factorial(5); // 编译期计算：120
 ```
 
 ### 算术
@@ -118,19 +118,19 @@ int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
 ### 编译期与运行时对照
 
 ```yo
-// 编译时：使用 :: 或 comptime(...) 声明
-COMPT_VALUE :: 42; // 编译时计算
-ComptimeType :: i32; // 编译时选择类型
+// 编译期：使用 :: 或 comptime(...) 声明
+COMPT_VALUE :: 42; // 编译期计算
+ComptimeType :: i32; // 编译期选择类型
 // 运行时：使用 := 声明
 runtime_value := 42; // 运行时计算
 runtime_type := i32(100); // 运行时创建值
-// 混合：编译时类型，运行时值
-(x : i32) = 42; // 类型在编译时已知
+// 混合：编译期类型，运行时值
+(x : i32) = 42; // 类型在编译期已知
 // 值在运行时计算
-// 编译时函数参数
+// 编译期函数参数
 array_fn :: (fn(comptime(n) : usize) -> Array(i32, n))(
   Array(i32, n).fill(0)
-); // n 必须在编译时已知
+); // n 必须在编译期已知
 // 运行时函数参数
 increment :: (fn(x : i32) -> i32)(
   x + 1
@@ -297,12 +297,12 @@ comptime_assert(fib10 == 55, "fib(10) = 55");
 
 ```yo
 test("Compile-time assertions", {
-  // 这些在编译时检查
+  // 这些在编译期检查
   comptime_assert((2 + 2) == 4);
   comptime_assert(f32(100.5) > f32(50.0));
   comptime_assert(size_of(Array(i32, 5)) == usize(20));
 
-  // 编译时类型检查
+  // 编译期类型检查
   T :: i32;
   comptime_assert(Type.to_comptime_string(T) == "i32");
 });

@@ -42,7 +42,7 @@ Yo 不检查的是分配器自身相对于它的块的生命周期：它的上�
 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#显式分配器)）。
 
 **默认全局，放置靠参数。** 不带分配器参数的创建总是使用全局分配器。调用方无法设置
-分配作用域：`ArrayList(i32).new()` 或 `Rc.new(v)` 这样的调用做什么，从不取决于它的调用者。
+分配作用域：`ArrayList(i32).new()` 或 `Rc.new(v)` 这样的调用做什么，从不取决于它的调用方。
 放到其他分配器中的每一次放置，都以一个参数的形式出现在创建处。
 
 ## 快速上手
@@ -731,7 +731,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- **每个块都被检查。** 负载之前的头记录它的大小、对齐和一个校验字。新块填充 `0xAA`，
+- **每个块都被检查。** 载荷之前的头记录它的大小、对齐和一个校验字。新块填充 `0xAA`，
   释放的块填充 `0xDD`。重复释放的块以 `heap.Debug: a block was freed twice` 中止，堆从未
   交出的指针以 `heap.Debug: free of a pointer it never handed out` 中止。检查读取的是头，
   所以指向未映射内存的指针，或后备堆已经复用了其内存的块，可能在打印消息之前就出错。
@@ -789,7 +789,7 @@ AllocOps :: trait(
   `align` 是 2 的幂，至少为 16。
 - `realloc(state, ptr, old_size, new_size, align)` 调整由该分配器的 `alloc` 以
   `old_size` 字节、`align` 对齐返回的块的大小，保留前 `min(old_size, new_size)` 个
-  字节。返回 `.None` 时原块保持不变，仍归调用者所有。
+  字节。返回 `.None` 时原块保持不变，仍归调用方所有。
 - `free(state, ptr, size, align)` 释放这样的块。`size` 和 `align` 就是该块分配（或最后
   一次重新分配）时的值，所以按尺寸分级的分配器（例如内存池）不需要自己的块头。
 - 块可能在另一个线程上被释放（在那里 drop 的 `Arc`），所以被多个线程共享的分配器
@@ -972,7 +972,7 @@ export(main);
   `drop(arena)` 是 E0911（`` `t` borrows `arena` with `&` and is still live ``）；holder
   仍持有引用而 arena 自己的作用域结束，同样如此。把引用返回到拥有 arena 的栈帧之外是返回
   规则，E0912。值带入的引用（`arena.alloc(H(r : s.as_str()))`）由结果持有，所以结果存活时
-  `s` 不能被写入；存进 holder 的重借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。经由句柄
+  `s` 不能被写入；存进 holder 的重新借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。经由句柄
   从 arena 值中复制出来的引用（`o := b.next`、`cell.get()`）在句柄最后一次使用之后同样借用
   arena。运行时不做任何检查。
 - **没有块头，没有析构。** `alloc` 只是一次递增和一次复制，不计数。值之间可以相互指向，
@@ -983,7 +983,7 @@ export(main);
   它的误用在运行时 panic。
 - **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
 - **已知缺口。** 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；
-  请就地使用结果，或在拥有 arena 的栈帧中分配。
+  请原地使用结果，或在拥有 arena 的栈帧中分配。
 
 ### `TrivialDrop`：`reset` 可以遗忘的值
 

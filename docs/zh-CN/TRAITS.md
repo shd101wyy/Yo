@@ -103,7 +103,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 ### 约束
 
-`<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
+`<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明父 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
 
 名字的 `:` 给它指定类型或种类，从不指定 trait。绑定者的种类是 `Type`、`?Sized`、`Type.Struct`、`Origin`、`Trait` 或类型构造器的种类，它的约束写在 `where(...)` 中：Rust 的 `T: Clone + Hash` 写作 `generic(T : Type), where(T <: (Clone, Hash))`。值的类型只指定一种类型，因此 trait 要通过 `Impl(...)` 或 `Dyn(...)` 出现在那里：
 
@@ -361,7 +361,7 @@ show_named(&true); // bool: true
 
 ### Impl 作为返回类型
 
-函数可以返回 `Impl(Trait)`。调用者只知道 trait，不知道类型：
+函数可以返回 `Impl(Trait)`。调用方只知道 trait，不知道类型：
 
 ```yo
 RetI32 :: trait(
@@ -370,7 +370,7 @@ RetI32 :: trait(
 impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
 impl(i32, RetI32(return_i32 : (self -> self.*)));
 
-// `Impl(Trait)` 是静态分发：每条路径必须返回同一个具体类型，由编译器推断。
+// `Impl(Trait)` 是静态分派：每条路径必须返回同一个具体类型，由编译器推断。
 // 一个分支返回 `bool`、另一个返回 `i32` 无法通过编译。
 get_value :: (fn(use_bool : bool) -> Impl(RetI32))({
   cond(
@@ -392,7 +392,7 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 不需要结构体，也不需要 `Iterator` 的 impl（[GENERATORS.md](./GENERATORS.md)）；std 的
 `HashMap.keys()`、`HashMap.values()`、`Regex.find_iter` 和 `error_chain` 都是这样写的。
 
-`Impl(...)` 是整个结果，而不是结果的一部分：只有这样，调用者才知道它的类型。
+`Impl(...)` 是整个结果，而不是结果的一部分：只有这样，调用方才知道它的类型。
 `-> Option(Impl(Tr))`、`-> Result(Impl(Iterator(Item :: T)), E)` 和
 `-> Tuple(Impl(Fn() -> i32), i32)` 是错误 E0644。在另一个类型内部，请写出有名字的类型：
 
@@ -545,12 +545,12 @@ assert(t(usize(1)) == i32(20), "index");
 - **位置从借用参数出发。** 位置以投影自己的某个 `&`/`&mut` 参数为根，经由字段和元素访问到达。局部变量、临时值、按值参数和模块级绑定都会被拒绝，因为它们的存储随调用结束。`-> &mut T` 投影的位置必须以 `&mut` 参数为根。
 - **借用符号与结果一致。** `-> &T` 投影写 `&place`，`-> &mut T` 投影写 `&mut place`。引用绑定同样可作结果：参数 `x : &T` 的 `x` 就是该引用本身（结果是引用位置，裸读即引用，与 `&x.*` 等价），根与 origin 检查相同。对另一个投影的调用同样可作结果：`r.get()` 或 `bump(h)` 就是该调用返回的引用，与 `&r.get()` 完全一样地被转借，因此其参数必须以本投影的借用参数为根。`&mut` 绑定可作 `&T` 返回；`&` 绑定不能作 `&mut T` 返回。
 - **裸指针位置。** 在 `unsafe(...)` 里，位置可以是裸指针解引用（`unsafe(&p.add(i).*)`），结果也可以直接是裸指针 `*T`。std 的缓冲区使用的就是这种形式。
-- **ABI。** 投影的 `&T` 参数按指针传递（在其他地方 `&T` 参数按值传递），所以它返回的位置属于调用者。
+- **ABI。** 投影的 `&T` 参数按指针传递（在其他地方 `&T` 参数按值传递），所以它返回的位置属于调用方。
 - **直接调用投影。** 投影也是普通的函数或方法，按名字调用：`t.index(i)`、`Trio.index(&t, i)`、`first(&t)`。投影类型的函数值也以同样方式调用：`fn(s : &T) -> &U` 类型的参数或字段，或持有具名投影或函数体产出 `&place` 的闭包的 `Impl(Fn(s : &T) -> &U)` 或 `Dyn(Fn(s : &T) -> &U)`。调用的结果就是那个位置本身，绝不是副本：
   - 作为操作数时透过它读取（`t.index(i) + 1`）；
   - 作为接收者时借出它（`n.name(0).len()`、`n.name_mut(0).push_str("!")`），对它下标就是对该位置下标（`g.index_mut(0)(2) = v`）；
   - 作为 `&T` 或 `&mut T` 参数的实参时按原样借出（`f(t.index(i))`）；
-  - `r := t.index(i)` 绑定一个局部借用，与结果一样是 `&` 或 `&mut`，存活到最后一次使用。`(v : T) = t.index(i)` 则把值拷贝出来；
+  - `r := t.index(i)` 绑定一个局部借用，与结果一样是 `&` 或 `&mut`，存活到最后一次使用。`(v : T) = t.index(i)` 则把值复制出来；
   - `&mut` 投影的调用可以作为 `=` 的左边（`t.index_mut(i) = v`，或 `t.index_mut(i).* = v`）。
 - **结果的根。** 该位置位于调用的借用实参之中，包括接收者（`&mut` 投影的位置位于它的 `&mut` 实参之中）。结果的绑定存活期间，`&` 结果冻结这些实参（不能写入或移动），`&mut` 结果除通过该绑定外不允许访问它们（E0911）。该绑定永远不会离开函数（E0912），借用实参是临时值的投影调用不能被绑定。
 - **只读投影是只读的。** 写入 `&` 投影的位置、对它调用 `self : &mut Self` 方法，或把它借给 `&mut` 参数，都是 E0908。`&mut` 投影的调用需要可写的接收者，与任何 `&mut self` 方法一样。
@@ -651,7 +651,7 @@ s2 := &arr(usize(1) ..= usize(3));
 assert(s2.len() == usize(3), "length is 3");
 assert(s2(usize(0)) == i32(20), "first element is 20");
 
-// 对视图取范围得到同一批元素上的视图；`to_owned` 把它们拷贝出来
+// 对视图取范围得到同一批元素上的视图；`to_owned` 把它们复制出来
 sub := &s(usize(0) .. usize(2));
 assert(sub.len() == usize(2), "two elements");
 (owned : ArrayList(i32)) = sub.to_owned();
@@ -884,7 +884,7 @@ assert(b.*.norm1() == 9);
   });
   export(main);
   ```
-- **被调用位置。** `h.*.items(i)` 对载荷的 `items` 进行索引，`h.*.f(x)` 调用
+- **被调用处。** `h.*.items(i)` 对载荷的 `items` 进行索引，`h.*.f(x)` 调用
   载荷中保存函数的字段。
 - **指向句柄的引用要写两个星号。** `x : &Box(Node)`，例如 `for(&xs, x => …)`
   的元素或 `match(&self.next, .Some(b) => …)` 的绑定，以 `x.*.*.value` 访问

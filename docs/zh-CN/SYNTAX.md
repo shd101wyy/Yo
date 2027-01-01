@@ -508,7 +508,7 @@ for(&mut counters, c => {
   c.n = (c.n + i32(1));
 });
 
-// 结构体/标量元素：按下标写入会就地修改。
+// 结构体/标量元素：按下标写入会原地修改。
 mut(arr) := Array(i32, 3)(1, 2, 3);
 mut(i) := usize(0);
 while(i < usize(3), {
@@ -518,7 +518,7 @@ while(i < usize(3), {
 // arr 现在是 [10, 20, 30]。
 ```
 
-#### 集合的迭代器与组合器
+#### 集合的迭代器与组合子
 
 `xs.iter()` 是迭代器形式的只读遍历，每个元素是 `&T`（映射上是 `Tuple(&K, &V)`，`keys()` 与 `values()` 只给出其中一半），
 `iter_mut()`（映射上是 `values_mut()`）是写遍历。迭代器存活期间集合被冻结。`xs.into_iter()`，以及映射上的
@@ -532,9 +532,9 @@ total := xs.iter().copied().fold(i32(0), (acc, x) => (acc + x)); // 6
 large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 ```
 
-组合器以与 Rust 相同的方式向闭包传递参数：
+组合子以与 Rust 相同的方式向闭包传递参数：
 
-| 闭包接收 | 组合器 |
+| 闭包接收 | 组合子 |
 | --- | --- |
 | 元素本身 | `map`、`fold((acc, x) => …)`、`for_each`、`any`、`all`、`position`、`filter_map`、`find_map`、`flat_map`、`reduce` |
 | 元素的 `&` | `filter`、`min_by_key`、`max_by_key`、`partition`；`min_by((a, b) => …)` 与 `max_by` 借出两个元素，返回 `Ordering` |
@@ -544,7 +544,7 @@ large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 - `zip` 与 `enumerate` 给出 `Tuple`（`p.0`、`p.1`），`unzip(ArrayList(A), ArrayList(B))` 把成对元素拆成两个集合。
 - `collect` 接收集合的类型，如上例。映射键的快照是 `m.keys().cloned().collect(ArrayList(K))`。
 - `step_by`、`flatten`（元素是集合时）、`sum`、`product`、`skip`、`take`、`chain` 与 `rev` 与 Rust 相同。
-- `Option` 与 `Result` 的组合器消耗其接收者。`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`
+- `Option` 与 `Result` 的组合子消耗其接收者。`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`
   （`Copy` 载荷用 `copied()`）把 `Option(&T)` 变回 `Option(T)`。
 - 每个带 `Ord` 的类型都有 `a.max(b)`、`a.min(b)` 和 `a.cmp(&b)`。`cmp` 返回的 `Ordering` 有 `is_lt`、`is_le`、`is_gt`、
   `is_ge`、`is_eq`、`is_ne`、`reverse`、`then` 与 `then_with`，并可用 `==` 比较。

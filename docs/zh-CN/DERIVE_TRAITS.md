@@ -1,6 +1,6 @@
 # 派生 trait（Derive Traits）
 
-`derive` 是一个编译期内建函数，可以自动为结构体和枚举类型生成 trait 实现。它的功能类似于 Rust 的 `#[derive(...)]` 属性，但使用函数调用语法。
+`derive` 是一个编译期内置函数，可以自动为结构体和枚举类型生成 trait 实现。它的功能类似于 Rust 的 `#[derive(...)]` 属性，但使用函数调用语法。
 
 `derive` 自己生成七个 trait 的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（在 prelude 中）以及 `Debug`（`std/fmt`）。这个列表是封闭的：其他任何 trait 都请手写 `impl`（[见下文](#需要手写-impl-的-trait)），`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）也不例外。
 
@@ -266,7 +266,7 @@ impl(
 );
 ```
 
-每个分支按位置绑定它的变体的负载，因此 `${pos}` 就是该变体自己的字段。`match` 让消息与枚举保持同步：新增一个变体会让 match 不再穷尽（E0607），给变体新增一个负载字段会让分支的模式形状不符（E0626）。
+每个分支按位置绑定它的变体的载荷，因此 `${pos}` 就是该变体自己的字段。`match` 让消息与枚举保持同步：新增一个变体会让 match 不再穷尽（E0607），给变体新增一个载荷字段会让分支的模式形状不符（E0626）。
 
 ### ToJson / FromJson
 

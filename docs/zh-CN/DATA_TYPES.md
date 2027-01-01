@@ -262,7 +262,7 @@ i32_array.len(); // 3，编译期已知
 (i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
-Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬空的视图从构造上就被排除了：
+Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬垂的视图从构造上就被排除了：
 
 - **区间是借用的窗口。** 在 `Array(T, N)`、`ArrayList(T)` 或 `[T]` 上，
   `&xs(a..b)` 和 `&xs(a..=b)` 是指向同一批元素的 `&[T]`，借用自 `xs`：它存活期间
@@ -581,7 +581,7 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 
 由此推出的规则：
 
-- 含有任何私有字段的类型需要为外部调用者提供构造函数（`Counter.new`），外部代码只能通过方法读取这种类型。`{ ... }` 展开同样会被拒绝，`match` 模式中写出私有字段也一样，所以私有字段不会从中泄漏。
+- 含有任何私有字段的类型需要为外部调用方提供构造函数（`Counter.new`），外部代码只能通过方法读取这种类型。`{ ... }` 展开同样会被拒绝，`match` 模式中写出私有字段也一样，所以私有字段不会从中泄漏。
 - 要测试私有成员，把测试文件放在**模块旁边**（`counter.yo` 旁的 `counter.test.yo`）：兄弟模块可以访问它们，这正是 Rust 文件内 `#[cfg(test)] mod tests` 的对应形式；而放在其他目录的测试只能覆盖公开接口。`yo test <dir>` 会运行兄弟测试；普通构建把 `test(...)` 视为空操作。
 - 兄弟模块规则让目录成为一个单元：`std/sync/condvar.yo` 可以调用 `std/sync/mutex.yo` 声明的 `_raw_handle_ptr` 方法，而 `std/thread.yo` 不行。
 - 静态形式 `Counter._bump(c, i32(1))` 与实例调用受到完全相同的检查；泛型 `impl(generic(T), ...)` 提供的方法以该 impl 所在的模块为声明处。
@@ -635,7 +635,7 @@ export(Level);
 
 - **填充列表的辅助函数用 `&mut` 接收它：** `fill :: (fn(out :
   &mut ArrayList(i32)) -> unit)(...)`。普通的 `out : ArrayList(i32)` 参数会把列表
-  从调用者那里移走。
+  从调用方那里移走。
 - **通过位置写集合的元素：** `rows(i).push(x)`、`m(k).push(x)`，
   `for(&mut xs, x => x.push(...))`，或
   `match(rows.get_mut(i), .Some(l) => l.push(x), .None => ())`。按值的 `for`
@@ -644,7 +644,7 @@ export(Level);
   `l := match(m.remove(k), .Some(v) => v, .None => ArrayList(T).new());
   l.push(x); m.insert(k, l);`，或者先 `self.f.take()`，再 `self.f = .Some(l)`。
 - **两个持有者都要写入的列表是 `Rc(RefCell(ArrayList(T)))`**，通过
-  `b.*.with_mut(l => l.push(x))` 写入：单独的 `Rc` 载荷是只读的（E0919）。往调用者
+  `b.*.with_mut(l => l.push(x))` 写入：单独的 `Rc` 载荷是只读的（E0919）。往调用方
   保留的列表里记录内容的闭包，用 `{ &mut list }` 捕获来借用它。
 
 ### ArrayList

@@ -19,7 +19,7 @@ Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全
 
 ## 特性
 
-- [所有权与借用](./OWNERSHIP_AND_BORROWING.md) —— 默认是值：一个所有者，最后一次使用时移动，拷贝要显式写 `.clone()`；`&T`/`&mut T` 引用的类型带有它的来源，像 Rust 的借用检查器一样在编译期检查；共享用 `Rc`/`Arc` 显式表达。
+- [所有权与借用](./OWNERSHIP_AND_BORROWING.md) —— 默认是值：一个所有者，最后一次使用时移动，复制要显式写 `.clone()`；`&T`/`&mut T` 引用的类型带有它的来源，像 Rust 的借用检查器一样在编译期检查；共享用 `Rc`/`Arc` 显式表达。
 - [默认内存安全](./MEMORY_SAFETY.md) —— 对裸指针的每次使用、C 调用和内联汇编都写在 `unsafe(...)` 里；`yo unsafe-report` 列出 unsafe 表面。
 - [显式分配器](./EXPLICIT_ALLOCATORS.md) —— 默认使用全局分配器，也可以在创建处传一个参数指定。
 - [形式化验证](./FORMAL_VERIFICATION.md) —— `requires`/`ensures` 契约，在运行时检查；`--report` 显示哪些已被证明；无法运行的子句计为 `unchecked`。
