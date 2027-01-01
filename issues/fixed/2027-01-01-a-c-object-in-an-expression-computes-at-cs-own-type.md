@@ -3,7 +3,7 @@
 **Severity:** S1: a wrong value without a message, in code without `unsafe`; a shift can be undefined in C.
 
 - Filed: 2027-01-01, found by the prover's third reader.
-- Status: open, planned for v0.2.100. In v0.2.98 as well, and in v0.2.99. `--backend c` only.
+- Status: fixed in v0.2.100. Releases to v0.2.99 have it, with `--backend c` only.
 
 ## Reproducer
 
@@ -39,24 +39,15 @@ export(main);
 
 A `bool` field of an adopted struct over a C `int` that holds 2 is compared in the same way.
 
-## Workaround
-
-Bind the object to a name of its Yo type first. C converts the value there, and every use reads the variable:
-
-```yo ignore
-(total : i32) = TOTAL;
-(count : i64) = COUNT;
-(bits : u64) = flags;
-(on : bool) = mode;
-println(total % i32(10));
-```
-
-All four values are right then, at `--optimize 0` and `2`, in v0.2.98 as well. In a header of your own, a macro written with parentheses and a cast, `#define TOTAL ((int32_t)(200 - 1))`, is right too; a global has no such form.
-
 ## Root cause
 
 The value of a C object is printed as its bare C name (`_outside`, src/codegen/yir/printer.yo, and `prim`, src/codegen/yir/ops.yo). C gives the name its own type, `unsigned` and not `uint64_t`, and puts a macro's text into the expression without parentheses, so the operators around it bind to its parts.
 
-## Fix direction
+## Fix
 
-A read of a C object is printed as `((T)(NAME))`, where `T` is the C type of its Yo type. A write and an address keep the bare name.
+- A value read of a header's object, or of a field of a header's struct, is printed `((T)(NAME))`, where `T` is the C type of its Yo type (`place_value`, `src/codegen/yir/places.yo`). C casts no record: one is printed `(NAME)`. A step into it starts from `(NAME)`, and a pointer is converted before it is followed. Writes and addresses keep the bare name.
+- The result of a header's call is printed in parentheses: it may be a macro of several operators.
+- `&mut f.b` and a kept `&f.b` of a `bool` field that is no `_Bool` in the header are E0968, as for a bit-field: the address is one of an `int`.
+- `--backend llvm` refused a struct with such a `bool` (E1510). It reads the integer there and compares it with 0. It also refused a header's struct that has a field of another header's struct, when it met the outer one first. To write such a field, `f.b = v`, is still E1510 there.
+
+Tests: `tests/c-include-yo-types.test.yo`, and the CLI case `a-value-of-a-header-has-its-yo-type`.
