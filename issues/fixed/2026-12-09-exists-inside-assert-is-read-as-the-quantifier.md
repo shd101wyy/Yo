@@ -2,7 +2,7 @@
 
 **Severity:** S2 — `assert(io.await(exists("a", io)), …)` in an entry file is rejected ("quantifier binder must be (name : Type)", or E0610 behind a `!`); binding the result first works
 
-**Status:** OPEN
+**Status:** fixed in v0.2.100
 
 **Found:** 2026-12-09 by the VERDICTS-102 probes `x1`, `x2` (`ToPath`'s lane, STD_RUST_ALIGNMENT P-2). Reproduced on the v0.2.85 seed against develop's std at `2c1dc51ab`. Once `fs.exists` takes a literal (VERDICTS-102), the inline form is the line a model writes first.
 
@@ -64,15 +64,22 @@ in a template and in `b := !…`, and `assert(!io.await(ex2(…)), …)` is acce
 **Workarounds** (both compiled and run): `found := io.await(exists(…, io));` and `assert(!found, …)`; or another name
 for the import, `ex2 :: exists;`.
 
-## Fix direction
+## Fix
 
-Dispatch on the call's shape as well as the context: `exists` is the quantifier only when its first
-argument is a `(name : Type)` binder; any other `exists(...)` is the ordinary call path, in every context.
-That keeps the quantifier's spelling and removes the collision with `fs.exists` without renaming either.
-Separately, the assert bracket should follow the file's resolved verification mode rather than entry-file
-membership (step 1), or document that an entry file's `assert` is always a proof site.
+`exists(...)` in a clause or an `assert` is the quantifier when its first argument is a binder `(name : Type)`, or
+when the program binds no `exists` (the quantifier's error is the one to show then). Any other `exists(...)` is an
+ordinary call (`_exists_is_quantifier`, `src/evaluator/exprs/dispatch.yo`). An argument with a label,
+`exists(path : p, io)`, has the form of a binder, so the evaluator asks whether a type stands behind the `:`.
+
+What decides whether a clause can run, and the verifier's reader, ask `is_call_of_own_exists`. An `ensures` is asked
+about before it is evaluated; there a call of the program's own `exists` whose first argument has a label counts as the
+quantifier, so that clause is counted `unchecked` and does not run.
+
+The other names that a clause reads specially (`forall`, `old`, `law`, `yields`, `seq_*`, ...) are reserved: a program
+that defines one is E0407.
+
+An `assert` of a file that is named on the command line is still read as a specification (step 1 above).
 
 ## Regression test
 
-None yet; it lands with the fix: the repro's inline form (with and without `!`) compiling and running in an
-entry file, and a contract that uses `exists((x : T), p)` still read as the quantifier.
+`tests/cli-cases/exists-in-an-assert-is-the-programs-own`.

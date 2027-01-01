@@ -9,8 +9,10 @@
 { ArrayList, ArrayListIntoIter } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, SharedList, SharedListCell, shared_list, no_types } :: import("./types/definitions.yo");
-{ t_unit, t_bool, t_comptime_int, t_comptime_float, t_comptime_string, t_type, t_some_t_of_kind } :: import("./types/creators.yo");
+{ t_unit, t_bool, t_comptime_int, t_comptime_float, t_comptime_string, t_type, t_some_t_of_kind, OPEN_VALUE_ARGUMENT, some_binder_kind_name } :: import("./types/creators.yo");
 { is_type_kind } :: import("./types/guards.yo");
+{ type_is_open } :: import("./types/utils.yo");
+{ integer_argument_text, type_key } :: import("./types/type-key.yo");
 { AstExpr } :: import("./expr.yo");
 { are_types_compatible, are_types_identical, TypeMark, type_mark, text_mark, no_mark } :: import("./types/compatibility.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -1332,6 +1334,62 @@ lookup_type_ctor_value :: (fn(func_id : &String) -> Option(EvalValue))(
   )
 );
 export(register_type_ctor_value, lookup_type_ctor_value);
+/// A constructor's argument as `register_trait_value_args` and
+/// `register_nominal_value_args` record it: the
+/// text of a value that is known in all its parts, nothing for a type, and
+/// an open one (`is_open_value_argument`) for the rest. `of_value`: the parameter
+/// takes a value, no type.
+value_argument_text :: (fn(arg : &EvalValue, of_value : bool, ensures(!r.is_empty() || !is_unknown_val(arg))) -> (r : String))(
+  match(
+    arg,
+    // A value parameter of a generic impl or function is a type variable where
+    // the types over it are evaluated.
+    Rc(.TypeVal(Rc(.SomeT({ id, name })))) => if(of_value || some_binder_kind_name(id).is_some(), `${OPEN_VALUE_ARGUMENT}${name}`, String.new()),
+    Rc(.TypeVal(_)) => String.new(),
+    Rc(.IntLit(raw)) => integer_argument_text(raw),
+    Rc(.BoolVal(_) | .FloatLit(_) | .StrLit(_)) => value_to_string(arg),
+    Rc(.EnumVal(variant, fields)) => cond(
+      fields.is_empty() => value_to_string(arg),
+      true => _parts_argument(`.${variant}`, &fields.*.*.items)
+    ),
+    Rc(.StructVal(_, _, parts) | .TupleVal(parts) | .ArrayVal(parts)) => _parts_argument(String.new(), &parts.*.*.with(xs => xs.clone())),
+    // A function is one value where it is named, and holds nothing.
+    Rc(.FuncVal(data, captured)) => if(captured.len() == usize(0), `fn ${data.*.*.func_id}`, String.from(OPEN_VALUE_ARGUMENT)),
+    _ => String.from(OPEN_VALUE_ARGUMENT)
+  )
+);
+/// The text of a value with `parts`, `head` before them; `OPEN_VALUE_ARGUMENT` when
+/// one of them is not known.
+_parts_argument :: (fn(head : String, parts : &ArrayList(EvalValue), ensures(!r.is_empty())) -> (r : String))({
+  mut(texts) := ArrayList(String).new();
+  for(parts, part => {
+    text := match(part, Rc(.TypeVal(t)) => if(type_is_open(t), String.from(OPEN_VALUE_ARGUMENT), type_key(t)), _ => value_argument_text(part, true));
+    if(text.starts_with(OPEN_VALUE_ARGUMENT), {
+      return(String.from(OPEN_VALUE_ARGUMENT));
+    });
+    texts.push(text);
+  });
+  `${head}(${texts.join(", ")})`
+});
+/// The value of a type constructor's argument, by the text recorded for it
+/// (`register_nominal_value_args`, types/creators.yo).
+(g_argument_values : RefCell(HashMap(String, EvalValue))) = RefCell(HashMap(String, EvalValue)).new(HashMap(String, EvalValue).new());
+note_argument_value :: (fn(text : &String, value : &EvalValue, ensures(argument_value(text).is_some())) -> unit)({
+  if(argument_value(text).is_none(), {
+    _ := g_argument_values.with_mut({ key : text.clone(), value : Rc.clone(value) }(m) => m.insert(key, value));
+  });
+});
+argument_value :: (fn(text : &String) -> Option(EvalValue))(g_argument_values.with({ text }(m) => m.get(text).cloned()));
+/// The types of the parameters of the constructor that made an instance, by the
+/// instance's id, for one with a value argument.
+(g_argument_types : RefCell(HashMap(String, SharedList(TypeValue)))) = RefCell(HashMap(String, SharedList(TypeValue))).new(HashMap(String, SharedList(TypeValue)).new());
+note_argument_types :: (fn(id : &String, types : &SharedList(TypeValue), ensures(argument_types(id).is_some())) -> unit)({
+  if(argument_types(id).is_none(), {
+    _ := g_argument_types.with_mut({ key : id.clone(), types : Rc.clone(types) }(m) => m.insert(key, types));
+  });
+});
+argument_types :: (fn(id : &String) -> Option(SharedList(TypeValue)))(g_argument_types.with({ id }(m) => m.get(id).cloned()));
+export(value_argument_text, note_argument_value, argument_value, note_argument_types, argument_types);
 /// The first instance of each type constructor that the program made over type
 /// variables, each argument another one: `W(A, B)` in `impl(generic(A : Type, B : Type),
 /// W(A, B), ...)`. Its fields are written in the constructor's own parameters.

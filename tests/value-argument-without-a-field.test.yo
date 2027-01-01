@@ -1,0 +1,180 @@
+//! A value argument that no field holds is a part of the type
+//! (issues/fixed/2026-12-25-a-method-of-a-type-whose-value-parameter-no-field-uses-is-not-found.md).
+{ assert } :: import("std/assert");
+
+/// A length in units of the power `M`.
+Quantity :: (fn(comptime(M) : usize) -> comptime(Type))(struct(value : i32));
+
+add :: (fn(generic(M : usize), a : Quantity(M), b : Quantity(M)) -> i32)(a.value + b.value);
+
+sum :: (fn(generic(M : usize), a : Quantity(M), b : Quantity(M)) -> Quantity(M))(Quantity(M)(value : (a.value + b.value)));
+
+power_of :: (fn(generic(M : usize), _a : &Quantity(M)) -> usize)(M);
+
+area_of :: (fn(generic(M : usize), a : Quantity(M)) -> i32)(i32(1) + i32(M));
+
+area :: (fn(a : Quantity(usize(2))) -> i32)(a.value);
+
+test("two arguments of one parameter have one value", {
+  assert(add(Quantity(usize(1))(value : i32(2)), Quantity(usize(1))(value : i32(3))) == i32(5), "one unit");
+  comptime_expect_error(add(Quantity(usize(1))(value : i32(2)), Quantity(usize(2))(value : i32(3))), "Cannot unify");
+});
+
+test("the value is known in the body and in the result", {
+  q := Quantity(usize(7))(value : i32(1));
+  assert(power_of(&q) == usize(7), "in the body");
+  assert(area(sum(Quantity(usize(2))(value : i32(2)), Quantity(usize(2))(value : i32(3)))) == i32(5), "in the result");
+  comptime_expect_error(area(sum(Quantity(usize(3))(value : i32(2)), Quantity(usize(3))(value : i32(3)))), "Cannot unify");
+});
+
+Other :: (fn(comptime(M) : usize) -> comptime(Type))(struct(value : i32));
+
+/// Its parameters in another order than its fields, and swapped by the impl.
+Grid :: (fn(comptime(N) : usize, comptime(M) : usize) -> comptime(Type))(struct(rows : Array(u8, N), columns : Array(u8, M)));
+
+rows_of :: (fn(generic(M : usize, N : usize), _g : &Grid(M, N)) -> usize)(M);
+
+square :: (fn(generic(N : usize), _g : &Grid(N, N)) -> usize)(N);
+
+test("a parameter over a number takes no other type", {
+  comptime_expect_error(area_of(i32(3)), "Cannot unify");
+  comptime_expect_error(area_of(Other(usize(1))(value : i32(3))), "Cannot unify");
+  g := Grid(usize(5), usize(2))(rows : Array(u8, usize(5)).fill(u8(0)), columns : Array(u8, usize(2)).fill(u8(0)));
+  assert(rows_of(&g) == usize(5), "by position");
+  comptime_expect_error({
+    h := Grid(usize(5), usize(2))(rows : Array(u8, usize(5)).fill(u8(0)), columns : Array(u8, usize(2)).fill(u8(0)));
+    square(&h)
+  }, "Cannot unify");
+});
+
+impl(generic(P : usize), Quantity(P), power : (fn(self : &Self) -> usize)(P));
+
+Powered :: trait(squared : (fn(self : &Self) -> usize));
+
+impl(generic(P : usize), Quantity(P), Powered(squared : (fn(self : &Self) -> usize)(P * usize(2))));
+
+squared_of :: (fn(generic(T : Type), t : &T, where(T <: Powered)) -> usize)(t.squared());
+
+test("a member of the impl for every value", {
+  a := Quantity(usize(3))(value : i32(1));
+  b := Quantity(usize(4))(value : i32(1));
+  assert((a.power() == usize(3)) && (b.power() == usize(4)), "inherent");
+  assert((squared_of(&a) == usize(6)) && (squared_of(&b) == usize(8)), "through a bound");
+});
+
+/// A `bool`, and an enum without fields that hold it.
+Flag :: (fn(comptime(ON) : bool) -> comptime(Type))(enum(Set(value : i32), Unset));
+
+both :: (fn(generic(ON : bool), _a : &Flag(ON), _b : &Flag(ON)) -> i32)(i32(1));
+
+test("a bool", {
+  on := Flag(true).Set(i32(1));
+  off := Flag(false).Set(i32(1));
+  assert(both(&on, &on) == i32(1), "both on");
+  assert(both(&off, &off) == i32(1), "both off");
+  comptime_expect_error({
+    x := Flag(true).Set(i32(1));
+    y := Flag(false).Set(i32(1));
+    both(&x, &y)
+  }, "Cannot unify");
+});
+
+/// A string, and an enum's variant.
+Tagged :: (fn(comptime(S) : comptime_str) -> comptime(Type))(struct(value : i32));
+
+Mode :: enum(Slow, Fast);
+
+Run :: (fn(comptime(M) : Mode) -> comptime(Type))(struct(value : i32));
+
+same_tag :: (fn(generic(S : comptime_str), _a : &Tagged(S), _b : &Tagged(S)) -> bool)(true);
+
+same_mode :: (fn(generic(M : Mode), _a : &Run(M), _b : &Run(M)) -> bool)(true);
+
+test("a string and a variant", {
+  assert(same_tag(&Tagged("a")(value : i32(1)), &Tagged("a")(value : i32(2))), "one tag");
+  assert(same_mode(&Run(Mode.Fast)(value : i32(1)), &Run(Mode.Fast)(value : i32(2))), "one mode");
+  comptime_expect_error(same_tag(&Tagged("a")(value : i32(1)), &Tagged("b")(value : i32(2))), "Cannot unify");
+  comptime_expect_error(same_mode(&Run(Mode.Fast)(value : i32(1)), &Run(Mode.Slow)(value : i32(2))), "Cannot unify");
+});
+
+/// A compile-time function whose result is over its number, given or solved
+/// (`Tlsf(addr_of(HEAP), …)` of `std/heap/tlsf` is one).
+quantity_of :: (fn(comptime(N) : usize) -> comptime(Quantity(N)))(Quantity(N)(value : i32(1)));
+
+quantity_over :: (fn(generic(N : usize), comptime(_bytes) : Array(u8, N)) -> comptime(Quantity(N)))(Quantity(N)(value : i32(1)));
+
+test("the result of a compile-time function", {
+  given :: quantity_of(usize(3));
+  solved :: quantity_over([u8(1), u8(2)]);
+  assert((given.power() == usize(3)) && (solved.power() == usize(2)), "a method");
+  assert((squared_of(&given) == usize(6)) && (squared_of(&solved) == usize(4)), "through a bound");
+});
+
+/// A function parameter over the number: its argument is the constructor's instance
+/// for the number of the call.
+with_power :: (fn(generic(M : usize), _bytes : Array(u8, M), f : Impl(Fn(q : Quantity(M)) -> usize)) -> usize)(f(Quantity(M)(value : i32(4))));
+
+with_bound :: (fn(generic(M : usize, F : Type), _bytes : Array(u8, M), f : F, where(F <: (Fn(q : Quantity(M)) -> usize))) -> usize)(f(Quantity(M)(value : i32(4))));
+
+with_flag :: (fn(generic(ON : bool), _at : &Flag(ON), f : Impl(Fn(q : Flag(ON)) -> i32)) -> i32)(f(Flag(ON).Set(i32(6))));
+
+Cells :: (fn(comptime(N) : usize) -> comptime(Type))(struct(cells : Array(u8, N)));
+
+with_cells :: (fn(generic(N : usize), at : Array(u8, N), f : Impl(Fn(q : Cells(N)) -> usize)) -> usize)(f(Cells(N)(cells : at)));
+
+option_power :: (fn(generic(M : usize), _bytes : Array(u8, M), q : Option(Quantity(M))) -> usize)(match(q, .Some(x) => x.power(), .None => usize(0)));
+
+/// The number is known from a type argument alone, under another name in each function.
+option_of :: (fn(generic(M : usize), q : Option(Quantity(M))) -> usize)(match(q, .Some(x) => (x.power() + M), .None => M));
+
+option_over :: (fn(generic(K : usize), q : &Option(Quantity(K)), _at : &Quantity(K)) -> usize)(match(q, .Some(x) => x.power(), .None => K));
+
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(held : T));
+
+held_cells :: (fn(generic(N : usize), h : Held(Cells(N))) -> usize)(h.held.cells.len() + N);
+
+/// Methods and generic functions over the enum take it by the number that the call knows.
+unwrapped :: (fn(generic(M : usize), q : Option(Quantity(M))) -> usize)({
+  known := q.is_some();
+  x := q.unwrap();
+  cond(known => x.power(), true => usize(0))
+});
+
+size_of_option :: (fn(generic(T : Type), _q : &Option(T)) -> usize)(size_of(Option(T)));
+
+cells_in_option :: (fn(generic(N : usize), q : &Option(Cells(N))) -> usize)(size_of_option(q) + N);
+
+test("through a method or a generic function", {
+  three := Option(Quantity(usize(3))).Some(Quantity(usize(3))(value : i32(1)));
+  four := Option(Quantity(usize(4))).Some(Quantity(usize(4))(value : i32(1)));
+  assert((unwrapped(three) == usize(3)) && (unwrapped(four) == usize(4)), "two numbers");
+  small := Option(Cells(usize(2))).None;
+  large := Option(Cells(usize(40))).None;
+  assert((cells_in_option(&large) - cells_in_option(&small)) == usize(74), "two sizes");
+});
+
+test("behind another type", {
+  some := Option(Quantity(usize(3))).Some(Quantity(usize(3))(value : i32(1)));
+  assert(option_over(&some, &Quantity(usize(3))(value : i32(1))) == usize(3), "beside another argument");
+  assert(option_of(some) == usize(6), "alone");
+  assert(option_of(Option(Quantity(usize(5))).None) == usize(5), "without a value");
+  held := Held(Cells(usize(2)))(held : Cells(usize(2))(cells : Array(u8, usize(2)).fill(u8(0))));
+  assert(held_cells(held) == usize(4), "a field of that length");
+  comptime_expect_error({
+    other := Option(Quantity(usize(3))).Some(Quantity(usize(3))(value : i32(1)));
+    option_over(&other, &Quantity(usize(4))(value : i32(1)))
+  }, "Cannot unify");
+});
+
+test("in the type of a function parameter", {
+  three := Array(u8, usize(3)).fill(u8(1));
+  assert(with_power(three, (q : Quantity(usize(3))) => q.power()) == usize(3), "a written type");
+  assert(with_power(three, q => (q.power() + usize(q.value))) == usize(7), "no type written");
+  assert(with_bound(three, (q : Quantity(usize(3))) => q.power()) == usize(3), "a bound");
+  flag := Flag(true).Set(i32(1));
+  assert(with_flag(&flag, (q : Flag(true)) => match(q, .Set(v) => v, .Unset => i32(0))) == i32(6), "a bool");
+  assert(with_cells(three, (q : Cells(usize(3))) => q.cells.len()) == usize(3), "a field of that length");
+  assert(with_cells(three, q => q.cells.len()) == usize(3), "and no type written");
+  assert(option_power(three, .Some(Quantity(usize(3))(value : i32(1)))) == usize(3), "behind another type");
+  comptime_expect_error(with_power(Array(u8, usize(3)).fill(u8(1)), (q : Quantity(usize(4))) => q.power()), "Quantity(3)");
+});

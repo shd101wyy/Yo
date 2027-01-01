@@ -1,5 +1,7 @@
 # Generic inference ignores the phantom type arguments of structs
 
+**Status: FIXED in v0.2.100.** The definition-time trial of a struct constructor records the type arguments that no field mentions, and inference unifies them in every argument and in the result. Test: `tests/type-argument-without-a-field.test.yo`.
+
 **Severity:** S1 (raised from S2 on 2027-01-01: an invalid call is accepted without a word) — a phantom struct index stops separating instantiations when it reaches a `generic(T)` function: `_PS(i32)` flows into `_PS(bool)` through an identity function, and a `T` known only from a struct's phantom argument is never checked against another argument's.
 
 **Found:** 2026-10-01 (with its enum twin); split off 2026-10-03 when the enum
