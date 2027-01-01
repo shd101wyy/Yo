@@ -4,6 +4,8 @@
 
 Found 2026-12-23 by lane `v93-lent-closure-captures`, on develop `26f8220839`.
 
+**Status:** fixed 2026-12-30 (v0.2.99): all four are the intended error. Test: `tests/closure-capture-list.test.yo`.
+
 ## Reproducer
 
 ```yo

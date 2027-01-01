@@ -6,7 +6,7 @@
 reachable from `tests/type_reflection.test.yo`, but its `is_closure` field is
 never asserted anywhere, and the compiler's only construction site writes a
 literal `false`. **Class**: api-lie (a documented public reflection field that
-cannot report the thing it names). **Status**: OPEN.
+cannot report the thing it names). **Status**: fixed 2026-12-30 (v0.2.99), layer 1 below: a closure is an `Fn` trait, so a function type never is one and layer 2 has nothing to tell. Test: `tests/type-reflection.test.yo`.
 
 ## Symptom
 
