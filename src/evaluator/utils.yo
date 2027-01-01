@@ -3353,11 +3353,15 @@ reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String,
   );
   .Ok(())
 });
+/// The way out E0908 offers for a write through the `&T` parameter `v`.
+shared_borrow_param_fix :: (fn(v : &Variable, ensures(!fix.is_empty())) -> (fix : String))(
+  `declare it \`${v.*.*.name} : &mut T\` to write the caller's value, take it by value (\`${v.*.*.name} : T\`, without \`&\`) to own and write a copy, or copy it into a local first (\`q := ${v.*.*.name}.*;\`) and write the copy`
+);
 /// Why a write through a shared reference is refused: what the binding is, as the end of a
 /// sentence, and how the program can write what it refers to.
 _SharedBinding :: struct(is : String, way_out : String);
 /// What the `&` capture `v` is. `.None` for a binding that is no `&` capture.
-_shared_capture :: (fn(v : &Variable) -> Option(_SharedBinding))(
+_shared_capture :: (fn(v : &Variable, ensures(r.is_some() == (borrow_capture_outer(v.*.*.id()).is_some() || is_reference_capture_binding(v.*.*.id())))) -> (r : Option(_SharedBinding)))(
   match(
     borrow_capture_outer(v.*.*.id()),
     .Some(b) => .Some(
@@ -9457,7 +9461,8 @@ local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only :
     return(.Ok(()));
   });
   name := place.root_name.clone();
-  // A capture and the binding of a match have no declaration `name := &...`.
+  // A capture, a closure's parameter and the binding of a match have no declaration
+  // `name := &...`.
   (declared : bool) = local_borrow_info_of(&place.root_name, &place.root_decl).is_some();
   borrow := String.from("a `&` borrow, which is read-only");
   shared := if(
@@ -9466,7 +9471,15 @@ local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only :
       is : borrow.clone(),
       way_out : `declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name};\`) and write the copy`
     ),
-    match(local_borrow_root_variable(place, env), .Some(v) => _shared_capture(&v), .None => .None).unwrap_or(
+    match(
+      local_borrow_root_variable(place, env),
+      .Some(v) => if(
+        v.*.is_imm_borrow() && !v.*.is_borrow_match_binding(),
+        Option(_SharedBinding).Some(_SharedBinding(is : String.from("a `&T` parameter, a read-only borrow of the caller's value"), way_out : shared_borrow_param_fix(&v))),
+        _shared_capture(&v)
+      ),
+      .None => .None
+    ).unwrap_or(
       _SharedBinding(is : borrow, way_out : String.from("bind it with `&mut` to write through it, or copy the value into a local and write the copy"))
     )
   );
@@ -15545,7 +15558,7 @@ export(RepointHidden, variable_holds_reference_value, field_read_binds_reference
 export(with_declared_origins, method_call_fn_type, type_argument_is_invariant, _unlabeled_value);
 export(reference_crossed_at, place_is_behind_reference);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
-export(local_borrow_alias_statement, LocalBorrowPlace, LocalBorrowMark, local_borrows_mark, local_borrows_truncate, deref_exempt_mark, deref_exempt_clear, deref_exempt_take, deref_exempt_marks, binder_read_mark, binder_read_clear, binder_read_take, reference_read_wanted, expects_a_reference, note_reference_read, is_reference_read, reference_binding_read_type, note_reference_field_read, forget_reference_field_read, is_reference_field_read, reference_field_read_is_place, reference_field_read_mode, reference_field_read_type, reject_reference_field_without_deref, reference_field_store_mark, reference_field_store_clear, is_reference_field_store_target, reject_reference_field_value_store, reject_write_through_shared_reference_field, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, note_ctfe_reference_param, note_ctfe_reference_params, is_ctfe_reference_param, deref_reads_through_pointee, variable_is_reference_binding, deref_operand_is_raw_pointer, deref_rule_applies, note_binder_value_read, forget_binder_value_read, reject_reference_without_deref, local_borrow_block_begin, local_borrow_block_end, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_info_of, local_borrow_info_of_variable, variable_is_mut_borrow, variable_is_imm_borrow, local_borrow_info_placeholder, local_borrow_require_writable, local_borrow_root_is_shared_reference, writes_through_a_shared_reference, local_borrow_write_expr, local_borrow_is_scalar_type, local_borrow_is_repointed, local_borrow_register, local_borrow_update, is_projection_result_value);
+export(shared_borrow_param_fix, local_borrow_alias_statement, LocalBorrowPlace, LocalBorrowMark, local_borrows_mark, local_borrows_truncate, deref_exempt_mark, deref_exempt_clear, deref_exempt_take, deref_exempt_marks, binder_read_mark, binder_read_clear, binder_read_take, reference_read_wanted, expects_a_reference, note_reference_read, is_reference_read, reference_binding_read_type, note_reference_field_read, forget_reference_field_read, is_reference_field_read, reference_field_read_is_place, reference_field_read_mode, reference_field_read_type, reject_reference_field_without_deref, reference_field_store_mark, reference_field_store_clear, is_reference_field_store_target, reject_reference_field_value_store, reject_write_through_shared_reference_field, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, note_ctfe_reference_param, note_ctfe_reference_params, is_ctfe_reference_param, deref_reads_through_pointee, variable_is_reference_binding, deref_operand_is_raw_pointer, deref_rule_applies, note_binder_value_read, forget_binder_value_read, reject_reference_without_deref, local_borrow_block_begin, local_borrow_block_end, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_info_of, local_borrow_info_of_variable, variable_is_mut_borrow, variable_is_imm_borrow, local_borrow_info_placeholder, local_borrow_require_writable, local_borrow_root_is_shared_reference, writes_through_a_shared_reference, local_borrow_write_expr, local_borrow_is_scalar_type, local_borrow_is_repointed, local_borrow_register, local_borrow_update, is_projection_result_value);
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names, ctor_over_variables);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);

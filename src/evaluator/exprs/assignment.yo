@@ -90,7 +90,7 @@
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
 { compile_time_value_to_keep, write_compile_time_place, reject_runtime_write_of_comptime_binding } :: import("../values/compile-time-place.yo");
-{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, component_lend_require_mut, place_root_binding, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, reject_implicit_capture_write, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, CallParams, fn_params, local_borrow_write_expr, bind, type_holds_closure_loans, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, _static_value_offense, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_read_mode, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for, reject_bound_borrowing_future, writes_through_a_shared_reference, reject_write_in_clause } :: import("../utils.yo");
+{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, component_lend_require_mut, place_root_binding, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, reject_implicit_capture_write, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, shared_borrow_param_fix, local_borrow_require_writable, local_borrow_root_is_shared_reference, CallParams, fn_params, local_borrow_write_expr, bind, type_holds_closure_loans, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, _static_value_offense, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_read_mode, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for, reject_bound_borrowing_future, writes_through_a_shared_reference, reject_write_in_clause } :: import("../utils.yo");
 { debug_knob, module_text, line_of_row } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
@@ -317,10 +317,6 @@ shared_borrow_param_root_of_place :: (fn(place : &AstExpr, env : &Environment, c
     .None => Option(Variable).None
   )
 });
-/// The way out E0908 offers for a write through the `&T` parameter `v`.
-_shared_borrow_param_fix :: (fn(v : &Variable) -> String)(
-  `declare it \`${v.*.*.name} : &mut T\` to write the caller's value, take it by value (\`${v.*.*.name} : T\`, without \`&\`) to own and write a copy, or copy it into a local first (\`q := ${v.*.*.name}.*;\`) and write the copy`
-);
 /// E0908: a write through the `&T` parameter `v`; `what` names it
 /// (`write \`p.n\``).
 reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
@@ -329,7 +325,7 @@ reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, t
       format_error_message_with_help(
         tok,
         `Cannot ${what}: \`${v.*.*.name}\` is a \`&T\` parameter, a read-only borrow of the caller's value.`,
-        Option(String).Some(_shared_borrow_param_fix(v))
+        Option(String).Some(shared_borrow_param_fix(v))
       ),
       E_WRITE_THROUGH_BORROW
     ),
@@ -714,7 +710,7 @@ require_no_inout_write_through_borrow :: (
                 root_type : type_to_string(&arg_ty),
                 global : Option(Variable).None,
                 borrow_error : Option(String).Some(
-                  `Cannot pass \`${_place_source_text(&arg)}\` as ${sb_target}: \`${sbv.*.name}\` is a \`&T\` parameter, a read-only borrow of the caller's value, and the callee writes it. To change it, ${_shared_borrow_param_fix(&sbv)}.`
+                  `Cannot pass \`${_place_source_text(&arg)}\` as ${sb_target}: \`${sbv.*.name}\` is a \`&T\` parameter, a read-only borrow of the caller's value, and the callee writes it. To change it, ${shared_borrow_param_fix(&sbv)}.`
                 )
               )
             );
