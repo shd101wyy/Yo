@@ -1051,7 +1051,7 @@ src/half.yo:2:55: half: ensures: proved, erased
 src/half.yo:2:78: half: division: proved, erased
 src/half.yo:2:78: half: overflow: proved, erased
 src/half.yo:4:14: main: requires of half: proved (stays: the function that is called checks it, for every caller)
-contracts: 5 check(s): 4 proved (set 038fd56f), 1 not proved; erased 3 proved checks (set d829f10b), every other check still runs
+contracts: 5 check(s): 4 proved (set 6f271425), 1 not proved; erased 3 proved checks (set 3fb8f34f), every other check still runs
 ```
 
 What goes and what stays:
