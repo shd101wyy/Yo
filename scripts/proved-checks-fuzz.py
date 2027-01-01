@@ -31,6 +31,7 @@ It ends with 3 when a proved check failed or the two builds differ, whatever els
 without naming a check; with 5 when nothing is wrong but the report left out a check that failed; else with 0.
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 # What a call gave back, for `--erased`: a build without its proved checks must say the same.
@@ -1197,10 +1198,10 @@ read_to :: (fn(x : &mut u32) -> unit)({ read_at = .Some(unsafe(addr_of(x.*))); }
 read_writes :: (fn() -> u32)({ match(read_at, .Some(at) => unsafe({ at.* = at.*.wrapping_add(u32(1)); }), .None => ()); u32(1) });
 tick_to :: (fn(x : &mut u32) -> unit)(unsafe(fuzz_tick_to(.Some((*void)(addr_of(x.*))))));
 rung :: (fn(data : *u8) -> unit)({ consume(data); consume(read_writes()); });
-// The signal comes late enough to find the sleep. Its caller reads the place after this call: read before it, the place would
-// be forgotten here, and the sleep would have nothing to forget.
-ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(20000), u32(0)))); });
-nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(30))));
+// Its caller reads the place after this call: read before it, the place would be forgotten here, and the sleep would have
+// nothing to forget. Another thread may get the signal, so the sleep is long enough for that one to wake on a busy machine.
+ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(3000), u32(0)))); });
+nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(25))));
 Lazy :: struct(n : u32, k : u32);
 derive(Lazy, Copy, Clone);
 seen_one :: (fn(x : &u32) -> u32)(x.*);
@@ -1241,7 +1242,7 @@ class Read:
         if what == 'mut':
             acts += [f'{z} = v', f'{z} = {z}.wrapping_add(v)']
         if what == 'signal':
-            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(30)))']
+            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(25)))']
         if what == 'wait':
             acts = ['while(i32(f.done) == i32(0), ())', '(mut(w) : i32) = i32(0); while(w == i32(0), { w = i32(f.done); })',
                     'while(!(is_done(&mut f.*)), ())', 'while(i32(f.done) == i32(0), consume(is_done(&mut f.*)))']
@@ -1560,23 +1561,25 @@ def waits_for_a_signal(text):
 def by_input(r):
     """What a run said of each input, and how it ended with the last one."""
     said = re.split(r'^(?=@\d+$)', r.stderr, flags=re.M)
-    return set(said[:-1]) | {f'{said[-1]}[{r.returncode}]'}
+    return said[:-1] + [f'{said[-1]}[{r.returncode}]']
 
 
 def agree(run, exe, kept, by_clock):
     """Whether the build without its proved checks does what the other one does, whose run from this input on is `kept`.
 
-    A function that waits for a signal may get it before it sleeps, when the machine is busy: then one build does not agree with
-    itself either. So it runs some times, and whatever it did for an input is something that the other build does for it too."""
+    On a busy machine a signal may miss the sleep that it is meant for, and then one build does not agree with itself either. So
+    a function that waits for one runs eight times, and what it did for an input twice, the other build has to do for it too."""
+    gone = run(exe + '-erased')
     if not by_clock:
-        gone = run(exe + '-erased')
         return (gone.returncode, gone.stderr) == (kept.returncode, kept.stderr)
-    did = set().union(*(by_input(run(exe + '-erased')) for _ in range(5)))
-    does = by_input(kept)
-    for _ in range(60):
-        if did <= does:
+    times = Counter(by_input(gone))
+    for _ in range(7):
+        times.update(by_input(run(exe + '-erased')))
+    does = set(by_input(kept))
+    for _ in range(40):
+        if all(n < 2 or said in does for said, n in times.items()):
             return True
-        does |= by_input(run(exe))
+        does.update(by_input(run(exe)))
     return False
 
 
