@@ -4,6 +4,8 @@
 
 **Found:** 2026-12-24, while `plans/reference/VERIFICATION_COVERAGE.md` was written. Seen with the released v0.2.93.
 
+**2027-01-01:** the manual (v0.3.0) says that such a `requires` is counted at each call and not at its function. Counting it at the function stays the better fix.
+
 ## Reproducer
 
 ```yo

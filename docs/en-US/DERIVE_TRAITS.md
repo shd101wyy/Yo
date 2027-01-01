@@ -2,7 +2,7 @@
 
 `derive` is a compile-time builtin that automatically generates trait implementations for struct and enum types. It works similarly to Rust's `#[derive(...)]` attribute but uses function call syntax.
 
-`derive` generates the impls of seven traits itself: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (`std/prelude`) and `Debug` (`std/fmt`). The list is closed: for any other trait, write the `impl` ([below](#traits-you-write-the-impl-for)), including `Error` (`std/error`) and `ToJson` / `FromJson` (`std/encoding/json`).
+`derive` generates the impls of seven traits itself: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (in the prelude) and `Debug` (`std/fmt`). The list is closed: for any other trait, write the `impl` ([below](#traits-you-write-the-impl-for)), including `Error` (`std/error`) and `ToJson` / `FromJson` (`std/encoding/json`).
 
 `derive` identifies the trait by what its argument names, not by how it is spelled: `MyClone :: Clone; derive(P, MyClone);` derives `Clone`, and a trait of your own that happens to be named `Debug` is not std's `Debug` (`derive` rejects it and says to write the `impl`).
 
@@ -22,9 +22,22 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`derive` accepts a type as the first argument followed by one or more trait expressions. Parameterized traits like `Eq` and `Ord` require explicit type arguments (e.g., `Eq(Point)`). Parameterless traits like `Hash`, `Clone`, and `Debug` can be passed as bare names.
+`derive` accepts a type as the first argument followed by one or more trait expressions. Parameterized traits like `Eq` and `Ord` require explicit type arguments (e.g., `Eq(Point)`). Parameterless traits like `Hash`, `Clone`, and `Debug` can be passed as bare names. The traits are derived from left to right, so a trait that requires another comes after it: `Eq` before `Ord`.
 
 ## Standard Derivable Traits
+
+### Copy
+
+Makes a value copied where it would otherwise be moved: a binding, an argument or a return leaves the source usable. The copy is the value's bytes, so every field must be `Copy`, and a type that implements `Drop` cannot be. `Copy` requires `Clone`: derive both.
+
+```yo
+Id :: struct(value : u32);
+derive(Id, Copy, Clone);
+
+a := Id(value : u32(7));
+b := a; // a copy: `a` stays usable
+assert(a.value == b.value, "two values");
+```
 
 ### Eq
 
@@ -49,7 +62,7 @@ assert(Shape.Circle(i32(5)) == .Circle(i32(5)), "same circle");
 
 ### Hash
 
-Generates `hash(self, &mut hasher)` — the Rust-style `Hash` method that feeds a value's identity into any `Hasher`. A struct feeds every field in declaration order; an enum feeds its variant index (as `u64`) and then that variant's fields. The algorithm is the hasher's business: `HashMap`/`HashSet` drive SipHash-1-3 (`std/hash`'s `DefaultHasher`), and `hash_one(value)` hashes a single value with it.
+Generates `hash(self, &mut hasher)` — the Rust-style `Hash` method that feeds a value's identity into any `Hasher`. A struct feeds every field in declaration order; an enum feeds its variant index (as `u64`) and then that variant's fields. The algorithm is the hasher's business: `HashMap`/`HashSet` drive SipHash-1-3 (`std/hash`'s `DefaultHasher`), and `hash_one(&value)` hashes a single value with it.
 
 ```yo
 { hash_one, DefaultHasher } :: import("std/hash");
@@ -62,7 +75,7 @@ Point(i32(3), i32(4)).hash(&mut hasher);
 combined := hasher.finish();
 ```
 
-Equal values (by the derived `Eq`) feed identical bytes, so they hash alike under every hasher. Field types must implement `Hash`; floats deliberately do not. A `Box(T)`, `Rc(T)` or `Arc(T)` field counts as its payload: each handle implements `Eq`, `Ord` and `Hash` when `T` does, and `Debug` renders it by what it holds ([TRAITS.md](./TRAITS.md#dereference)).
+Equal values (by the derived `Eq`) feed identical bytes, so they hash alike under every hasher. Field types must implement `Hash`; floats deliberately do not. A field without `Hash` is reported where the value is first hashed, not at the `derive` line. A `Box(T)`, `Rc(T)` or `Arc(T)` field counts as its payload: each handle implements `Eq`, `Ord` and `Hash` when `T` does, and `Debug` renders it by what it holds ([TRAITS.md](./TRAITS.md#dereference)).
 
 ### Clone
 
@@ -77,10 +90,10 @@ p2 := p.clone();
 
 ### Ord
 
-Generates lexicographic ordering by comparing fields left-to-right. Requires explicit type argument: `Ord(Type)`. For enums, variants are ordered by their discriminant, then by field values.
+Generates lexicographic ordering by comparing fields left-to-right. Requires explicit type argument: `Ord(Type)`. For enums, variants are ordered by their discriminant, then by field values. `Ord` requires `Eq`.
 
 ```yo
-derive(Point, Ord(Point));
+derive(Point, Eq(Point), Ord(Point));
 
 p1 := Point(i32(1), i32(2));
 p2 := Point(i32(1), i32(3));
@@ -105,7 +118,7 @@ Pairs with `Option.unwrap_or_default` and `Result.unwrap_or_default`.
 
 ### Debug
 
-Generates a structural render: `TypeName(field1, field2, …)` for structs, `TypeName.Variant` or `TypeName.Variant(field1, …)` for enums. The derived `debug_fmt` writes each part into the `Formatter`, each field through its own `Debug`; `debug_string()` returns the text. The type name has no argument list: the derived `Debug` of a generic type writes `Box(6, 2)` for its instance `Box(i32)(value : 6, tag : 2)`, one body for every instance. A type can have this *developer* render and a *user-facing* `Display` at the same time.
+Generates a structural render: `TypeName(field1, field2, …)` for structs, `TypeName.Variant` or `TypeName.Variant(field1, …)` for enums. The derived `debug_fmt` writes each part into the `Formatter`, each field through its own `Debug`; `debug_string()` returns the text. The type name has no argument list ([below](#generic-types)). A type can have this *developer* render and a *user-facing* `Display` at the same time.
 
 ```yo
 derive(Point, Debug);
@@ -118,13 +131,30 @@ There is no derive for `Display`: a structural render is **not** a user-facing m
 
 ## Multiple Traits
 
-You can derive multiple traits in a single call using variadic comptime parameters:
+One call takes any number of traits:
 
 ```yo
 derive(Point, Eq(Point), Hash, Clone, Ord(Point), Debug);
 ```
 
-This is equivalent to calling `derive` separately for each trait.
+This is equivalent to calling `derive` separately for each trait, in that order.
+
+## Generic Types
+
+A generic type's `derive` starts with its binders, `generic(...)`, and the bounds each instance has to meet, `where(...)`. The type and the traits follow. An instance has the derived impls when it meets the bounds:
+
+```yo
+{ println, Debug } :: import("std/fmt");
+Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, tag : i32));
+derive(generic(T : Type), where(T <: (Clone, Eq(T), Debug)), Tagged(T), Clone, Eq(Tagged(T)), Debug);
+
+main :: (fn() -> unit)({
+  a := Tagged(i32)(value : i32(6), tag : i32(2));
+  println(&(a == a.clone())); // true
+  println(&a.debug_string()); // Tagged(6, 2)
+});
+export(main);
+```
 
 ## Enum Support
 
@@ -140,7 +170,7 @@ Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
 derive(Shape, Eq(Shape), Clone, Debug);
 ```
 
-For fieldless enums, equality and ordering are based on the variant discriminant. For enums with fields, the variant is checked first, then fields are compared.
+Equality and ordering look at the variant first and then at the fields.
 
 ## Requirements
 
@@ -165,7 +195,7 @@ The `Debug` text of these types is Rust's: `Some(1)`, `None`, `Ok(1)`, `[1, 2, 3
 
 ## Where a derive stands
 
-A `derive` stands in the module that declares the type, as a written impl does that has nothing of its own in its module ([TRAITS.md](./TRAITS.md)). In any other module it is `E0643`. For a type with a `_`-private field, another directory's module gets `E0405`, which names the field: a derived impl reads every field, and a derived `Clone` builds the value from them.
+A `derive` stands in the module that declares the type. In any other module it is E0643, the rule for every impl ([TRAITS.md](./TRAITS.md#coherence-one-impl-per-type-and-trait)). When the type has a `_`-private field and the `derive` stands in another directory, the error is E0405 and names the field, because a derived impl reads every field.
 
 ```yo ignore
 // lib/counter.yo declares `Counter :: struct(name : i32, _count : i32);`
