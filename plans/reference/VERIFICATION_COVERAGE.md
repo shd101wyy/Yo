@@ -24,9 +24,10 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
 - **the kernel**, which says yes or no to a proof;
 - **the compiler that prints the C, the C compiler, and the machine**;
 - **C functions, and a function marked `assumed()`.** What they state is believed;
-- **code inside `unsafe(...)`, for memory safety.** A write outside the memory it was given makes every statement about the
-  program void. A proof does not trust it for which names are one place: a call that may write through a raw pointer
-  is taken to write everything that was ever lent.
+- **code inside `unsafe(...)`, for memory safety.** A write to dead memory or outside the memory it was given, a value that is none of
+  its type, a data race and a signal handler that writes what the interrupted code keeps make every statement about the program void. A proof does not trust it for which names are one place: a call
+  is taken to write everything that was ever lent, unless each statement that it can reach is one of those known to write only what
+  the arguments lend ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) §11.3, "Raw pointers").
 
 "Proved" never means:
 
