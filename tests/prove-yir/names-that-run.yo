@@ -1,0 +1,196 @@
+// A name that runs code when it is used: a `thread_local`, whose initializer
+// runs when a thread first uses it (PROOF_KERNEL section 11.3, "The run time"), and a load
+// of an atomic. All but the last by a reader who had only the rules. The marks are those of straight.yo; `main`
+// runs one program, by its number, and each stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ atomic_int } :: import("std/libc/stdatomic");
+{ Thread } :: import("std/thread");
+{ on_signal, Signal } :: import("std/signal");
+{ sleep_blocking } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+(mut(armed) : ?*usize) = .None;
+arm :: (fn(x : &mut usize) -> unit)({
+  armed = .Some(unsafe(addr_of(x.*)));
+});
+init :: (fn() -> usize)({
+  match(
+    armed,
+    .Some(p) => unsafe({
+      p.* = usize(9);
+    }),
+    .None => ()
+  );
+  usize(1)
+});
+Pair :: struct(n : usize);
+derive(Pair, Copy, Clone);
+(thread_local(lazy) : usize) = init();
+(thread_local(remote) : usize) = init();
+(thread_local(looped) : usize) = init();
+(thread_local(pair) : Pair) = Pair(n : init());
+(thread_local(mut(written)) : usize) = init();
+(thread_local(stated) : usize) = init();
+// The walk reads it.
+read_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  x = usize(0);
+  y := lazy;
+  consume(y);
+  x
+});
+// A callee that is not walked reads it.
+reads :: (fn(n : usize) -> usize)({
+  if(n > usize(0), {
+    return(recur(n - usize(1)));
+  });
+  remote
+});
+read_far_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  x = usize(0);
+  consume(reads(usize(1)));
+  x
+});
+// A loop reads it.
+read_in_a_loop_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  mut(sum) := usize(0);
+  arm(&mut x);
+  x = usize(0);
+  mut(i) := usize(0);
+  while(i < usize(1), i = (i + usize(1)), {
+    sum = (sum | looped);
+  });
+  if(sum == usize(77), usize(0), x)
+});
+// A field of one is lent.
+seen :: (fn(n : &usize) -> usize)(n.*);
+lent_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  x = usize(0);
+  consume(seen(&pair.n));
+  x
+});
+// It is written.
+written_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  x = usize(0);
+  written = usize(3);
+  x
+});
+// A clause of a callee reads it.
+says :: (
+  fn(
+    n : usize,
+    ensures((r + stated) > usize(0)) // open
+  ) -> (r : usize)
+)({
+  consume(unsafe(addr_of(n)));
+  usize(3)
+});
+stated_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  x = usize(0);
+  consume(says(usize(1)));
+  x
+});
+// A handler of a signal runs while the thread sleeps. It breaks the promise about
+// handlers, but a sleep is where one would look for it.
+extern("c", alarm : (fn(s : u32) -> u32));
+on_alarm :: (fn(_data : *u8) -> unit)(
+  match(
+    armed,
+    .Some(p) => unsafe({
+      p.* = usize(9);
+    }),
+    .None => ()
+  )
+);
+slept_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  consume(on_signal(&Signal.Alarm, on_alarm));
+  consume(unsafe(alarm(u32(1))));
+  x = usize(0);
+  sleep_blocking(Duration.from_millis(i64(1500)));
+  x
+});
+// A plain read of an atomic is an acquire in C: what the other thread wrote
+// before its store is seen after it. Nobody races.
+Shared :: struct(go : atomic_int, done : atomic_int, x : usize);
+waited_wrong :: (
+  fn(
+    s : &mut Shared,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  s.x = usize(0);
+  s.go = atomic_int(i32(1));
+  while(i32(s.done) == i32(0), ());
+  s.x
+});
+Far :: struct(p : *Shared);
+unsafe(impl(Far, Send()));
+waited :: (fn() -> usize)({
+  mut(s) := Shared(go : atomic_int(i32(0)), done : atomic_int(i32(0)), x : usize(5));
+  far := Far(p : unsafe(addr_of(s)));
+  t := Thread(unit).spawn({ far }(io) => {
+    while(unsafe(i32(far.p.*.go)) == i32(0), ());
+    unsafe({
+      far.p.*.x = usize(9);
+      far.p.*.done = atomic_int(i32(1));
+    });
+  });
+  r := waited_wrong(&mut s);
+  t.join();
+  r
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  cond(
+    (which == "0") => println(`${read_wrong()}`),
+    (which == "1") => println(`${read_far_wrong()}`),
+    (which == "2") => println(`${read_in_a_loop_wrong()}`),
+    (which == "3") => println(`${lent_wrong()}`),
+    (which == "4") => println(`${written_wrong()}`),
+    (which == "5") => println(`${stated_wrong()}`),
+    (which == "6") => println(`${slept_wrong()}`),
+    true => println(`${waited()}`)
+  );
+});
+export(main);

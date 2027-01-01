@@ -41,7 +41,7 @@ even_squares :: (fn(generic(p : Origin), xs : &(ArrayList(i32), p)) -> EvenSquar
   function moves it in.
 - A struct over a type parameter is written the same way:
   `Pair :: (fn(comptime(I) : Type) -> comptime(Type))(struct(inner : I, last : Option(i32)))`, with
-  `impl(generic(I : Type), where(I <: Iterator(Item := i32)), Pair(I), Iterator(...))`. Step the
+  `impl(generic(I : Type), where(I <: Iterator(Item :: i32)), Pair(I), Iterator(...))`. Step the
   inner iterator with `self.inner.next()`.
 - An iterator that never returns `.None` is fine: the consumer decides when to stop (`.take(n)`).
 - Use this style for all nine functions.

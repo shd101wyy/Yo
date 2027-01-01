@@ -1,0 +1,78 @@
+// The program's own heap: `global_allocator` is a value of the root module, so
+// each creation without an `alloc` runs its code (PROOF_KERNEL section 11.3, "The run
+// time"). The marks are those of straight.yo; `main` runs one program, by its
+// number, and each stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+// The heap counts its calls here, once a program has said so.
+(mut(counter) : ?*usize) = .None;
+count :: (fn() -> unit)(
+  match(
+    counter,
+    .Some(p) => unsafe({
+      p.* = (p.* + usize(1)); // open
+    }),
+    .None => ()
+  )
+);
+Counting :: struct(tag : usize);
+impl(
+  Counting,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      count();
+      SystemAlloc.alloc(unsafe(addr_of(System)), size, align)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
+      count();
+      SystemAlloc.realloc(unsafe(addr_of(System)), ptr, new_size, align)
+    }),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({
+      count();
+      SystemAlloc.free(unsafe(addr_of(System)), ptr, align);
+    })
+  )
+);
+global_allocator :: Counting(tag : usize(0));
+counts_in :: (fn(x : &mut usize) -> unit)({
+  counter = .Some(unsafe(addr_of(x.*)));
+});
+stops :: (fn() -> unit)({
+  counter = .None;
+});
+created_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  counts_in(&mut x);
+  x = usize(0);
+  b := Rc.new(i32(5));
+  n := x;
+  stops();
+  consume(b);
+  n
+});
+boxed_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  counts_in(&mut x);
+  x = usize(0);
+  b := Box.new(i32(5));
+  n := x;
+  stops();
+  consume(b);
+  n
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  if(which == "0", println(`${created_wrong()}`), println(`${boxed_wrong()}`));
+});
+export(main);

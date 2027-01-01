@@ -504,7 +504,7 @@ append_all :: (
 
 ```yo
 below :: (
-  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item :: i32)))
 )(
   gen({ limit }() => {
     mut(i) := i32(0);
@@ -540,7 +540,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -615,6 +615,27 @@ next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
 `ghost(mut(g) := e)` 都是 `E0929`，新值取新名字。跨循环变化的值由关于循环变量的
 `invariant` 或它们的 `logic` 函数陈述。在规约或证明内部，代码本身已经是幽灵代码，在那里
 写 `ghost(...)` 也是 `E0929`。
+
+`assert` 可以读取幽灵名字、使用量词或调用 `logic` 函数。这时它整体都是规约，任何部分都不会运行，
+即使其条件中有一部分本可以运行；本次运行把它计为 `unchecked`，并指出该 `assert` 与原因。
+要保留能运行的部分，请写成两个 `assert`：
+
+```yo
+{ assert } :: import("std/assert");
+
+bump :: (fn(x : i32) -> i32)({
+  ghost(before := x);
+  y := (x + i32(1));
+  assert(y == (before + i32(1)));
+  assert(y > i32(0));
+  y
+});
+```
+
+```text
+contracts: 1 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/bump.yo:3 assert@6:3: `before` is a ghost name
+```
 
 ### std 的受信契约：`assumed()`
 
@@ -691,7 +712,8 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 函数（包括精化参数的谓词）的子句。从不运行的东西也不会成为断言：`law`、`lemma`、递归
 `logic` 函数的终止性、`decreases` 测度，以及 impl 的契约与其 trait
 契约之间的对照。被调用者的 `requires` 无法运行时，调用也把该子句作为未检查的子句欠下。
-这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个：
+函数体中的 `assert` 遵循同一规则，读取幽灵名字的 `assert` 也不能运行。
+这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个，`assert` 则列出其自身位置与原因：
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
@@ -765,6 +787,21 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 
 一个证明只针对一个线程中的一次调用。对于其他线程可能写入的值（例如原子变量，或 `Mutex` 所保护的数据），证明器不作
 任何假定；对 C 函数的返回值也一样。在这些地方，请把需要的事实写成会运行的检查。
+
+关于“哪些名字指向同一处内存”，证明对 `unsafe(...)` 代码几乎不作任何假定。这样的代码可以把指针保存在私有字段或全局变量中，
+可以对同一处内存创建两个 `&mut`，也可以从内存中复制出一个 `&mut` 并在以后通过它写入：在一次可能这样做的调用之后，凡是曾被取过地址的
+内存，证明器都不再知道其内容。分配器也是这样的代码：以 `alloc : .Some(a)` 给出的分配器，或根模块的
+`global_allocator`，在每次创建和每次释放内存块时都会运行。`thread_local` 的初始化代码（在每个线程第一次使用它时运行）
+和 C 头文件中的名字（可能是宏）也是如此。但是，证明依赖每个 `unsafe(...)`（以及它所调用的每个 C 函数和每段 `asm`）都要遵守的五条承诺。违反其中任何一条，
+`proved` 的行就可能是错的：
+
+- 它只写仍然有效的内存，并且不超出创建该指针时所指的值或内存块。已离开作用域的局部变量不再有效，已释放的内存块也是如此。`::` 常量永远不会被写入；
+- 它创建的值是其类型的合法值：`bool` 是 `true` 或 `false`，枚举是它的某个变体，引用指向一个该类型的值，切片的元素个数与它所说的一致，
+  `Box` 或 `Rc` 拥有的是堆上的一个内存块；
+- 如果另一个线程同时在读或写某处内存，它不会写那里，除非有原子操作或锁规定了两者的先后；
+- 信号处理函数不会写入被它中断的代码所保存的任何内容，除非通过原子操作；
+- 在一个得到 `&T` 的函数运行期间，没有人会通过其他途径写入那处内存，`UnsafeCell` 中的内容除外（见[内存安全](MEMORY_SAFETY.md)）。
+  这是唯一一条关于名字的承诺。不含 `unsafe(...)` 的代码无法违反它。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
