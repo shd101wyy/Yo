@@ -9,6 +9,7 @@
 { env } :: import("std/env");
 { Command, Output } :: import("std/process/command");
 { platform, Platform } :: import("std/process");
+{ host_target, name_host_compiler } :: import("../../src/target.yo");
 /// A clang to run and the LLVM its text is written for.
 Clang :: struct(command : String, major : u32);
 derive(Clang, Clone);
@@ -29,6 +30,15 @@ clangs :: (fn(io : Io) -> ArrayList(Clang))({
   });
   found
 });
+/// Say that a clang of the system compiles, as `--cc clang` does: on Windows it
+/// has another C library than the bundled toolchain, and another `long double`.
+/// Before the IR is printed.
+for_clang :: (fn() -> unit)(name_host_compiler(&String.from("clang")));
+/// A compile for this machine: on Windows arm64 a clang can be an x64 program,
+/// and makes x64 programs unless it is told.
+compile_with :: (fn(clang : &String) -> Command)(
+  if(platform == Platform.Windows, Command.new(clang.as_str()).arg(`--target=${host_target().triple}`.as_str()), Command.new(clang.as_str()))
+);
 /// `command` with the library of C's mathematics, which is in the C library on Windows.
 with_libm :: (fn(command : Command) -> Command)(if(platform == Platform.Windows, command, command.arg("-lm")));
 /// What a program printed. C's `printf` ends a line with `\r\n` on Windows.
@@ -37,4 +47,4 @@ printed :: (fn(out : &Output) -> String)(String.from_bytes(out.stdout.clone()).r
 report :: (fn(what : &String, out : &Output) -> String)(
   `${what}: exit ${out.status.code().unwrap_or(i32(-1))}\n${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`
 );
-export(Clang, clangs, with_libm, printed, report);
+export(Clang, clangs, for_clang, compile_with, with_libm, printed, report);
