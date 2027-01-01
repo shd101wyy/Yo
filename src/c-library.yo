@@ -1,0 +1,134 @@
+//! What a C library of a build file is made from (`build.c_library`, plans/verdicts/VERDICTS-142 §A1), and the words of
+//! `--cflags` that are not options: the two places where a build takes C of the user's own. Nothing here starts a
+//! program: `src/evaluator/builtins/build.yo` asks while it evaluates a build file, `src/build-runner.yo` and
+//! `src/cli.yo` when they build.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ sha256_hex } :: import("std/crypto/sha256");
+/// Why a file is no source of a C library, and what to write instead.
+SourceFault :: struct(message : String, help : String);
+derive(SourceFault, Clone);
+/// Is `source` a file of Objective-C?
+is_objective_c :: (fn(source : &String, ensures(!yes || source.ends_with(".m"))) -> (yes : bool))(source.ends_with(".m"));
+/// A source is a `.c` or a `.m` file, named by a path inside its package, so that whoever reads a build file sees all the
+/// C that it brings.
+source_fault :: (fn(source : &String, ensures(fault.is_some() || source.ends_with(".c") || source.ends_with(".m"))) -> (fault : Option(SourceFault)))({
+  outside := (
+    source.starts_with("/")
+    || source.starts_with("\\")
+    || ((source.len() > usize(1)) && (source.byte_at(usize(1)) == u8(58)))
+    || source.split("/").any(part => part.split("\\").any(piece => (piece == "..")))
+  );
+  name := source.to_lowercase();
+  cond(
+    source.is_empty() => .Some(SourceFault(message : String.from("a C library needs a source file"), help : String.from("name at least one: sources : comptime_list(\"native/shell.c\")"))),
+    outside => .Some(
+      SourceFault(
+        message : `\`${source}\` is outside the package: each source of a C library is a path below the directory of its build.yo`,
+        help : String.from("copy the file into the package, or build that C as a package of its own and link it with build.dependency(...).artifact(...)")
+      )
+    ),
+    (source.ends_with(".c") || is_objective_c(source)) => .None,
+    (name.ends_with(".cc") || name.ends_with(".cpp") || name.ends_with(".cxx") || name.ends_with(".c++") || name.ends_with(".mm") || source.ends_with(".C")) => .Some(
+      SourceFault(
+        message : `\`${source}\` is C++, and a C library is made from C (.c) and Objective-C (.m)`,
+        help : String.from("build the C++ with its own build system, give it a C interface, and link the archive with build.system_library(...)")
+      )
+    ),
+    true => .Some(
+      SourceFault(
+        message : `\`${source}\` is no source of a C library, which is made from C (.c) and Objective-C (.m)`,
+        help : String.from("name the .c and .m files alone; the headers they include are found through include_dirs")
+      )
+    )
+  )
+});
+// ── The words of `--cflags` ──────────────────────────────────────────
+/// Is the word after `option` its argument, whatever that looks like?
+_takes_the_next_word :: (fn(option : &String, ensures(!takes || option.starts_with("-"))) -> (takes : bool))(
+  (option.* == "-Xlinker")
+  || (option.* == "-Xclang")
+  || (option.* == "-include")
+  || (option.* == "-imacros")
+  || (option.* == "-x")
+  || (option.* == "-framework")
+  || (option.* == "-weak_framework")
+);
+/// Does `word` name a source of C, Objective-C, C++ or assembly?
+is_source_word :: (fn(word : &String, ensures(!yes || !word.starts_with("-"))) -> (yes : bool))(
+  !word.starts_with("-")
+  && " c m mm cc cpp cxx C S s ll ".contains(` ${word.substring(word.rfind(".").map(at => (at + usize(1))).unwrap_or(word.len()), word.len())} `)
+  && word.contains(".")
+);
+_is_input_word :: (fn(word : &String) -> bool)(
+  is_source_word(word)
+  || (
+    !word.starts_with("-")
+    && (word.ends_with(".o") || word.ends_with(".obj") || word.ends_with(".a") || word.ends_with(".lib") || word.ends_with(".so") || word.ends_with(".dylib") || word.ends_with(".tbd"))
+  )
+);
+/// The words of `--cflags` that name an input of the C compiler: a source, an object or a library. The word after an
+/// option that takes one belongs to the option.
+cflag_inputs :: (fn(words : &ArrayList(String), ensures(r.len() <= words.len())) -> (r : ArrayList(String)))({
+  mut(inputs) := ArrayList(String).new();
+  (mut(taken) : bool) = false;
+  for(words, word => {
+    if(!taken && _is_input_word(word), inputs.push(word.clone()));
+    taken = (!taken && _takes_the_next_word(word));
+  });
+  inputs
+});
+/// The words of `--cflags` that only the link reads: the inputs, each linked once and no option of a C unit (a
+/// `cc -c <unit> -o <object>` takes one input), and the frameworks.
+link_words :: (fn(words : &ArrayList(String), ensures(r.len() <= (words.len() * usize(2)))) -> (r : ArrayList(String)))({
+  mut(out) := cflag_inputs(words);
+  (mut(after) : bool) = false;
+  for(words, word => {
+    framework := (!after && ((word.* == "-framework") || (word.* == "-weak_framework")));
+    if((framework || after) && !out.contains(word), out.push(word.clone()));
+    after = framework;
+  });
+  out
+});
+// ── What a source is made of ─────────────────────────────────────────
+/// A C source after the preprocessor.
+Preprocessed :: struct(
+  /// Every file it read, the source itself among them.
+  files : ArrayList(String),
+  /// The hash of what the C compiler sees of them.
+  hash : String
+);
+derive(Preprocessed, Clone);
+/// The name in a line marker of the preprocessor, `# 1 "native/shell.h" 1`; `.None` for another line, and for what is no
+/// file (`<built-in>`, the working directory with its two slashes).
+_marker_file :: (fn(line : &String, ensures(match(&r, .Some(file) => !file.is_empty(), .None => true))) -> (r : Option(String)))({
+  from := (try(line.find("\"")) + usize(1));
+  to := try(line.rfind("\""));
+  if(to <= from, return(.None));
+  name := line.substring(from, to).replace(String.from("\\\\"), "\\").replace(String.from("\\\""), "\"");
+  if(name.starts_with("<") || name.ends_with("//"), .None, .Some(name))
+});
+/// What `cc -E -dD` printed of one source, taken apart.
+preprocessed :: (fn(printed : &String, ensures(r.hash.len() == usize(64))) -> (r : Preprocessed))({
+  mut(files) := ArrayList(String).new();
+  mut(seen) := HashSet(String).new();
+  mut(rest) := String.new();
+  n := printed.len();
+  (mut(at) : usize) = usize(0);
+  while(at < n, {
+    end := printed.find("\n", at).unwrap_or(n);
+    marks := (((at + usize(2)) < end) && (printed.byte_at(at) == u8(35)) && (printed.byte_at(at + usize(1)) == u8(32)) && (printed.byte_at(at + usize(2)) >= u8(48)) && (printed.byte_at(at + usize(2)) <= u8(57)));
+    if(
+      marks,
+      match(_marker_file(&printed.substring(at, end)), .Some(file) => if(seen.insert(file.clone()), files.push(file)), .None => ()),
+      if(end > at, {
+        rest.push_str(printed.substring(at, end).as_str());
+        rest.push_byte(u8(10));
+      })
+    );
+    at = (end + usize(1));
+  });
+  Preprocessed(files : files, hash : sha256_hex(rest.to_bytes()))
+});
+export(SourceFault, source_fault, is_objective_c, is_source_word, cflag_inputs, link_words, Preprocessed, preprocessed);
