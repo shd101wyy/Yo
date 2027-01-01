@@ -38,7 +38,12 @@ static int wrong = 0;
 static int asked = 0;
 // What a program that stops by itself was doing.
 static const char *doing = "";
-#define RUN(f) (doing = #f, f())
+#ifdef _WIN32  // said before it is done: not every end of a program comes to a handler
+#define DO(what) (doing = what, fprintf(stderr, "%s\n", doing))
+#else
+#define DO(what) (doing = what)
+#endif
+#define RUN(f) (DO(#f), f())
 #define EXPECT(c) do { asked++; if (!(c)) { printf("wrong: %s:%d: %s\n", __func__, __LINE__, #c); wrong++; } } while (0)
 
 static u64 bits64(f64 v) { u64 b; memcpy(&b, &v, 8); return b; }
@@ -479,7 +484,7 @@ static char panic_text[256];
 static jmp_buf back;
 #define LEAVE() longjmp(back, 1)
 // `call` panics with exactly `text`.
-#define PANICS(call, text) { panic_text[0] = 0; doing = #call; if (setjmp(back) == 0) { call; EXPECT(!"no panic: " #call); } else { if (strcmp(panic_text, text)) printf("says: %s\n", panic_text); EXPECT(!strcmp(panic_text, text)); } }
+#define PANICS(call, text) { panic_text[0] = 0; DO(#call); if (setjmp(back) == 0) { call; EXPECT(!"no panic: " #call); } else { if (strcmp(panic_text, text)) printf("says: %s\n", panic_text); EXPECT(!strcmp(panic_text, text)); } }
 #endif
 _Noreturn void __yo_ll_check_failed(const u8 *message, size_t message_len, const u8 *file, size_t file_len, u32 line, u32 column, u32 shown, u64 found, u64 limit) {
   int n = snprintf(panic_text, sizeof panic_text, "%.*s", (int)message_len, (const char *)message);
