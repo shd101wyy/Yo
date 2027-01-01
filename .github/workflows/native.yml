@@ -16,8 +16,6 @@ name: Native targets (macOS, Windows, Linux arm64)
 #   - linux-arm64 / linux-arm64-suite: the arm64 seed builds stage 1 and
 #     stage 2 natively, then the suite runs in 4 shards (D7, cross-emitting
 #     arm64 instead, was deferred);
-#   - wasm-lowered: the two wasm suites under YO_EMIT_VIA, only when a dispatch
-#     asks for it (test.yml runs them without);
 #   - native-gate: success or skipped for every job, like test.yml's merge-gate.
 #
 # Pull requests do not run this workflow. A change aimed at one platform's
@@ -29,22 +27,11 @@ on:
     branches:
       - develop
   workflow_dispatch:
-    inputs:
-      emit_via:
-        # The runs that gate G-b of plans/backlog/LOWERED_IR.md §14.5 asks for:
-        #   gh workflow run native.yml --ref develop -f emit_via=yir
-        # The suites of every native leg then run under YO_EMIT_VIA, to their
-        # end instead of to the first failure, and wasm-lowered joins them.
-        description: "Print the C of the suites from the lowered bodies: auto, or yir (a function that is left is an error)"
-        type: choice
-        options: ["auto", "yir", "tree"]
-        default: "auto"
 
 # Same rule as test.yml for develop: a running battery finishes, a burst of
-# pushes collapses into one pending run at the newest tip. A dispatch with
-# another printer has a group of its own: no push replaces it and none waits.
+# pushes collapses into one pending run at the newest tip.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.emit_via && format('-{0}', inputs.emit_via) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -439,12 +426,7 @@ jobs:
           # type it declares: this target's C compiler checks it
           # (src/codegen/types/layout-check.yo).
           YO_LAYOUT_CHECK: "1"
-          # A push runs what a user runs, without the knob, and stops at the
-          # first failure.
-          EMIT_VIA: ${{ inputs.emit_via }}
-          BAIL: ${{ inputs.emit_via && ' ' || '--bail' }}
         run: |
-          if [ -n "$EMIT_VIA" ]; then export YO_EMIT_VIA="$EMIT_VIA"; fi
           # The macOS Intel runner is lost mid-job about 5% of the time and a lost
           # runner's log never lands (issues/2026-11-05-the-macos-26-intel-test-
           # runner-repeatedly-loses-communication.md): sample the VM every 30 s
@@ -477,16 +459,16 @@ jobs:
           if [ -n "${{ matrix.shards }}" ]; then
             SHARD_FLAG="--shard ${{ matrix.shard }}/${{ matrix.shards }}"
           fi
-          "$YO" test ./tests --exclude tests/internal --exclude tests/cli-cases $BAIL --verbose --c-compiler clang $TEST_SAN_FLAG $SHARD_FLAG
+          "$YO" test ./tests --exclude tests/internal --exclude tests/cli-cases --bail --verbose --c-compiler clang $TEST_SAN_FLAG $SHARD_FLAG
           # std/'s sibling and in-file tests are small: run them once per leg
           # (shard 0 of a sharded leg, or the whole unsharded leg).
           if [ -z "${{ matrix.shards }}" ] || [ "${{ matrix.shard }}" = "0" ]; then
-            "$YO" test ./std $BAIL --verbose --c-compiler clang $TEST_SAN_FLAG
+            "$YO" test ./std --bail --verbose --c-compiler clang $TEST_SAN_FLAG
             # `--allocator debug` on this OS: the suite above runs the file
             # under the default allocator, where its fault checks are inert.
             # Its children judge their own leaks whatever
             # YO_TEST_LEAK_VERDICT says (plans/backlog/ZIG_ADOPTION_CANDIDATES.md Z11).
-            "$YO" test ./std/allocator.test.yo --allocator debug $BAIL --verbose --c-compiler clang $TEST_SAN_FLAG
+            "$YO" test ./std/allocator.test.yo --allocator debug --bail --verbose --c-compiler clang $TEST_SAN_FLAG
           fi
 
       # The suite compiler above is a system-allocator build, like the shipped
@@ -632,96 +614,18 @@ jobs:
       - name: Run tests
         env:
           YO_LAYOUT_CHECK: "1" # as in the test-native job
-          # A push runs what a user runs, without the knob, and stops at the
-          # first failure.
-          EMIT_VIA: ${{ inputs.emit_via }}
-          BAIL: ${{ inputs.emit_via && ' ' || '--bail' }}
         run: |
-          if [ -n "$EMIT_VIA" ]; then export YO_EMIT_VIA="$EMIT_VIA"; fi
           chmod +x /tmp/yo-test-stage2/yo-stage2
           S1=/tmp/yo-test-stage2/yo-stage2
           export YO_STD="$PWD/std"
-          "$S1" test ./tests --exclude tests/internal --exclude tests/cli-cases $BAIL --verbose --c-compiler clang --shard ${{ matrix.shard }}/4
+          "$S1" test ./tests --exclude tests/internal --exclude tests/cli-cases --bail --verbose --c-compiler clang --shard ${{ matrix.shard }}/4
           if [ "${{ matrix.shard }}" = "0" ]; then
-            "$S1" test ./std $BAIL --verbose --c-compiler clang
+            "$S1" test ./std --bail --verbose --c-compiler clang
           fi
-
-  # G-b item 2: the wasm suites, which test.yml runs with the tree emitter.
-  wasm-lowered:
-    name: ${{ matrix.target }} from lowered bodies, shard ${{ matrix.shard }}/2
-    needs: [stage1]
-    if: ${{ inputs.emit_via == 'auto' || inputs.emit_via == 'yir' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    env:
-      YO_EMIT_VIA: ${{ inputs.emit_via }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [wasm32-unknown-emscripten, wasm32-wasip1]
-        shard: [0, 1]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Free runner disk space
-        run: |
-          df -h / || true
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          df -h / || true
-
-      - name: Setup Emscripten
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: "6.0.6"
-
-      - name: Install wasmtime
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/wasmtime-install.sh https://wasmtime.dev/install.sh
-          bash /tmp/wasmtime-install.sh --version v47.0.3
-          "$HOME/.wasmtime/bin/wasmtime" --version
-          echo "$HOME/.wasmtime/bin" >> $GITHUB_PATH
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Install OpenSSL dev (for std/http in the compiler closure)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
-
-      - name: Download stage 1
-        uses: actions/download-artifact@v8
-        with:
-          name: yo-stage1
-          path: /tmp/yo-stage1-dir
-
-      - name: Install the stage-1 binary
-        run: |
-          chmod +x /tmp/yo-stage1-dir/yo-stage1
-          echo "S1=/tmp/yo-stage1-dir/yo-stage1" >> "$GITHUB_ENV"
-          echo "YO_STD=$PWD/std" >> "$GITHUB_ENV"
-          /tmp/yo-stage1-dir/yo-stage1 install --locked --verbose
-          YO_STD="$PWD/std" /tmp/yo-stage1-dir/yo-stage1 check std/assert.yo
-
-      - name: Run the tests
-        run: |
-          case "${{ matrix.target }}" in
-            wasm32-wasip1) FLAGS="--target wasm32-wasip1" ;;
-            *) FLAGS="--c-compiler emcc" ;;
-          esac
-          "$S1" test ./tests --exclude tests/internal --exclude tests/cli-cases \
-            --parallel 2 --verbose $FLAGS --shard ${{ matrix.shard }}/2
 
   native-gate:
     name: Native gate (all checks)
-    needs: [stage1, suite-cross-emit, test-native, linux-arm64, linux-arm64-suite, wasm-lowered]
+    needs: [stage1, suite-cross-emit, test-native, linux-arm64, linux-arm64-suite]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
