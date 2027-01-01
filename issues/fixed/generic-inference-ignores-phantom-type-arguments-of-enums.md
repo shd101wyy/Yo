@@ -1,6 +1,6 @@
 # Generic inference ignores the phantom type arguments of enums
 
-**Status: FIXED (enums), 2026-10-03.** The struct half stays open as `issues/generic-inference-ignores-phantom-type-arguments-of-structs.md` (see Fix below for why it could not ride along).
+**Status: FIXED (enums), 2026-10-03.** The struct half is fixed since v0.2.100: `issues/fixed/generic-inference-ignores-phantom-type-arguments-of-structs.md` (see Fix below for why it could not ride along).
 
 **Severity:** S2 — a phantom index stops separating instantiations when it reaches a `generic(T)` function: `_Phantom(i32)` flows into `_Phantom(bool)` through `_pid`, and a body that reads such a `T` (`sizeof(T)`) emits C that does not compile.
 **Found:** 2026-10-01, reviewing `issues/fixed/method-on-a-phantom-generic-enum-is-not-found-through-a-comptime-type-param.md`. Every case below is accepted by the develop-built compiler too, so none is a regression of that fix, and each has a struct twin that behaves the same way.
