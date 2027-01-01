@@ -1,22 +1,111 @@
-# No libc by default: a Yo program links nothing it did not bring
+# Linux without a C library (written as "No libc by default")
 
-> **Split 2027-01-01 ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md), part H;
-> [`FREESTANDING`](FREESTANDING.md) §6):** the targets with no operating system get a plan of their own, and four
-> pieces of this one are its floor, built once for both:
->
-> | Phase here | Becomes |
-> | --- | --- |
-> | P0's header gating, the freestanding `mem*`, the compiler-rt audit | the floor, FREESTANDING F1 |
-> | P2: the panic sink, the owned console writer | the floor, F1 |
-> | P3: formatting and parsing | the floor, F2 |
-> | P8: libm | the floor, F2. The subset is C on every target (DIRECT_WASM_BACKEND's Q1 is answered) |
-> | P0's syscall wrappers and `--libc` flag, P0b, P1, P4, P4b, P5, P6, P9 | Linux only. They stay this plan's and start from a tree that already has F1 and F2 |
-> | P7: DNS | neither: std-only, as before |
-> | P10 | split: "a freestanding profile as a consumer of the same seam" is FREESTANDING; "Windows without the CRT" stays P10, on a trigger |
->
-> D8's wasm line changes: `wasm32-wasip1` keeps wasi-libc, now the bundled toolchain's and not Emscripten's;
-> `wasm32-unknown-unknown` has no C library; `wasm32-unknown-emscripten` goes (DIRECT_WASM_BACKEND §9, E1).
->
+**Status: BACKLOG, ruled on 2027-01-01 ([`VERDICTS-141`](../verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md)).
+Linux without a C library is no longer the default that this plan set out to reach: it is a target a program asks
+for by its triple. The section "The ruling of 2027-01-01" below is the plan now. Everything under "The plan of
+2026-10-22" is the record, and its file and line anchors are stale.**
+
+**Touches:** FREESTANDING.FS-D3, FREESTANDING.FS-D5, TARGET_TRIPLES.rust-triple
+
+## The ruling of 2027-01-01
+
+The maintainer asked: "Should no libc come together with freestanding?" The answer has two halves
+([`VERDICTS-141`](../verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md) has the measurements and the reasons).
+
+1. **Together, in one order.** Four pieces of this plan are the floor of [`FREESTANDING`](FREESTANDING.md), built
+   once for every target ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)): the
+   gated headers of P0, the panic sink of P2, number formatting and parsing (P3), libm (P8). Linux without libc
+   comes after them, as one more floor target. **One phase table serves both plans: FREESTANDING §8.**
+2. **Not the default.** A Linux program links its C library by default, and no release changes that. The default
+   target of a Linux host stays the host's. The self-contained build is static musl, which the bundled toolchain
+   makes one flag. P9 (the flip), the `--libc auto|on|off` flag (D1) and the automatic opt-in by a referenced
+   symbol (D10) are void.
+
+**Why, in short** (measured on 2027-01-01, x86_64):
+
+| | Static musl | No libc |
+| --- | --- | --- |
+| A hello, stripped | 40,728 B. About 34 KB of it is the `printf` family and the heap, which F1 and F2 take out of the runtime for every target | Zig's is 4,912 B; a C `_start` with two system calls is 752 B |
+| Start time | 1.52 to 1.65 ms | Zig's libc-free hello: 1.46 to 1.74 ms. (glibc, dynamic: 3.83 to 4.35 ms) |
+| An allocating program | 6.2 s with musl's heap and `memcpy`; **2.3 to 2.5 s** with `Mimalloc` and Yo's own `mem*`. glibc: 3.2 s, and 1.9 s with `Mimalloc` | it would need the same heap and `mem*` |
+| A clock read | 44 ns through the vDSO | 520 ns as a system call, or a vDSO reader of our own |
+| Tests | on glibc under ASan, `yo test`'s default | the default a user ships would be the build that the sanitizers cannot see |
+| A C library in the program | works | the whole runtime changes when one C symbol is referenced (D10): an implicit rule |
+| Upkeep | musl's maintainers | start-up, TLS, `clone` and `futex` threads, signal return, the vDSO, for each architecture, in C that the prover does not reach |
+
+### What a Linux target without libc is
+
+`x86_64-unknown-linux-none` (Rust's spelling) and `aarch64-unknown-linux-none` (the same grammar): the env word
+`none` joins `gnu` and `musl`. It is a floor target: the root declares `global_allocator` (FS-D1), a reached C
+symbol is the coded refusal with the capability `c library` (FS-D2), and asking for a sanitizer is an error that
+says there is none. It is reached by `--target`, never by a flag and never by itself.
+
+| Stage | A program has | Built from | When |
+| --- | --- | --- | --- |
+| **LN1** | the floor's std; `LinuxConsole` (a `write` system call); `LinuxHeap` (the growing TLSF of F4 over `mmap`); arguments and environment; `exit`; random bytes; a clock by system call. One thread. No files, no sockets, and no `Io` unless the root declares one | P0's system-call wrappers (x86_64, aarch64, an errno slot of the seam, Yo's own table of call numbers) and a `_start` that reads the stack and calls `yo_start` | scheduled: target v0.3.5 |
+| **LN2** | files, sockets, timers, processes, `io.async`: the native `Io`, with no declaration. The clock through the vDSO. Local time is UTC. One thread | P4 and P4b; P7 if the program resolves names | on a program that someone means to ship there and that needs them, named in the PR that starts it |
+| **LN3** | `std/thread`, the parallelism runtime, thread-local storage | P5, P6, the TLS half of P0b | after LN2, on a named program that needs threads |
+
+**The seam is shared where it is one thing** (VERDICTS-141 part 1): the panic sink, the console writer, formatting,
+`mem*`, libm, compiler-rt, the heap's page source (`PageSource`: `memory.grow`, `mmap`, a static region), and the
+shape of the entry (`yo_start`). **It is not shared where that would be forced:** thread-local storage (the floor
+has one thread), the executor (a target with no loop takes `global_io`; Linux at LN2 has the native io_uring
+loop, and a second one in Yo is research), the system-call layer and threads (Linux only).
+
+### Every phase and decision of 2026-10-22
+
+| Phase | Verdict | Now |
+| --- | --- | --- |
+| P0 | **split**: the gating and `mem*` are the floor; the wrappers are valid; the flag is void | F1, LN1 |
+| P0b | **changed**: a `_start`, `main` on the kernel's stack, no thread, no TLS, no `YO_MAIN_STACK_MB`; TLS comes with threads | LN1, LN3 |
+| P1 | **void**: the heap is declared (`LinuxHeap`); mimalloc needs pthreads. A threaded heap is LN3's question | |
+| P2 | **valid**, for every target | F1 |
+| P3 | **valid, changed**: printing is Ryu ported to Yo; parsing is written in Yo over `std/big-nat`, not musl's `strtod`. Its two S2s are closed | F2 |
+| P4, P4b | **valid** | LN2 |
+| P5, P6 | **valid** | LN3 |
+| P7 | **changed**: both of its S2s are fixed: `getaddrinfo` runs on a helper thread (`src/codegen/async/runtime-dns.yo`). It is needed only by a Linux program without libc that resolves names | with LN2, if needed |
+| P8 | **changed**: the vendored libm subset is linked only on a target with no C library; a hosted target keeps its platform's libm. The local offset is UTC on a target without libc | F2, LN2 |
+| P9 | **void** | |
+| P10 | **void**: Windows keeps the UCRT | |
+
+| Decision | Verdict |
+| --- | --- |
+| D1 (a link mode), D10 (automatic opt-in), Q1, Q6, Q7 | **void**: the triple names the target, and a C symbol there is refused |
+| D2 (mimalloc by default without libc) | **void**: the root declares the heap |
+| D3 (sanitizers imply libc) | **changed**: no sanitizer on `-linux-none`; asking is an error |
+| D4 (printing and parsing) | **changed**: as P3 |
+| D5 (libm in both modes) | **changed**: as P8 |
+| D6 (the resolver is the default in both modes) | **void**: `getaddrinfo` on a helper thread is the hosted answer |
+| D7 (own start-up, threads, TLS) | **valid**, staged as LN1 and LN3 |
+| D8 | **valid**: macOS always links libSystem; `wasm32-wasip1` keeps wasi-libc. Windows keeps the UCRT, and it gets F1 and F2 like every target |
+| D9 (the compiler, the seed chain and the portable C stay hosted) | **valid** |
+| Q5 (time zones) | UTC on a target without libc; reading zone files is a later request |
+
+### M1: static musl, made fast
+
+Static musl is the self-contained build, so it gets what was measured to be missing. **Yo's own `memcpy`,
+`memmove` and `memcmp`** (`scripts/musl-fastmem.c`, linked into the release's compiler today) are linked into every
+`x86_64-unknown-linux-musl` program, and the manual says that a static musl program should declare `Mimalloc`. The
+default heap stays the C library's on every target: one rule. M1 needs nothing and may start at once
+(FREESTANDING §8).
+
+### Licences
+
+| Piece | Licence | What must ship with it |
+| --- | --- | --- |
+| musl's libm subset, vendored as C | MIT; many files keep Sun's notice from FreeBSD's msun, and some are Arm's optimized routines (MIT). The headers are read again when the files are copied | In Yo: each file's header, a section of `THIRD-PARTY-NOTICES.txt` that names the files, a row in [`THIRD_PARTY_LICENCES`](../reference/THIRD_PARTY_LICENCES.md), a line in `check-notices.sh`. In a program: musl's notice, **only on a target with no C library**, where the subset is linked |
+| musl's `strtod` | MIT | **not vendored**: parsing is written in Yo |
+| Ryu, ported to Yo with its tables | Apache-2.0 or Boost-1.0 | **taken under Boost-1.0**: its text and Ryu's copyright in the source and in the notices. Nothing in a compiled program (Boost exempts object code) |
+| compiler-rt builtins | Apache-2.0 with the LLVM exception | LLVM's licence in the toolchain archive. Nothing in a compiled program |
+| Yo's own `mem*`, the system-call numbers, a vDSO reader | Yo's; facts of the ABI; to be written | nothing |
+
+**Why the libm subset is not linked everywhere.** "In a program that a user compiles, the runtime and `std` ask
+for nothing" ([`THIRD_PARTY_LICENCES`](../reference/THIRD_PARTY_LICENCES.md)). A vendored libm in every program
+would end that for everyone who calls `std/math`. So the last bits of a result may differ between platforms, as
+they do today. A build that links work by others into a program writes their notices beside the artifact (with F2).
+
+## The plan of 2026-10-22 (the record)
+
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started: there is no `--libc` flag and no `__yo_os` seam. §0's condition "nothing starts before VBD is finished" no longer blocks (VBD closed in v0.2.82). P3 and P7 are std-only and close four open S2 issues: `issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, `issues/fixed/stddoc-str-string-builder-write-f64-truncates.md`, `issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, `issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`. P1's gate says "RC corpus": read it as the leak and ownership tests.
 >
 > **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x, whose theme this plan was. It is one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md), with no release number; its two std-only phases, P3 and P7, are placed earlier there because they close four open S2s.
@@ -27,7 +116,7 @@
 > `--allocator fixed --debug-heap` below (D2, D3, P0b, P1) as a root that declares `heap.Tlsf` with
 > `report_at_exit : true` (`std/heap/tlsf.yo`, still libc-free over its static region). The sentences stay true.
 
-**Status: BACKLOG — audit + design, written 2026-10-22 at the maintainer's
+**Status as written: BACKLOG — audit + design, written 2026-10-22 at the maintainer's
 request.** The goal is Zig's default, not Zig's escape hatch: a program
 compiled for a hosted Linux target links **no libc** unless it asks to
 (`--libc on`, or by referencing a libc symbol, D10), makes raw syscalls
@@ -469,6 +558,9 @@ Std itself never triggers it once P4b lands. `std/libc/**` stays the
 libc-mode FFI surface, unchanged.
 
 ## 4. The plan
+
+> **Since 2027-01-01 the schedule is FREESTANDING §8**, and the table "Every phase and decision" on top says what
+> each row below is now. The rows are kept as the design of the pieces that stay (P0's wrappers, P4, P4b, P5, P6).
 
 Phases are ordered so the tree stays green throughout: every phase is
 behind `--libc off` (or `auto`, opt-in) until P9 flips the default from
