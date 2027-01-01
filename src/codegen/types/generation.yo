@@ -49,6 +49,42 @@ _array_wrapper_name_lt :: (fn(a : &String, b : &String) -> bool)(
     true => (a.* < b.*)
   )
 );
+/// A run of the registry's entries in the order they were made: the types from
+/// `first` up to `end`, and the array wrappers from `first_array` up to
+/// `end_array`. `late`: they were made after the declaration passes, because
+/// emitted code names one of them.
+Registered :: struct(
+  first : usize,
+  end : usize,
+  first_array : usize,
+  end_array : usize,
+  late : bool
+);
+impl(
+  Registered,
+  /// Whether the type at `at` is one of them.
+  holds : (fn(self : &Self, at : usize) -> bool)((at >= self.first) && (at < self.end)),
+  /// Whether `ty` is left without a declaration because a type variable is in
+  /// it. What emitted code names is declared all the same (`collect_named_type`).
+  leaves : (fn(self : &Self, ty : &TypeValue) -> bool)(!self.late && type_contains_some_type(ty)),
+  /// As `leaves`, for a nominal type: a variable in the types of its functions
+  /// alone is no reason.
+  leaves_nominal : (fn(self : &Self, ty : &TypeValue) -> bool)(!self.late && _walk_skip_some(ty))
+);
+/// Every entry, and each one made while it is used.
+all_registered :: (fn() -> Registered)(Registered(first : usize(0), end : usize.MAX, first_array : usize(0), end_array : usize.MAX, late : false));
+/// The keys of the types `which` names.
+_type_ids :: (fn(context : &CodeGenContext, which : &Registered, ensures(ids.len() <= context.types.len())) -> (ids : ArrayList(String)))({
+  mut(ids) := ArrayList(String).new();
+  (mut(at) : usize) = usize(0);
+  for(&context.types, (k, _v) => {
+    if(which.holds(at), {
+      ids.push(k.clone());
+    });
+    at = (at + usize(1));
+  });
+  ids
+});
 /// Generate the array-wrapper struct typedefs collected during type lowering.
 /// Lazy registration recurses into the element
 /// FIRST, so inner wrappers must precede the outer
@@ -70,10 +106,14 @@ _array_wrapper_name_lt :: (fn(a : &String, b : &String) -> bool)(
 /// wrapper first), so emission is interleaved instead: `_drain_ready_array_wrappers`
 /// releases a wrapper as soon as its element type is available, and
 /// `generate_type_declarations` drains again after each nominal type it emits.
-_array_wrapper_names_sorted :: (fn(context : &CodeGenContext) -> ArrayList(String))({
+_array_wrapper_names_sorted :: (fn(context : &CodeGenContext, which : &Registered) -> ArrayList(String))({
   keys := ArrayList(String).new();
+  (mut(at) : usize) = usize(0);
   for(&context.array_struct_types, (k, _v) => {
-    keys.push(k.clone());
+    if((at >= which.first_array) && (at < which.end_array), {
+      keys.push(k.clone());
+    });
+    at = (at + usize(1));
   });
   // Selection sort by (length, lexicographic) into a fresh list (ArrayList
   // has no element assignment; the registry is small).
@@ -1579,12 +1619,12 @@ derive(_TypeWalkEntry, Clone);
 /// revisits them, emitting their declaration twice
 /// (issues/fixed/a-type-walk-revisits-entries-after-a-rehash-and-emits-a-vtable-twice.md).
 /// Call it until it returns nothing to also reach the types the walk registered.
-_unseen_type_ids :: (fn(context : &CodeGenContext, seen : &mut HashSet(String)) -> ArrayList(String))({
+_unseen_type_ids :: (fn(context : &CodeGenContext, seen : &mut HashSet(String), which : &Registered) -> ArrayList(String))({
   ids := ArrayList(String).new();
-  for(&context.types, (k, _v) => {
+  for(_type_ids(context, which), k => {
     if(!seen.contains(k.clone()), {
       seen.insert(k.clone());
-      ids.push(k.clone());
+      ids.push(k);
     });
   });
   ids
@@ -1596,11 +1636,8 @@ _is_reserved_dyn_method :: (fn(label : &String) -> bool)(label.* == DROP_GLUE_ME
 /// Generate forward declarations for Dyn structs (vtable tag fwd-decl + the
 /// fat-pointer struct). Must precede the array wrappers and the enum/struct
 /// decls, since each may contain a Dyn by value.
-generate_dyn_forward_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
-  keys := ArrayList(String).new();
-  for(&context.types, (k, _v) => {
-    keys.push(k.clone());
-  });
+generate_dyn_forward_declarations :: (fn(context : &mut CodeGenContext, which : &Registered) -> unit)({
+  keys := _type_ids(context, which);
   (has_any : bool) = false;
   n := keys.len();
   (i : usize) = usize(0);
@@ -1904,7 +1941,7 @@ generate_future_trait_declaration :: (fn(type : &TypeValue, c_name : &String, co
 /// listed — this pass never defines it, so waiting for it would strand every
 /// wrapper over it.
 _deferred_decl_cnames :: (
-  fn(context : &CodeGenContext, wrapper_names : &ArrayList(String)) -> HashSet(String)
+  fn(context : &CodeGenContext, wrapper_names : &ArrayList(String), which : &Registered) -> HashSet(String)
 )({
   out := HashSet(String).new();
   (wi : usize) = usize(0);
@@ -1919,10 +1956,14 @@ _deferred_decl_cnames :: (
     wi = (wi + usize(1));
   });
   // A borrowed walk: this pass only reads the registry (`context` is `&`).
+  (mut(at) : usize) = usize(0);
   for(&context.types, (_tid, entry) => {
     ty := Rc.clone(entry.ty);
+    here := which.holds(at);
+    at = (at + usize(1));
     skip := (
-      _walk_skip_some(&ty)
+      !here
+      || which.leaves_nominal(&ty)
       || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())
     );
     if(
@@ -1945,10 +1986,13 @@ _deferred_decl_cnames :: (
 });
 /// The C names of the newtypes `generate_type_declarations` still owes a
 /// typedef for, a subset of `_deferred_decl_cnames`'s.
-_deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= context.types.len())) -> (r : HashSet(String)))({
+_deferred_newtype_cnames :: (fn(context : &CodeGenContext, which : &Registered, ensures(r.len() <= context.types.len())) -> (r : HashSet(String)))({
   out := HashSet(String).new();
+  (mut(at) : usize) = usize(0);
   for(&context.types, (_tid, entry) => {
-    if(!(_walk_skip_some(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_newtype_type(&entry.ty), {
+    here := which.holds(at);
+    at = (at + usize(1));
+    if(here && !(which.leaves_nominal(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_newtype_type(&entry.ty), {
       out.insert(entry.c_name.clone());
     });
   });
@@ -1965,12 +2009,48 @@ _deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= co
 generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   context.type_declaration_passes_started = true;
   note_declared_type(&`__yo_ref_header_t`, &rc_header_shape(), .None);
+  pass5_futures := declare_types(context, &all_registered());
+  // Bodies of on-demand Future interfaces the hook deferred that pass 5's key
+  // walk did not reach (the hook met them DURING pass 5).
+  fwd_keys := context.on_demand_fwd_only.keys().cloned().collect(ArrayList(String)).into_iter();
+  (g_fwd : bool) = true;
+  while(g_fwd, {
+    match(
+      fwd_keys.next(),
+      .Some(fcn) => if(!pass5_futures.contains(fcn.clone()) && !context.on_demand_body_cnames.contains(fcn.clone()), {
+        match(
+          context.on_demand_fwd_only.get(fcn.clone()).cloned(),
+          .Some(fty) => {
+            context.on_demand_body_cnames.insert(fcn.clone());
+            generate_future_trait_declaration(&fty, fcn.clone(), context);
+          },
+          .None => ()
+        );
+      }),
+      .None => {
+        g_fwd = false;
+      }
+    );
+  });
+  // Every declaration pass has run: an on-demand Future interface from here
+  // on gets its body at once (see CodeGenContext.type_declaration_passes_done).
+  context.type_declaration_passes_done = true;
+  // The future values no declared type embedded; one registered from here on
+  // is declared at once (`register_future_value`).
+  flush_future_value_structs(context);
+});
+/// Declare the types `which` names: the names first, then each body after the
+/// bodies it holds by value. The program's own declarations are made by this,
+/// and those of the types that a late one brought with it
+/// (`_on_demand_collect_and_declare`, src/codegen/codegen-c.yo). Gives the C
+/// names of the Future interfaces it declared.
+declare_types :: (fn(context : &mut CodeGenContext, which : &Registered, ensures(context.types.len() >= old(context.types.len()))) -> HashSet(String))({
   // Forward declarations for structs / enums / future traits.
   // A snapshot of the registry's keys, in bucket order: the body writes
   // through `context` (its emitter) while it runs, so it cannot hold a borrow
   // of `context.types`; it registers no type, so the snapshot misses nothing
   // (VERDICTS-59 decision 6).
-  fkeys_keys := context.types.keys().cloned().collect(ArrayList(String));
+  fkeys_keys := _type_ids(context, which);
   (fkeys_i : usize) = usize(0);
   while(fkeys_i < fkeys_keys.len(), fkeys_i = (fkeys_i + usize(1)), {
     tid := fkeys_keys(fkeys_i).clone();
@@ -1979,7 +2059,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       .Some(entry) => {
         ty := Rc.clone(entry.ty);
         cn := entry.c_name.clone();
-        skip := (_walk_skip_some(&ty) || entry.c_include.is_some());
+        skip := (which.leaves_nominal(&ty) || entry.c_include.is_some());
         if(
           !skip,
           cond(
@@ -2046,7 +2126,9 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   // `_deferred_decl_cnames`, so every other element type must already be
   // defined when it runs
   // (issues/fixed/2026-12-18-a-static-array-of-str-emits-its-wrapper-before-the-str-typedef.md).
-  generate_str_type_declaration(context);
+  if(!which.late, {
+    generate_str_type_declaration(context);
+  });
   // Dedup type-DECLARATION emission by C name. `context.types` is keyed by
   // `type_key`, and two distinct keys can resolve to entries carrying the SAME
   // C name (e.g. an enum reached both directly and via a path whose key was
@@ -2059,7 +2141,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   // register a late type (the on-demand hook), and the hook declares that type
   // itself and records it in `on_demand_body_cnames`, so this pass need not
   // visit it (VERDICTS-59 decision 6).
-  skeys_keys := context.types.keys().cloned().collect(ArrayList(String));
+  skeys_keys := _type_ids(context, which);
   (skeys_i : usize) = usize(0);
   while(skeys_i < skeys_keys.len(), skeys_i = (skeys_i + usize(1)), {
     tid := skeys_keys(skeys_i).clone();
@@ -2067,7 +2149,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       context.get_type_entry(tid.clone()),
       .Some(entry) => {
         ty := Rc.clone(entry.ty);
-        skip := (type_contains_some_type(&ty) || entry.c_include.is_some());
+        skip := (which.leaves(&ty) || entry.c_include.is_some());
         if(!skip && (is_enum_type(&ty) && can_optimize_as_simple_enum(&ty)), {
           if(!emitted_decl_cnames.contains(entry.c_name.clone()) && !context.on_demand_body_cnames.contains(entry.c_name.clone()), {
             emitted_decl_cnames.insert(entry.c_name.clone());
@@ -2080,15 +2162,15 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   });
   // Dyn forward declarations before the array wrappers and the sorted
   // struct/enum types, both of which may hold a Dyn by value.
-  generate_dyn_forward_declarations(context);
+  generate_dyn_forward_declarations(context, which);
   // Array wrappers are released as their element types become available (see
   // _drain_ready_array_wrappers); the first drain here emits every wrapper over
   // a primitive, a pointer, a leaf typedef above or another such wrapper, which
   // is what the rest of this pass may embed by value.
-  array_pending := _array_wrapper_names_sorted(context);
+  array_pending := _array_wrapper_names_sorted(context, which);
   array_available := HashSet(String).new();
-  array_deferred := _deferred_decl_cnames(context, &array_pending);
-  array_newtypes := _deferred_newtype_cnames(context);
+  array_deferred := _deferred_decl_cnames(context, &array_pending, which);
+  array_newtypes := _deferred_newtype_cnames(context, which);
   _forward_declare_array_wrappers(context, &array_pending);
   _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred, &array_newtypes);
   // Second pass: collect structs, complex enums, tuples for topological sorting.
@@ -2098,9 +2180,12 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   // A borrowed walk: this collecting pass only reads the registry and fills
   // the locals `entries` / `cname_to_typeid`, so no type can be registered
   // under it.
+  (mut(at) : usize) = usize(0);
   for(&context.types, (tid, entry) => {
     ty := Rc.clone(entry.ty);
-    skip := (_walk_skip_some(&ty) || entry.c_include.is_some() || cname_to_typeid.contains_key(entry.c_name.clone()));
+    here := which.holds(at);
+    at = (at + usize(1));
+    skip := (!here || which.leaves_nominal(&ty) || entry.c_include.is_some() || cname_to_typeid.contains_key(entry.c_name.clone()));
     if(
       !skip,
       cond(
@@ -2284,7 +2369,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   });
   // Fourth pass: nullable-pointer-optimized enums.
   pass4_seen := HashSet(String).new();
-  nkeys := _unseen_type_ids(context, &mut pass4_seen);
+  nkeys := _unseen_type_ids(context, &mut pass4_seen, which);
   while(nkeys.len() > usize(0), {
     (ni : usize) = usize(0);
     while(ni < nkeys.len(), {
@@ -2294,7 +2379,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
           context.get_type_entry(tid.clone()),
           .Some(entry) => {
             ty := Rc.clone(entry.ty);
-            skip := (_walk_skip_some(&ty) || entry.c_include.is_some());
+            skip := (which.leaves_nominal(&ty) || entry.c_include.is_some());
             if(!skip && (is_enum_type(&ty) && can_optimize_as_nullable_pointer(&ty).is_some()), {
               if(!context.on_demand_body_cnames.contains(entry.c_name.clone()), {
                 generate_enum_declaration(&ty, entry.c_name.clone(), context);
@@ -2307,13 +2392,13 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       );
       ni = (ni + usize(1));
     });
-    nkeys = _unseen_type_ids(context, &mut pass4_seen);
+    nkeys = _unseen_type_ids(context, &mut pass4_seen, which);
   });
   // Fifth pass: dyn / future-trait declarations, and a union registered since the
   // sorted pass.
   pass5_futures := HashSet(String).new();
   pass5_seen := HashSet(String).new();
-  okeys := _unseen_type_ids(context, &mut pass5_seen);
+  okeys := _unseen_type_ids(context, &mut pass5_seen, which);
   while(okeys.len() > usize(0), {
     (oi : usize) = usize(0);
     while(oi < okeys.len(), {
@@ -2323,7 +2408,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
           context.get_type_entry(tid.clone()),
           .Some(entry) => {
             ty := Rc.clone(entry.ty);
-            skip := (type_contains_some_type(&ty) || entry.c_include.is_some());
+            skip := (which.leaves(&ty) || entry.c_include.is_some());
             od_done := context.on_demand_body_cnames.contains(entry.c_name.clone());
             if(
               !skip,
@@ -2344,36 +2429,9 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       );
       oi = (oi + usize(1));
     });
-    okeys = _unseen_type_ids(context, &mut pass5_seen);
+    okeys = _unseen_type_ids(context, &mut pass5_seen, which);
   });
-  // Bodies of on-demand Future interfaces the hook deferred that pass 5's key
-  // walk did not reach (the hook met them DURING pass 5).
-  fwd_keys := context.on_demand_fwd_only.keys().cloned().collect(ArrayList(String)).into_iter();
-  (g_fwd : bool) = true;
-  while(g_fwd, {
-    match(
-      fwd_keys.next(),
-      .Some(fcn) => if(!pass5_futures.contains(fcn.clone()) && !context.on_demand_body_cnames.contains(fcn.clone()), {
-        match(
-          context.on_demand_fwd_only.get(fcn.clone()).cloned(),
-          .Some(fty) => {
-            context.on_demand_body_cnames.insert(fcn.clone());
-            generate_future_trait_declaration(&fty, fcn.clone(), context);
-          },
-          .None => ()
-        );
-      }),
-      .None => {
-        g_fwd = false;
-      }
-    );
-  });
-  // Every declaration pass has run: an on-demand Future interface from here
-  // on gets its body at once (see CodeGenContext.type_declaration_passes_done).
-  context.type_declaration_passes_done = true;
-  // The future values no declared type embedded; one registered from here on
-  // is declared at once (`register_future_value`).
-  flush_future_value_structs(context);
+  pass5_futures
 });
 /// Read the `Io` a task was started under into `io` (`size` bytes): its
 /// root frame's `Io` slot, at its type's `io_offset`, which
@@ -2403,6 +2461,8 @@ export(
   generate_enum_declaration,
   generate_future_trait_declaration,
   emit_type_runtime_preamble,
+  Registered,
+  declare_types,
   generate_type_declarations,
   register_gen_frame_fields,
   emit_dyn_box_declaration,
