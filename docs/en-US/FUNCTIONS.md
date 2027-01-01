@@ -279,7 +279,7 @@ the first call).
 
 It is also checked once, at its definition, against its signature: a type variable provides only what
 its `where(...)` bounds (and their supertraits) declare. An operator (`x + y` needs
-`Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`), a method (`x.clone()` needs `Clone`),
+`Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`), a method (`x.clone()` needs `Clone`),
 `T.member` (`T.default()` needs `Default`) and a call of a function whose `where` requires a bound of
 `T` each need the bound. No trait provides a field of `T`, a numeric conversion of a `T` value or
 `T(...)`; an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. A use
@@ -287,7 +287,7 @@ no bound provides is error E0634, whether or not the function is called, and eve
 is reported. `yo fix <path> --generic-bounds` writes the bounds it can name.
 
 ```yo
-add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output :: T))) -> T)(x + y);
 ```
 
 A `duck(T)` clause, written beside `where(...)` and once for each binder, names a type binder whose
@@ -463,7 +463,7 @@ argument's `Iterator` impl, so the body can use it, and the blanket combinators 
 (`A <: Add(A)`); it is checked once `A` is bound:
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item :: A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32

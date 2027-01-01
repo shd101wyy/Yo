@@ -12,10 +12,10 @@
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ, lookup_struct_ctor_fid } :: import("./creators.yo");
-{ is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
+{ is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
 { type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity, is_opaque_value_type, is_type_variable } :: import("./utils.yo");
-{ TypeTag } :: import("./tags.yo");
+import("./tags.yo");
 { fnv1a64 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 {
@@ -42,11 +42,11 @@ _visit_key :: (fn(a : &str, sep : &str, b : &str) -> String)({
   k
 });
 /// Do two traits of two `Dyn`s spell bindings for the same associated
-/// types? `Dyn(Iterator)` and `Dyn(Iterator(Item := i32))` are two types:
+/// types? `Dyn(Iterator)` and `Dyn(Iterator(Item :: i32))` are two types:
 /// the second has a `next` slot and the first none (a member that names an
 /// associated type the `Dyn` leaves unbound has no slot), so neither the CTFE
 /// memo nor flow takes one for the other. The bound types are compared with
-/// the traits (`Iterator(Item := i32)` is not `Iterator(Item := bool)`).
+/// the traits (`Iterator(Item :: i32)` is not `Iterator(Item :: bool)`).
 _dyn_traits_bind_same_labels :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
   match(
     a,
@@ -588,7 +588,7 @@ _compat_impl :: (
   // (`Add(i32)` is a different trait value from `Add(A)`), which the call's
   // where-clause re-application does once the binding is made. Judging the
   // unapplied `Add(A)` rejected every candidate, so
-  // `where(S <: Iterator(Item := A)), where(A <: Add(A))` refused an `i32` iterator
+  // `where(S <: Iterator(Item :: A)), where(A <: Add(A))` refused an `i32` iterator
   // (issues/fixed/self-referential-bound-rejects-every-candidate.md).
   // --- Concrete (actual) vs SomeType (expected) ------------------------------
   // An UNCONSTRAINED SomeType (bare generic param, e.g. the free `T` of a
@@ -1488,9 +1488,9 @@ _compat_impl :: (
     // (`t_trait`, `t_trait_simple`) mint ids as "", and traits compared by name
     // alone kept working that way before this.
     // An associated-type binding both sides spell must agree too:
-    // `Iterator(Item := i32)` is not `Iterator(Item := bool)`, so
-    // `Dyn(Iterator(Item := bool))` is not the CTFE memo's earlier
-    // `Dyn(Iterator(Item := i32))`. A label one side leaves open is not
+    // `Iterator(Item :: i32)` is not `Iterator(Item :: bool)`, so
+    // `Dyn(Iterator(Item :: bool))` is not the CTFE memo's earlier
+    // `Dyn(Iterator(Item :: i32))`. A label one side leaves open is not
     // judged here (the trait check binds it).
     Rc(.TraitT(name : aname, id : aid, assoc_constraint_labels : aacl, assoc_constraint_types : aact)) => match(
       expected,
@@ -1550,7 +1550,7 @@ _compat_impl :: (
             // Definition-time-trial acceptance: two distinct type
             // parameters are compatible when the GIVEN side satisfies every
             // constraint the EXPECTED side carries — trivially true for an
-            // unconstrained forall (`A` in `where(I <: Iterator(Item := A))`
+            // unconstrained forall (`A` in `where(I <: Iterator(Item :: A))`
             // accepting the trait's raw `Item`). Scoped to (a) NON-exact
             // comparisons — the exact mode keys spec/CTFE caches, where
             // collapsing `Rc(V)`/`Rc(T)` is the gap-6 identity-split family —

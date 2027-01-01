@@ -191,6 +191,32 @@ deferred_error_count :: (fn() -> usize)(g_pending_deferred_errors.with(_c_len_1)
 truncate_deferred_errors :: (fn(n : usize) -> unit)({
   g_pending_deferred_errors.with_mut({ n }(xs) => xs.truncate(n));
 });
+/// Whether an error with a repair is recorded where that is possible, and the
+/// evaluation goes on: `yo fix` asks for it, so one evaluation repairs every site
+/// of a file. `comptime_expect_error` takes it back for its argument, whose
+/// error is wanted.
+(mut(g_repairs_collected) : bool) = false;
+/// Sets that and returns what it was.
+set_repairs_collected :: (fn(on : bool, ensures(was == old(g_repairs_collected)), ensures(g_repairs_collected == on)) -> (was : bool))({
+  was := g_repairs_collected;
+  g_repairs_collected = on;
+  was
+});
+/// Records those of `found` that have a repair, when they are collected. Whether
+/// there was one.
+collect_repairs :: (fn(found : &ArrayList(Diagnostic), ensures(!any || (g_repairs_collected && !found.is_empty()))) -> (any : bool))({
+  if(!g_repairs_collected, {
+    return(false);
+  });
+  (any : bool) = false;
+  for(found, d => {
+    if(d.repair.is_some(), {
+      emit_deferred_error(d);
+      any = true;
+    });
+  });
+  any
+});
 /// ── Diagnostic codes (P2, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md §5) ──────────
 /// `E` + 4 digits, allocated per error FAMILY (never renumbered once
 /// published). Bands: E00xx–E02xx syntax (lexer+parser), E03xx–E05xx
@@ -462,6 +488,13 @@ E_IMPL_IN_A_THIRD_MODULE :: "E0643";
 /// one type it stands for is known only where the whole type is `Impl(...)`
 /// (issues/2026-12-15-a-call-of-a-function-returning-an-option-of-an-impl-iterator-is-an-internal-compiler-error.md).
 E_IMPL_INSIDE_A_TYPE :: "E0644";
+/// An argument of an applied trait that is to fix an associated type and is not
+/// written `Label :: T`: `Label := T`, `Label = T`, `Label == T`, or `Label : T`
+/// where no `impl` is being read; or `label :: v` for a member that is no
+/// associated type. Raised by `try_to_specialize_trait_type` and
+/// `try_to_implement_trait_with_arguments_by_trait_type`
+/// (src/evaluator/calls/trait-type.yo).
+E_ASSOCIATED_TYPE_FORM :: "E0645";
 /// A member of a `trait(...)` that is not written `name : Type`, with a default
 /// behind it or not: one with a value (`name := v`, `name = v`, `name :: v`), a
 /// default without a type (`name ?= v`), or a default of an associated type.
@@ -1814,7 +1847,7 @@ export(render_diagnostics_human, render_diagnostics_short, render_diagnostics_js
 export(render_diagnostics_sarif);
 export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, with_std_directory, emit_chatter, keep_stdout_for_data);
 export(set_color_enabled, color_enabled);
-export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors);
+export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors, set_repairs_collected, collect_repairs);
 export(forget_warnings, take_user_warnings, flush_user_warnings, rendered_user_warnings);
 export(edit_distance, suggest_name);
 export(register_std_export, lookup_std_exporters, lookup_std_modules_under);
@@ -1832,6 +1865,7 @@ export(
   E_INVALID_PATTERN
 );
 export(E_USE_OF_MOVED_VALUE, E_CANNOT_REASSIGN, E_MAYBE_UNINITIALIZED, E_NO_MATCHING_CALL);
+export(E_ASSOCIATED_TYPE_FORM);
 export(E_TRAIT_MEMBER_FORM, E_TYPED_BINDING_FORM, E_IMPL_HOLDS_ITSELF, E_TYPE_PARAMETER_ON_A_CLOSURE_TYPE);
 export(E_UNION_OF_TYPES, E_IMPL_OUTSIDE_ITS_MODULE, E_CONFLICTING_IMPL, E_CANNOT_INFER, E_DYN_UNCALLABLE, E_ARGUMENT_LABEL_MISMATCH, E_AMBIGUOUS_METHOD, E_DISCARDED_MUST_USE, E_BARE_CALLABLE_INTO_DYN, E_UNSIZED_BY_VALUE, E_DEREF_OF_VALUE, E_UNSIZING_A_VALUE, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_VARIANT_PATTERN_SHAPE, E_MEMBER_BEHIND_DEREF, E_TRAIT_MEMBER_UNQUALIFIED, E_DUCK_NOT_A_TYPE_BINDER, E_TWO_FUTURES_ONE_SLOT, E_IMPL_FUTURE_FIELD, E_ERASED_FUTURE_RESULT, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM, E_C_HEADER_MISMATCH, E_POINTEE_WITHOUT_SIZE, E_GENERIC_BOUND_MISSING, E_NOT_DERIVABLE, E_SHAPE_FORM, E_IMPL_ARGUMENT, E_IMPL_IN_A_THIRD_MODULE, E_IMPL_INSIDE_A_TYPE);
 export(E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, E_NO_WRITTEN_SPEC, E_NEVER_FULLY_EVALUATED, E_FORWARD_REFERENCE, E_MOVED_ON_SOME_PATHS, E_WRITE_THROUGH_BORROW, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_EXPLICIT_DESTRUCTOR_CALL, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_COMPTIME_BINDING_RUNTIME_WRITE, E_RC_PAYLOAD_WRITE, E_DEREF_OF_BORROW, E_ADDR_OF_BORROW_PARAM, E_ORIGIN_MISMATCH, E_ORIGIN_NAMES_ITSELF, E_REFERENCE_READ_WITHOUT_DEREF, E_BORROW_OF_NON_PLACE, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_TEMPLATE_SPEC_INVALID, E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_LOGIC_LEMMA_FORM, E_UNBOXED_AWAIT_CYCLE, E_ALLOC_OF_A_BLOCK, E_SCOPED_TASK_NOT_JOINED, E_SPAWN_SCOPED_OUTSIDE_TASK, E_YIELD_PLACEMENT, E_LIVE_ACROSS_YIELD, E_GEN_BODY_FORM, E_GEN_FRAME_CYCLE, E_AWAIT_IN_GEN_BODY, E_TRY_IN_GEN_BODY, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_GLOBAL_ALLOCATOR_BY_VALUE, E_LINK_BUNDLED, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_ASM_FORM, E_REFERENCE_TO_BIT_FIELD, E_CONTRACT_ON_DECLARATION, E_YIELDS_FORM, E_FOR_CLAUSE_OUTER_NAME, E_TRIVIAL_DROP_BOUND, E_PROJECTION_BORROWS_NO_ARGUMENT, E_COMPTIME_INT_TOO_LARGE, E_CLAUSE_MESSAGE, E_CLAUSE_STATES_ONE_THING);
