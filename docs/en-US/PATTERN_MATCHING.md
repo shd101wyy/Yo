@@ -88,7 +88,7 @@ bucket :: (fn(n : i32) -> &(str, static))(
   )
 );
 
-command :: (fn(s : String) -> i32)(
+command :: (fn(s : &str) -> i32)(
   match(s, "compile" => i32(1), ("check" | "fmt") => i32(2), _ => i32(0))
 );
 ```

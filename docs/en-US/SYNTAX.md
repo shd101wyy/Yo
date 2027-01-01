@@ -248,7 +248,7 @@ my_int := 1; // Stack-allocated
 my_int_2 := my_int; // my_int_2 is a copy
 // Fixed-size arrays are value types
 (my_int_array : Array(i32, 3)) = [1, 2, 3]; // Stack-allocated
-my_int_array := [1, 2, 3]; // Array(i32, 3)
+inferred_array := [i32(1), i32(2), i32(3)]; // Array(i32, 3), from the elements
 // ArrayList is a value too: it owns its heap buffer
 (my_array_list : ArrayList(i32)) = ArrayList(i32).new(); // Heap-allocated buffer, one owner
 Person :: struct(name : String, age : i32); // Value type (its String field is a value too)

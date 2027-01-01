@@ -235,7 +235,7 @@ my_int := 1; // 栈分配
 my_int_2 := my_int; // my_int_2 是一个副本
 // 固定大小数组是值类型
 (my_int_array : Array(i32, 3)) = [1, 2, 3]; // 栈分配
-my_int_array := [1, 2, 3]; // Array(i32, 3)
+inferred_array := [i32(1), i32(2), i32(3)]; // Array(i32, 3)，由元素推断
 // ArrayList 也是值类型：独占自己的堆缓冲区
 (my_array_list : ArrayList(i32)) = ArrayList(i32).new(); // 缓冲区在堆上分配，只有一个所有者
 Person :: struct(name : String, age : i32); // 值类型（其 String 字段也是值）
