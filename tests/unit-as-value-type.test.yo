@@ -5,6 +5,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
 // `unit` in a C DECLARATION position — a by-value parameter, a struct field, a
 // tuple element, a generic instantiated at T = unit — used to be emitted as C
 // `void`, which is not an object type: "argument may not have 'void' type",
@@ -744,4 +745,37 @@ test("a unit capture's expression runs once, in the order of the list", {
 test("a generic closure captures its parameter's value at unit and at i64", {
   assert(_capture_any((), i32(7)) == i32(7), "at unit");
   assert(_capture_any(i64(1), i32(8)) == i32(8), "at i64");
+});
+// A union has no C member for a `unit` one, and a module variable of type `unit`
+// is the one-byte placeholder
+// (issues/fixed/a-module-level-unit-typed-global-emits-a-void-c-variable.md).
+_IntOrUnit :: union(a : i32, u : unit);
+_UnitUnion :: union(u : unit);
+(g_unit_runs : AtomicI32) = AtomicI32.new(i32(0));
+_make_unit :: (fn() -> unit)({
+  _before := g_unit_runs.fetch_add(i32(1), MemoryOrder.SeqCst);
+});
+(g_unit : unit) = _make_unit();
+g_inferred_unit := _make_unit();
+(mut(g_unit_written) : unit) = ();
+test("a union has a unit member", {
+  (x : _IntOrUnit) = _IntOrUnit(a : i32(4));
+  assert(unsafe(x.a) == i32(4), "the other member");
+  assert(size_of(_IntOrUnit) == size_of(i32), "a unit takes no room");
+  (mut(y) : _IntOrUnit) = _IntOrUnit(u : ());
+  assert(_takes_unit(unsafe(y.u)) == i32(7), "made with the unit member, and read");
+  y.u = ();
+  y.a = i32(5);
+  assert(unsafe(y.a) == i32(5), "written");
+  (only : _UnitUnion) = _UnitUnion(u : ());
+  again := only;
+  assert(_takes_unit(unsafe(again.u)) == i32(7), "nothing but a unit");
+});
+test("a module variable of type unit", {
+  assert(g_unit_runs.load(MemoryOrder.SeqCst) == i32(2), "each initializer ran once");
+  read := g_unit;
+  assert((_takes_unit(read) + _takes_unit(g_inferred_unit)) == i32(14), "read, and passed on");
+  g_unit_written = _make_unit();
+  assert(g_unit_runs.load(MemoryOrder.SeqCst) == i32(3), "a store runs its value");
+  match(g_unit_written, _ => ());
 });
