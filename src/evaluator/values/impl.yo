@@ -144,6 +144,7 @@
   outermost_walk_number,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
+  impl_in_flight_own_member,
   ImplInFlightHeader,
   impl_in_flight_clone_at,
   impl_in_flight_header_at,
@@ -10430,58 +10431,81 @@ _has_member_of_trait :: (fn(receiver_id : &String, label : &String, trait_id : &
 /// The trait members being materialized from their defaults, as
 /// `receiver::trait::label`: a default that calls itself is not asked again.
 (g_defaults_in_flight : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-/// env.yo's hook for a method lookup on `receiver` that found `known`. While
-/// `impl(receiver, Tr(A)(…))` is evaluated, a member of `Tr(A)` that is not
-/// registered yet (it is written after the member being evaluated, or left to
-/// its default) hides behind the same member of an earlier `Tr(B)`:
-/// `self.ok(&idx)` in `Tr(usize)`'s member found `Tr(bool)`'s alone. And a
-/// generic impl takes the trait's defaults only after its written members, so
-/// the lookup finds nothing where those are evaluated at the definition: an
-/// impl generic over an origin alone has no open type to wait for. The
-/// result is `Tr(A)`'s member, evaluated here if it has to be, when `known`
-/// lacks it and it is a candidate: `bound_traits` names `Tr(A)`, or, with none
-/// named, `known` is empty or holds the member of another instance of `Tr`.
+/// The member `label` of the in-flight impl `stack_idx` (header `hdr`), its field
+/// `field_idx`, of the trait `trait_id` or, with an empty one, the type's own:
+/// evaluated here if it has to be.
+_in_flight_member :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFlightHeader, label : &String, trait_id : &String, ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry)))({
+  mut(own) := ArrayList(MethodEntry).new();
+  _force_member_at(stack_idx, field_idx, hdr);
+  if(!hdr.is_generic, {
+    registered := get_type_trait_methods_by_name(&hdr.recv_id, label);
+    for(
+      registered,
+      m => if(m.source_trait_id == trait_id.*, {
+        own.push(m);
+      })
+    );
+    return(own);
+  });
+  pf := match(impl_in_flight_field_clone_at(stack_idx, field_idx), .Some(f) => f, .None => return(own));
+  (ty, value) := cond(
+    pf.result_ty.is_some() => (pf.result_ty.clone(), pf.result_value.clone()),
+    true => (pf.def.*.phase_a_type(), pf.def.*.phase_a_value())
+  );
+  match(
+    (ty, value),
+    (.Some(member_ty), .Some(member_value)) => own.push(_trait_member_entry(label, &member_ty, &member_value, trait_id)),
+    _ => ()
+  );
+  own
+});
+/// env.yo's hook for a method lookup on `receiver` that found `known`. While an
+/// `impl(receiver, …)` is evaluated, a member of it that is not registered yet
+/// (it is written after the member being evaluated, is being evaluated itself,
+/// or is left to its default) hides behind a registered member of that name:
+/// `self.val()` found another trait's `val`, and which one depended on the order
+/// of the members. And a generic impl takes the trait's defaults only after its
+/// written members, so the lookup finds nothing where those are evaluated at the
+/// definition: an impl generic over an origin alone has no open type to wait
+/// for. The result is the member of the impl at hand, evaluated here if it has to
+/// be, when `known` lacks it and it is a candidate: the type's own, which the
+/// caller prefers to any trait's, or that of the trait entry being evaluated,
+/// which stands beside the other traits'. With `bound_traits` named, theirs alone
+/// are candidates.
 in_flight_instance_members :: (
   fn(receiver : &TypeValue, label : &String, known : &ArrayList(MethodEntry), bound_traits : &ArrayList(String), ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry))
 )({
   mut(own) := ArrayList(MethodEntry).new();
+  // The type's own member is known: no trait's is a candidate beside it.
+  if(bound_traits.is_empty() && known.iter().any(m => m.source_trait_id.is_empty()), {
+    return(own);
+  });
+  if(bound_traits.is_empty(), {
+    match(
+      impl_in_flight_own_member(receiver, label),
+      .Some((at, field_idx)) => match(
+        impl_in_flight_header_at(at),
+        .Some(h) => {
+          own = _in_flight_member(at, field_idx, &h, label, &String.new());
+          if(!own.is_empty(), {
+            return(own);
+          });
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
   stack_idx := match(impl_in_flight_index_declaring(receiver, label, true), .Some(i) => i, .None => return(own));
   hdr := match(impl_in_flight_header_at(stack_idx), .Some(h) => h, .None => return(own));
   trait_id := hdr.current_trait_type_id.clone();
-  ctor := lookup_trait_ctor_fid(&trait_id);
-  (is_candidate : bool) = (bound_traits.contains(&trait_id) || (known.is_empty() && bound_traits.is_empty()));
-  for(&known, m => {
-    if((m.source_trait_id == trait_id) || (m.source_trait_id.is_empty() && bound_traits.is_empty()), {
-      return(own);
-    });
-    // A generic impl's member carries the constructor's id itself.
-    if(bound_traits.is_empty(), {
-      is_candidate = (is_candidate || match(&ctor, .Some(c) => ((m.source_trait_id == c.*) || match(&lookup_trait_ctor_fid(&m.source_trait_id), .Some(mc) => (mc.* == c.*), .None => false)), .None => false));
-    });
-  });
-  if(!is_candidate, {
+  if((!bound_traits.is_empty() && !bound_traits.contains(&trait_id)) || known.iter().any({ &trait_id }(m) => (m.source_trait_id == trait_id.*)), {
     return(own);
   });
   of_trait := single_trait_id(&trait_id);
   match(
     impl_inner_field_index_at(stack_idx, hdr.current_top_index, label),
-    .Some(field_idx) => {
-      _force_member_at(stack_idx, field_idx, &hdr);
-      if(!hdr.is_generic, {
-        return(methods_of_traits(&get_type_trait_methods_by_name(&hdr.recv_id, label), &of_trait));
-      });
-      pf := match(impl_in_flight_field_clone_at(stack_idx, field_idx), .Some(f) => f, .None => return(own));
-      (ty, value) := cond(
-        pf.result_ty.is_some() => (pf.result_ty.clone(), pf.result_value.clone()),
-        true => (pf.def.*.phase_a_type(), pf.def.*.phase_a_value())
-      );
-      match(
-        (ty, value),
-        (.Some(member_ty), .Some(member_value)) => own.push(_trait_member_entry(label, &member_ty, &member_value, &trait_id)),
-        _ => ()
-      );
-      own
-    },
+    .Some(field_idx) => _in_flight_member(stack_idx, field_idx, &hdr, label, &trait_id),
     .None => {
       rec := match(impl_in_flight_clone_at(stack_idx), .Some(r) => r, .None => return(own));
       trait_ty := match(&rec.current_trait_ty, .Some(tt) => Rc.clone(tt.*), .None => return(own));

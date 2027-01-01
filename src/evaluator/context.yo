@@ -4819,6 +4819,29 @@ impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &Stri
     found
   })
 );
+/// Where the type's own member `label` of an in-flight impl of `receiver` stands:
+/// the newest such impl, and the field in it. A trait's member is not one.
+impl_in_flight_own_member :: (fn(receiver : &TypeValue, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(Tuple(usize, usize))))({
+  (receiver_key : Option(String)) = Option(String).None;
+  (i : usize) = impl_in_flight_len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    at := g_impls_in_flight.with({ i, label : &label.* }(xs) => xs(i).fields.iter().position(f => !f.is_inner && (f.label == label.*)));
+    match(
+      at,
+      .Some(field_idx) => {
+        key := receiver_key.clone().unwrap_or(type_key(receiver));
+        in_flight := g_impls_in_flight.with({ i }(xs) => Rc.clone(xs(i).receiver_ty));
+        if(type_key(&in_flight) == key, {
+          return(Option(Tuple(usize, usize)).Some((i, field_idx)));
+        });
+        receiver_key = Option(String).Some(key);
+      },
+      .None => ()
+    );
+  });
+  Option(Tuple(usize, usize)).None
+});
 /// The index of the DIRECT field at impl argument `top_index`, if that
 /// argument is a pending colon pair.
 impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(usize))(
@@ -5361,6 +5384,7 @@ export(
   truncate_forcing_depths,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
+  impl_in_flight_own_member,
   impl_in_flight_clone_at,
   impl_in_flight_header_at,
   impl_in_flight_field_clone_at,
