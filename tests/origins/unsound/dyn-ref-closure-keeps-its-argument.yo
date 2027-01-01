@@ -1,0 +1,20 @@
+// expect: E0923
+// A closure behind a `&mut Dyn` keeps an argument of an origin that the type names: nothing says so where the `Dyn` was made, so what the closure holds has to be `static`.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+hand :: (fn(generic(q : Origin), f : &mut Dyn(FnMut(a : &(str, q)) -> unit)) -> Impl(FnMut(a : &(str, q)) -> unit))({ f : &mut f.* }(a : &(str, q)) => f(a));
+run :: (fn(generic(p : Origin), text : &(str, p)) -> unit)({
+  (mut(k) : Impl(FnMut(a : &(str, p)) -> unit)) = ({ last : Option(&(str, p)).Some(text) }(a : &(str, p)) => {
+    match(last, .Some(t) => println(t), .None => ());
+    last = .Some(a);
+  });
+  {
+    s := String.from("hello heap string");
+    (d : &mut Dyn(FnMut(a : &(str, p)) -> unit)) = dyn(&mut k);
+    mut(h) := hand(d);
+    h(s.as_str());
+  };
+  k("end");
+});
+main :: (fn() -> unit)(run("x"));
+export(main);

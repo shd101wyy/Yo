@@ -1,11 +1,45 @@
-# A `&Dyn(Trait)` or `&mut Dyn(Trait)` made of a value that holds a borrow is refused as `static`
+# A `&Dyn(Trait)` of a value with a borrow in a cell, or of a generator with a borrow, is refused as `static`
 
-**Severity:** S2
+**Severity:** S3
+
+## What is left (2026-12-31)
+
+`dyn(&k)` and `dyn(&mut k)` of a value that holds a borrow are accepted since v0.2.99 (`plans/backlog/LOAN_FACTS_PASS.md`
+§6.3a). E0912 stays for three kinds of value, and a right program with one is refused:
+
+- one whose borrow is in a cell or behind a `&mut`:
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+Src :: trait(give : (fn(self : &Self) -> usize));
+C :: struct(c : Cell(Option(&str)));
+impl(C, Src(give : (fn(self : &Self) -> usize)(match(self.c.get(), .Some(s) => s.len(), .None => usize(0)))));
+main :: (fn() -> unit)({
+  b := String.from("hello heap string");
+  k := C(c : Cell(Option(&str)).new(.None));
+  (d : &Dyn(Src)) = dyn(&k);
+  k.c.set(.Some(b.as_str()));
+  println(`${d.give()}`);
+});
+export(main);
+```
+
+- a generator whose frame holds a borrow (`(d : &mut Dyn(Iterator(Item := usize))) = dyn(&mut g)`), because nothing says that
+  its frame has no cell. The captures of the literal would say it;
+- a value with borrows of two origins behind a `&mut Dyn`, because a member may put one into the other.
+
+The wrong twins are `tests/origins/unsound/dyn-ref-cell-filled-later.yo`, `dyn-ref-cell-filled-by-a-call.yo` and
+`dyn-ref-generator.yo`. The tree checker accepts the first two.
+
+What follows is the issue as it was filed.
+
 
 `dyn(&k)` and `dyn(&mut k)`, where `k` holds a borrow of a local, are E0912 since the loan-facts pass decides (#2857).
 The programs are right, and v0.2.95 accepts them.
 
-## Reproducer
+## The reproducer, accepted since v0.2.99
 
 ```yo
 { println } :: import("std/fmt");
@@ -55,7 +89,7 @@ something else wrongly:
 
 The programs of that branch, `tests/origins/unsound/dyn-over-a-holder-*`, and the three above are the tests of the fix.
 
-## Direction (v0.2.97)
+## Direction, as it was before the fix
 
 Nothing can replace the value under a `&mut Dyn`: `replace`, `swap` and an assignment of the whole need a sized type. So
 the hidden position may be shortened where one `&mut Dyn` goes into another, as Rust does at the coercion: a flow and not
