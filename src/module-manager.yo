@@ -103,7 +103,7 @@ env_mod :: import("std/env");
 { purge_generic_impls_owned_by, purge_concrete_trait_impls_owned_by, purge_ifc_memo_owned_by, judge_member_misses } :: import("./evaluator/values/impl.yo");
 { purge_gen_types_owned_by } :: import("./evaluator/builtins/gen.yo");
 { purge_type_intern_owned_by } :: import("./types/intern.yo");
-{ purge_comptime_calls_with_types_of } :: import("./evaluator/calls/comptime-fn.yo");
+{ purge_comptime_calls_of } :: import("./evaluator/calls/comptime-fn.yo");
 { purge_specialization_caches_owned_by, specialization_recording_begin, specialization_recording_take } :: import("./evaluator/calls/helper.yo");
 { purge_match_arms } :: import("./pattern.yo");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
@@ -884,15 +884,16 @@ mm_definitions_changed :: (fn(fs_path : &String) -> Option(bool))(
     .Some(diff) => Option(bool).Some(diff.fallback || (diff.changed.len() > usize(0)))
   )
 );
-/// Drop the cached type calls that name a type of a module in `removed`. A type
+/// Drop the cached type calls that a module in `removed` made or that name a type of
+/// one. A type
 /// records its module as its tokens spell it: an entry module's without `file://`.
-_purge_calls_with_types_of :: (fn(removed : &ArrayList(String)) -> unit)({
+_purge_calls_of :: (fn(removed : &ArrayList(String)) -> unit)({
   mut(modules) := HashSet(String).new();
   for(removed, m => {
     _p := modules.insert(m.replace("file://", ""));
     _k := modules.insert(m.clone());
   });
-  purge_comptime_calls_with_types_of(&modules);
+  purge_comptime_calls_of(&modules);
 });
 /// LSP invalidation entry (Phase B1, plans/reference/INCREMENTAL_COMPILATION.md):
 /// drop the module cached for this FILESYSTEM path and every transitive
@@ -906,7 +907,7 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
     return(ArrayList(String).new());
   });
   removed := invalidate_module(&key);
-  _purge_calls_with_types_of(&removed);
+  _purge_calls_of(&removed);
   // Phase B2: each removed module's registry entries go with it — its
   // re-evaluation re-registers them (under fresh type ids). Without this,
   // every LSP edit leaked a registry generation, and stale generic-impl

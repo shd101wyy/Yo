@@ -48,7 +48,7 @@
   value_to_string
 } :: import("../../value.yo");
 { is_fn_ctfe_clone } :: import("../../function-value.yo");
-{ stable_module_id, debug_knob } :: import("../../utils.yo");
+{ stable_module_id, debug_knob, logged_owner } :: import("../../utils.yo");
 {
   EvalContext,
   in_untaken_compile_time_arm,
@@ -173,7 +173,10 @@ _any_argument_declared_in :: (fn(args : &ArrayList(EvalValue), modules : &HashSe
 /// stable, so the new `Node` finds the entry `Items(Rc(Node))` of the old one,
 /// whose fields still hold the old `Node`; the old `Node` itself is forgotten too
 /// (issues/fixed/2026-12-28-check-watch-reports-e0601-for-one-type-after-an-edit-in-a-dependency.md).
-purge_comptime_calls_with_types_of :: (fn(modules : &HashSet(String)) -> unit)({
+/// So does every call that one of `modules` made, `Index(bool)`: the tables of the
+/// functions in its value are dropped with that module
+/// (issues/fixed/2026-12-31-a-module-evaluated-again-takes-a-trait-instance-whose-functions-are-gone.md).
+purge_comptime_calls_of :: (fn(modules : &HashSet(String)) -> unit)({
   g_comptime_fn_caches.with_mut({ gone : &modules.* }(xs) => {
     (mut(ei) : usize) = usize(0);
     while(ei < xs.len(), ei = (ei + usize(1)), {
@@ -181,7 +184,7 @@ purge_comptime_calls_with_types_of :: (fn(modules : &HashSet(String)) -> unit)({
       (mut(ci) : usize) = entry.caches.len();
       while(ci > usize(0), {
         ci = (ci - usize(1));
-        stale := match(entry.caches.get(ci), .Some(c) => _any_argument_declared_in(&c.arg_values, gone), .None => false);
+        stale := match(entry.caches.get(ci), .Some(c) => (gone.contains(&c.*.made_by) || _any_argument_declared_in(&c.arg_values, gone)), .None => false);
         if(stale, {
           entry.caches.drain(ci .. (ci + usize(1)));
         });
@@ -2177,7 +2180,8 @@ evaluate_comptime_fn_call :: (
     value : _recursive_placeholder(&return_type, &func_id_str, &all_arg_vals),
     arg_facts : given_facts.facts.clone(),
     facts_epoch : given_facts.epoch,
-    arg_marks : given_facts.marks.clone()
+    arg_marks : given_facts.marks.clone(),
+    made_by : logged_owner()
   );
   _cfc_push(the_entry_idx, temp_cache);
   temp_cache_index := g_comptime_fn_caches.with({ the_entry_idx }(xs) => match(xs.get(the_entry_idx), .Some(entry) => (entry.caches.len() - usize(1)), .None => usize(0)));
@@ -2916,7 +2920,8 @@ evaluate_comptime_fn_call :: (
       value : Rc.clone(final_return_value),
       arg_facts : given_facts.facts.clone(),
       facts_epoch : given_facts.epoch,
-      arg_marks : arg_marks
+      arg_marks : arg_marks,
+      made_by : logged_owner()
     );
     // Replace the temp placeholder: drop it and push the finalized entry.
     // (Recursive sub-calls only append AFTER temp_cache_index, so it is
@@ -2946,4 +2951,4 @@ evaluate_comptime_fn_call :: (
 export(evaluate_comptime_fn_call, is_running_constructor);
 export(ComptimeFnCallResult);
 export(RecursiveTypeRef, lookup_recursive_type_ref, resolve_recursive_type_ref);
-export(canonicalize_instantiation_via_ctfe_memo, purge_comptime_calls_with_types_of, _ctfe_args_equal);
+export(canonicalize_instantiation_via_ctfe_memo, purge_comptime_calls_of, _ctfe_args_equal);
