@@ -25,7 +25,7 @@ error[E0901]: Cannot match `g(i32(2))` by value: its type `Option(String)` is no
 
 ## Root cause
 
-`_scrutinee_is_projection` (src/evaluator/exprs/match.yo) decides whether a `match` or a destructuring reads a place of another value. It took every call whose callee is a run-time variable for an index `xs(i)`, and a local closure is a run-time variable too.
+`_scrutinee_is_projection` (src/evaluator/exprs/match.yo) decides whether a `match` or a destructuring reads a place of another value. It took every call whose callee is a run-time variable for an index `xs(i)`, and a local closure, an `Impl(Fn)` parameter and a function pointer are run-time variables too: each of them was refused.
 
 ## Fix
 
