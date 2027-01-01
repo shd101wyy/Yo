@@ -1811,15 +1811,16 @@ explain :: (
   with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
 });
 /// The error of a write of what is read-only, or of a `&mut` of it (`modes.yo`).
-explain_read_only_write :: (fn(body : &Body, w : &ReadOnlyWrite, requires((usize(w.stmt) < body.stmts.len()) && (usize(w.place) < body.places.len())), ensures(!err.diagnostics.is_empty())) -> (err : YoError))({
-  (because, repair, code) := match(
+explain_read_only_write :: (fn(body : &Body, w : &ReadOnlyWrite, requires((usize(w.stmt) < body.stmts.len()) && (usize(w.place) < body.places.len())), ensures(!found.diagnostics.is_empty())) -> (found : YoError))({
+  (because, repair) := match(
     w.why,
-    .Reference => ("it is reached through a `&` reference, which is read-only", "take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)", E_WRITE_THROUGH_BORROW),
-    .Counted => ("it is in the payload of an `Rc` or an `Arc`, which its handles share, so it is read-only", "hold the value in a `RefCell` or a `Mutex`, or give the handle a new payload", E_RC_PAYLOAD_WRITE),
-    .Unmarked => ("it is a module-level binding declared without `mut`, so it is immutable", "declare the binding with `mut(...)`, or write a copy of the value (`.clone()`)", E_IMMUTABLE_BINDING_WRITE)
+    .Reference => ("it is reached through a `&` reference, which is read-only", "take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)"),
+    .Counted => ("it is in the payload of an `Rc` or an `Arc`, which its handles share, so it is read-only", "hold the value in a `RefCell` or a `Mutex`, or give the handle a new payload"),
+    .Unmarked => ("it is a module-level binding declared without `mut`, so it is immutable", "declare the binding with `mut(...)`, or write a copy of the value (`.clone()`)")
   );
   mut(d) := _Draft.new(&_at(body, w.stmt), `Cannot write ${_what(body, w.place)} or lend it with \`&mut\`: ${because}.`);
   d.repair(String.from(repair));
-  with_code(&format_error_messages_with_help(&d.entries, &d.help), code)
+  err := format_error_messages_with_help(&d.entries, &d.help);
+  match(w.why, .Reference => with_code(&err, E_WRITE_THROUGH_BORROW), .Counted => with_code(&err, E_RC_PAYLOAD_WRITE), .Unmarked => with_code(&err, E_IMMUTABLE_BINDING_WRITE))
 });
 export(explain, explain_read_only_write, place_of);
