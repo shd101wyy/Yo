@@ -38,11 +38,8 @@ The `.yo-version` file contains a single line with a semver version number:
 0.2.9
 ```
 
-The `v` prefix is optional and automatically stripped:
-
-```
-v0.1.14
-```
+A `v` before the number is allowed. Anything else in the file, `latest` for example,
+is an error for every command: a pin names one version.
 
 ### File Discovery
 
@@ -60,12 +57,10 @@ my-project/
 
 ### Automatic Version Dispatch
 
-When a `.yo-version` file specifies a version different from the currently installed one, the `yo` CLI automatically:
-
-1. Downloads and caches the specified version (if not already cached)
-2. Re-dispatches the command to the cached version
-
-This happens transparently — you don't need to manually switch versions.
+When `.yo-version` names another version than the running one, `yo` downloads that
+version if it is not in the cache, and runs the command with it. Three subcommands
+always run in the `yo` that you called: `version`, `upgrade` and `lsp`. So do `--help`
+and `--version`.
 
 ## Commands
 
@@ -92,13 +87,15 @@ The specified version is validated against the published GitHub releases before 
 
 ### `yo version install <version>`
 
-Download and cache a specific version without pinning:
+Download a version into the cache without pinning it, for example before you go
+offline:
 
 ```bash
 yo version install 0.2.9
 ```
 
-This is useful for pre-fetching versions before switching projects.
+It also fetches the [C toolchain](./INSTALL.md#yos-own-c-toolchain) of that version
+when the machine does not have it. Versions from `0.2.1` on can be installed.
 
 ### `yo version list [--remote]`
 
@@ -255,7 +252,7 @@ yo version pin
 
 ## LSP Integration
 
-`yo lsp` is not dispatched: the language server is the `yo` binary your editor starts (on `PATH`, or the extension's `yo.binPath`), with that binary's bundled `std/`. Point the editor at the pinned version's binary to get hover, go-to-definition and completions from it. See [LSP.md](./LSP.md).
+`yo lsp` does not follow the pin: the language server is the `yo` binary your editor starts (on `PATH`, or the extension's `yo.binPath`), with that binary's bundled `std/`. Point the editor at the pinned version's binary to get hover, go-to-definition and completions from it. See [LSP.md](./LSP.md).
 
 ## Version Cache
 
@@ -264,16 +261,11 @@ Downloaded versions are stored in the global Yo cache directory, each one a plai
 ```
 ~/.cache/yo/versions/
 ├── 0.2.4/
-│   ├── bin/yo
-│   ├── std/
-│   ├── vendor/
-│   ├── docs/en-US/
-│   ├── pack/
-│   ├── LICENSE.md
-│   └── THIRD-PARTY-NOTICES.txt
+│   └── ...
 └── 0.2.9/
     ├── bin/yo
     ├── std/
+    ├── std.img
     ├── vendor/
     ├── docs/en-US/
     ├── pack/
@@ -281,7 +273,8 @@ Downloaded versions are stored in the global Yo cache directory, each one a plai
     └── THIRD-PARTY-NOTICES.txt
 ```
 
-`vendor/` must stay a sibling of `std/` — the binary locates its standard library by walking up from the executable, and mimalloc as `<std>/../vendor`. Without it, a root that declares `Mimalloc` fails to build with an error that names the missing path.
+Keep the files of a version together: `yo` finds `std/` by walking up from its own
+program, and `std.img` and `vendor/` (mimalloc) beside `std/`.
 
 The cache location can be customized with environment variables:
 
@@ -290,8 +283,5 @@ The cache location can be customized with environment variables:
 
 ## Notes
 
-- The `latest` keyword is **not** supported in `.yo-version`. Always use a concrete version number.
-- Version dispatch is skipped for the `yo version`, `yo upgrade` and `yo lsp` subcommands and for `--help` / `--version`.
 - Versions are downloaded from [GitHub Releases](https://github.com/shd101wyy/Yo/releases) as the native bundle for the host platform. Set `$YO_REPO` to point at a fork.
-- Releases from `0.2.1` on can be installed; earlier ones have no native bundle.
-- The download needs `tar` on the `PATH`. The HTTP itself is spoken by the compiler through `std/http` and the compiler-emitted TLS backend, so `curl` is not needed. **Windows speaks TLS through Schannel** (SSPI), which ships with the OS — nothing to install. On a unix machine without OpenSSL the remote subcommands report `TLS is unavailable in this build` with install guidance (`brew install openssl@3`, or your distribution's `libssl-dev`).
+- The download needs `tar` on the `PATH`, and no `curl`. On macOS it also needs Homebrew's OpenSSL (`brew install openssl@3`); without it, `yo` says `TLS is unavailable in this build`. On Linux and Windows nothing has to be installed.

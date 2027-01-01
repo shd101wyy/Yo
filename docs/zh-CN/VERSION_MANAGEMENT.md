@@ -38,11 +38,7 @@ yo upgrade
 0.2.9
 ```
 
-`v` 前缀是可选的，会被自动去除：
-
-```
-v0.1.14
-```
+版本号前可以写 `v`。文件里有其他内容（例如 `latest`）时，每条命令都会报错：固定就是指明一个版本。
 
 ### 文件查找
 
@@ -60,12 +56,8 @@ my-project/
 
 ### 自动版本调度
 
-当 `.yo-version` 文件指定的版本与当前安装的版本不同时，`yo` CLI 会自动：
-
-1. 下载并缓存指定版本（如果尚未缓存）
-2. 将命令重新调度到缓存的版本
-
-这一切是透明进行的——你不需要手动切换版本。
+当 `.yo-version` 指定的版本与正在运行的版本不同时，`yo` 会在缓存中没有该版本时下载它，并用它执行命令。
+有三个子命令始终由你调用的那个 `yo` 执行：`version`、`upgrade` 和 `lsp`；`--help` 和 `--version` 也是如此。
 
 ## 命令
 
@@ -92,13 +84,13 @@ yo version pin 0.2.4    # 固定到特定版本
 
 ### `yo version install <version>`
 
-下载并缓存特定版本，不进行固定：
+把某个版本下载到缓存，但不固定它，例如在断网之前：
 
 ```bash
 yo version install 0.2.9
 ```
 
-这对于在切换项目前预获取版本很有用。
+机器上没有该版本所用的 [C 工具链](./INSTALL.md#yo-自己的-c-工具链)时，也会一并下载。可以安装 `0.2.1` 及之后的版本。
 
 ### `yo version list [--remote]`
 
@@ -241,7 +233,7 @@ yo version pin
 
 ## LSP 集成
 
-`yo lsp` 不做版本调度：语言服务器就是编辑器启动的那个 `yo` 二进制（`PATH` 上的，或扩展的 `yo.binPath`），使用该二进制自带的 `std/`。若要让悬停、跳转到定义和补全来自固定的版本，请让编辑器指向该版本的二进制。详见 [LSP.md](./LSP.md)。
+`yo lsp` 不跟随固定的版本：语言服务器就是编辑器启动的那个 `yo` 二进制（`PATH` 上的，或扩展的 `yo.binPath`），使用该二进制自带的 `std/`。若要让悬停、跳转到定义和补全来自固定的版本，请让编辑器指向该版本的二进制。详见 [LSP.md](./LSP.md)。
 
 ## 版本缓存
 
@@ -250,16 +242,11 @@ yo version pin
 ```
 ~/.cache/yo/versions/
 ├── 0.2.4/
-│   ├── bin/yo
-│   ├── std/
-│   ├── vendor/
-│   ├── docs/en-US/
-│   ├── pack/
-│   ├── LICENSE.md
-│   └── THIRD-PARTY-NOTICES.txt
+│   └── ...
 └── 0.2.9/
     ├── bin/yo
     ├── std/
+    ├── std.img
     ├── vendor/
     ├── docs/en-US/
     ├── pack/
@@ -267,7 +254,7 @@ yo version pin
     └── THIRD-PARTY-NOTICES.txt
 ```
 
-`vendor/` 必须与 `std/` 保持同级 —— 二进制文件通过从可执行文件向上查找来定位标准库，并按 `<std>/../vendor` 定位 mimalloc。缺少它时，声明了 `Mimalloc` 的根模块会构建失败，并给出缺失的路径。
+一个版本的文件要放在一起：`yo` 从自己的程序文件向上查找 `std/`，并在 `std/` 旁边查找 `std.img` 和 `vendor/`（mimalloc）。
 
 缓存位置可通过环境变量自定义：
 
@@ -276,8 +263,5 @@ yo version pin
 
 ## 注意事项
 
-- `.yo-version` 中**不支持** `latest` 关键字，请始终使用具体的版本号。
-- `yo version`、`yo upgrade`、`yo lsp` 子命令以及 `--help` / `--version` 会跳过版本调度。
 - 版本以对应宿主平台的原生发布包形式从 [GitHub Releases](https://github.com/shd101wyy/Yo/releases) 下载。设置 `$YO_REPO` 可以指向某个 fork。
-- 可以安装 `0.2.1` 及之后的版本；更早的版本没有原生发布包。
-- 下载需要 `PATH` 中有 `tar`。HTTP 请求由编译器通过 `std/http` 和编译器内置生成的 TLS 后端直接完成，因此不需要 `curl`。**Windows 通过 Schannel（SSPI）支持 TLS**，它随操作系统提供，无需安装任何东西。在没有 OpenSSL 的 unix 机器上，远程子命令会报告 `TLS is unavailable in this build` 并给出安装指引（`brew install openssl@3`，或发行版的 `libssl-dev`）。
+- 下载需要 `PATH` 中有 `tar`，不需要 `curl`。在 macOS 上还需要 Homebrew 的 OpenSSL（`brew install openssl@3`）；没有它时，`yo` 会报告 `TLS is unavailable in this build`。在 Linux 和 Windows 上不需要安装任何东西。
