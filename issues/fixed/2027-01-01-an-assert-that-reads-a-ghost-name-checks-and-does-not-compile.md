@@ -31,4 +31,6 @@ With the C from the lowered bodies alone it was `E1301`, "there is no C for the 
 
 An `assert` that cannot run, by the rule of an `ensures` (`why_assert_cannot_run`), lowers to `()`, as the check of a loop's `invariant` does. It is one check: no part of it runs. The run counts it `unchecked` and names it with its place and its reason, and so does `--report`.
 
+`yo compile` also left an `invariant` that reads a ghost name out of the count that `yo check` prints: after the evaluation of a body its scopes are released, and the count asked the released scope. It asks the record now (`scope_variables`).
+
 Test: `tests/cli-cases/an-assert-that-cannot-run-is-counted-unchecked`.
