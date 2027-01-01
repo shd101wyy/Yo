@@ -1,6 +1,6 @@
 # 版本管理
 
-Yo 支持通过 `.yo-version` 文件实现项目级别的版本固定，类似于 `.nvmrc`（Node.js）或 `.python-version`（Python）。这让构建在不同机器上保持可重复。
+Yo 支持通过 `.yo-version` 文件为每个项目固定版本，类似于 `.nvmrc`（Node.js）或 `.python-version`（Python）。这让构建在不同机器上保持可重复。
 
 ## 快速开始
 
@@ -23,10 +23,10 @@ yo version list
 # 列出所有已发布的版本
 yo version list --remote
 
-# 将本 yo 与最新 release 比较
+# 将本 yo 与最新发行版本比较
 yo version check
 
-# 安装最新 release 并设为默认 yo
+# 安装最新发行版本并设为默认 yo
 yo upgrade
 ```
 
@@ -80,7 +80,7 @@ yo version pin           # 固定到当前版本（如 0.2.9）
 yo version pin 0.2.4    # 固定到特定版本
 ```
 
-指定的版本会在写入前通过已发布的 GitHub Releases 验证。
+写入之前，会用已发布的 GitHub Releases 验证指定的版本。
 
 ### `yo version install <version>`
 
@@ -103,7 +103,7 @@ Cached versions:
   0.2.9
 ```
 
-使用 `--remote` 列出所有已发布的 release。该列表来自仓库的 `vX.Y.Z` 标签，用
+使用 `--remote` 列出所有已发布的版本。该列表来自仓库的 `vX.Y.Z` 标签，用
 `git ls-remote --tags` 读取（因此需要 `git`）；不使用 GitHub REST API，因为它对每个
 地址每小时只允许 60 次匿名请求，在共享网络和 CI 上很快耗尽：
 
@@ -127,7 +127,7 @@ yo version clean           # 删除所有缓存版本
 
 ### `yo version check [--offline]`
 
-立即向 GitHub 查询最新 release，并与正在运行的 `yo` 及项目的锁定版本比较：
+立即向 GitHub 查询最新发行版本，并与正在运行的 `yo` 及项目固定的版本比较：
 
 ```
 $ yo version check
@@ -138,33 +138,33 @@ This project pins 0.2.83 in .yo-version, and the pin wins here: run `yo version 
 Update notice: on
 ```
 
-无论结果如何都以 0 退出，只有连不到 release 时才以 1 退出。`--offline` 打印上次
+无论结果如何都以 0 退出，只有查询不到发行版本时才以 1 退出。`--offline` 打印上次
 记录的结果（`<cache>/latest.json`），不联网。最后一行说明更新提示是否开启，关闭时
 给出原因。
 
 ## `yo upgrade`
 
-`yo upgrade` 安装最新 release 并把它设为默认 `yo`，做法与安装脚本相同：release 包
+`yo upgrade` 安装最新发行版本并把它设为默认 `yo`，做法与安装脚本相同：发行包
 放到 `<prefix>/lib/yo/v<version>/`，`<prefix>/bin/yo`（Windows 上为 `yo.cmd` 包装
 脚本）指向它。旧版本保留在旁边。
 
 - 只替换由安装脚本安装的 `yo`。来自包管理器、源码构建或版本缓存的 `yo` 保持不变，
-  `yo upgrade` 会说明如何安装该 release（安装脚本，或 `yo version install <version>`
+  `yo upgrade` 会说明如何安装该发行版本（安装脚本，或 `yo version install <version>`
   加 `yo version pin <version>`）。
 - 如果 `<prefix>/bin/yo` 是普通文件而不是脚本创建的符号链接，不会覆盖它。
-- 项目的 `.yo-version` 锁定在该项目内仍然优先；`yo upgrade` 会打印用来更新它的
+- 项目的 `.yo-version` 所固定的版本在该项目内仍然优先；`yo upgrade` 会打印用来更新它的
   `yo version pin <version>`。
 
 ## 更新提示
 
-有更新的 release 时，其他命令会在 stderr 上打印一行：
+有更新的发行版本时，其他命令会在 stderr 上打印一行：
 
 ```
 yo：v0.2.85 已发布（当前为 v0.2.83）。运行 `yo upgrade` 升级，或查看 https://github.com/shd101wyy/Yo/releases/tag/v0.2.85。
 ```
 
-（`--lang zh-CN` 或 `YO_LANG=zh-CN` 时为中文，否则为英文。）在锁定了旧版本的项目中，
-这一行改为指出锁定版本：`yo：v0.2.85 已发布；本项目锁定在 v0.2.83（yo version pin 0.2.85）。`
+（`--lang zh-CN` 或 `YO_LANG=zh-CN` 时为中文，否则为英文。）在固定了旧版本的项目中，
+这一行改为指出固定的版本：`yo：v0.2.85 已发布；本项目锁定在 v0.2.83（yo version pin 0.2.85）。`
 
 更新提示从不拖慢命令。命令只读取 `<cache>/latest.json`（最新版本、检查时间和发布
 说明地址）。该结果缺失或超过一天时，命令会启动一个分离的后台 `yo`，以 10 秒超时
@@ -183,7 +183,7 @@ yo：v0.2.85 已发布（当前为 v0.2.83）。运行 `yo upgrade` 升级，或
 
 ## 使用代理
 
-`yo upgrade`、`yo version check`、`yo version install`、后台更新检查以及锁定版本的
+`yo upgrade`、`yo version check`、`yo version install`、后台更新检查以及固定版本的
 下载都会经过环境变量指定的 HTTP 代理，规则与 curl 相同：
 
 | 变量                         | 含义                                            |
@@ -237,7 +237,7 @@ yo version pin
 
 ## 版本缓存
 
-下载的版本存储在全局 Yo 缓存目录中，每一个都是该版本原生发布包的直接解压结果 —— 与 `scripts/install.sh` 安装出来的布局完全一致：
+下载的版本存储在全局 Yo 缓存目录中，每一个都是该版本原生发行包的直接解压结果 —— 与 `scripts/install.sh` 安装出来的布局完全一致：
 
 ```
 ~/.cache/yo/versions/
@@ -263,5 +263,5 @@ yo version pin
 
 ## 注意事项
 
-- 版本以对应宿主平台的原生发布包形式从 [GitHub Releases](https://github.com/shd101wyy/Yo/releases) 下载。设置 `$YO_REPO` 可以指向某个 fork。
+- 版本以对应宿主平台的原生发行包形式从 [GitHub Releases](https://github.com/shd101wyy/Yo/releases) 下载。设置 `$YO_REPO` 可以指向某个 fork。
 - 下载需要 `PATH` 中有 `tar`，不需要 `curl`。在 macOS 上还需要 Homebrew 的 OpenSSL（`brew install openssl@3`）；没有它时，`yo` 会报告 `TLS is unavailable in this build`。在 Linux 和 Windows 上不需要安装任何东西。
