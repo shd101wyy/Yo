@@ -1,0 +1,22 @@
+// expect: E0923
+// The cell in what the `Impl(...)` parameter of a function hides is out of sight behind `&Dyn(Src)`. Only the call
+// knows the type, so the body is judged with it at each call.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+Src :: trait(give : (fn(self : &Self) -> unit));
+Holder :: struct(c : Cell(Option(&str)));
+impl(Holder, Src(give : (fn(self : &Self) -> unit)(match(self.c.get(), .Some(s) => println(s), .None => ()))));
+Plain :: struct(text : String);
+impl(Plain, Src(give : (fn(self : &Self) -> unit)(println(&self.text))));
+erased :: (fn(k : &Impl(Src)) -> &Dyn(Src))(dyn(&k.*));
+main :: (fn() -> unit)({
+  k := Holder(c : Cell(Option(&str)).new(.None));
+  d := erased(&k);
+  {
+    b := String.from("OUT: what the cell borrows, long enough to be on the heap");
+    k.c.set(.Some(b.as_str()));
+  };
+  d.give();
+});
+export(main);

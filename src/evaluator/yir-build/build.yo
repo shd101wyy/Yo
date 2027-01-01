@@ -63,7 +63,7 @@
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, measures_an_open_type, for_printing, token_position } :: import("../../yir/body.yo");
-{ step_base, step_type } :: import("../../yir/place-type.yo");
+{ sig_params, step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { Packed, forget_shared_types, pack, unpack } :: import("../../yir/pack.yo");
@@ -79,7 +79,7 @@
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth, hidden_by_each_call } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind, lower_definition } :: import("./bindings.yo");
@@ -1183,6 +1183,7 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
     .None => ()
   );
   declare_clauses(lx);
+  lx.spec.hidden_by_call = .Some(_hidden_by_each_call(&lx.spec, &lx.b.body));
   try(lx.signature_done());
   root := Rc.clone(lx.spec.root);
   if(lx.spec.kind == BodyKind.Init, {
@@ -1405,6 +1406,54 @@ _is_function_or_lent_one :: (fn(ty : &TypeValue, ensures(!is_function_type(ty) |
   held := step_base(&t_slot_pointee(&step_base(ty)));
   is_function_type(&held) || is_function_type(&resolution_chain_end(&held))
 });
+/// The ids of the `Impl(...)` whose hidden type each call gives, when `body`, the
+/// body that `spec` describes, never runs: none when it may run.
+///
+/// A parameter `Impl(...)` with no hidden type is a function's DEFINITION, and
+/// one whose hidden type names such an `Impl(...)` (a closure that captured
+/// it) is an instance that only the definition around the call made. Codegen
+/// has no C for either: every call runs an instance of its own, whose
+/// parameters hide types that are known, and that body is judged by itself
+/// with an empty list here. So what the judgement of this body assumes of these
+/// ids, that they hide no cell (`TypeWalk.hidden_by_call`) and nothing that
+/// ends (`_enter_unknown_hidden`), is no promise to anyone: the judgement of the
+/// body that runs reads the type.
+///
+/// The ids in the signature that an instance is an instance of count too, since
+/// the instance reads its hidden positions there. The parameters' locals say
+/// whether the body is open: an instance's function type can keep the
+/// definition's `Impl(...)`. A literal has the list of the body around it.
+///
+/// Not taken: the future that a function value gives back (`f : fn(io : Io) ->
+/// Impl(Future(T))`), which is open in a body that runs
+/// (`_open_by_erased_futures`).
+_hidden_by_each_call :: (fn(spec : &BodySpec, body : &Body, ensures(spec.hidden_by_call.is_some() || ids.is_empty() || _has_an_open_parameter(body))) -> (ids : ArrayList(String)))({
+  match(&spec.hidden_by_call, .Some(around) => return(around.clone()), .None => ());
+  mut(own) := ArrayList(TypeValue).new();
+  for(&body.locals, l => if(l.*.kind == LocalKind.Param, own.push(Rc.clone(l.*.ty))));
+  mut(ids) := _open_impls(&own);
+  if(!ids.is_empty(), {
+    match(&spec.def_fn_ty, .Some(d) => for(&_open_impls(&sig_params(d)), id => ids.push(id.clone())), .None => ());
+  });
+  ids
+});
+/// The ids of the `Impl(...)` with no hidden type that the parameter types `types`
+/// name (`_hidden_by_each_call`).
+_open_impls :: (fn(types : &ArrayList(TypeValue), ensures(ids.is_empty() || !types.is_empty())) -> (ids : ArrayList(String)))({
+  mut(ids) := ArrayList(String).new();
+  for(types, ty => {
+    own := t_slot_pointee(&step_base(ty));
+    for(
+      &_open_ends(ty),
+      end => match(
+        end,
+        Rc(.SomeT({ id })) => if(_is_impl(end) && (is_some_type(&resolution_chain_end(&own)) || !is_future_value_type(end)), ids.push(id.clone())),
+        _ => ()
+      )
+    );
+  });
+  ids
+});
 /// Whether all that keeps `body` open is the futures that function values give
 /// (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`), or a call of a function
 /// whose own future is not known yet. Nothing says here which future it is.
@@ -1577,14 +1626,14 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
   });
   false
 });
-/// What the pass asks about the body `spec`, whose literals ask for `literals`.
-_given :: (fn(spec : &BodySpec, literals : &ArrayList(LiteralStores), ensures(given.literals.len() == literals.len())) -> (given : Given))(
-  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), hidden_by_call : spec.hidden_by_call.clone())
+/// What the pass asks about `body`, the one of `spec`, whose literals ask for `literals`.
+_given :: (fn(spec : &BodySpec, body : &Body, literals : &ArrayList(LiteralStores), ensures(given.literals.len() == literals.len())) -> (given : Given))(
+  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), hidden_by_call : .Some(_hidden_by_each_call(spec, body)))
 );
 /// The loans pass on the lowered body `body` of `spec`: its errors are kept for
 /// the body, and under `YO_BORROW_FACTS` they are printed instead.
 _judge_loans :: (fn(spec : &BodySpec, body : &Body, literals : &ArrayList(LiteralStores), requires(body.phase == Phase.Built), ensures(stores.is_none() || yir_on())) -> (stores : Option(StoresAsked)))({
-  given := _given(spec, literals);
+  given := _given(spec, body, literals);
   note_result(body, &given);
   if(pass_reports(), {
     half := report_body(body, &given);
@@ -1641,7 +1690,7 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
         match(literal.made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
       });
       match(
-        decide(&built.body, &_given(spec, &literals)),
+        decide(&built.body, &_given(spec, &built.body, &literals)),
         .Ok(decision) => loan_errors_add(decision.errors.clone()),
         .Err(stopped) => _no_verdict(spec, &stopped.why, at : .Some(Rc.clone(stopped.at)))
       );
@@ -2122,7 +2171,6 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // An instance reads its signature's origin rows from the definition's
   // function type (`Lower.definition_slot`).
   definition := match(&specialized, .Some(_) => match(&ctx.currently_specializing_function, .Some(sf) => Option(TypeValue).Some(get_func_type(&sf.original_func_id)), .None => Option(TypeValue).None), .None => Option(TypeValue).None);
-  hidden := if(specialized.is_none() && (kind == BodyKind.Function), Option(ArrayList(String)).Some(hidden_by_each_call(&fn_ty)), Option(ArrayList(String)).None);
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
@@ -2136,8 +2184,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     instance_fn : instance_fn,
     def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None),
     signature_fn : own_id,
-    erased : in_ghost_context(ctx),
-    hidden_by_call : hidden
+    erased : in_ghost_context(ctx)
   );
   // A body the evaluator refuses for its type after the hook.
   if(_mistyped(root, &spec.fn_ty, &ctx.expr_info_table), {
