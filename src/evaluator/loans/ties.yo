@@ -790,6 +790,51 @@ _kept_by :: (
 _is_any :: (fn(p : &Position, in_dyn : bool, ensures(!yes || p.variable.is_none())) -> (yes : bool))(
   !p.per_call && p.variable.is_none() && !is_static_origin(&p.origin) && match(&p.origin, Rc(.OriginSet(_, elided)) => (elided.* || in_dyn), _ => false)
 );
+/// Whether a member of the trait `trait_ty`, or what it says an associated type is, has an
+/// origin that is neither the member's own nor `static`: `Give(&(str, p))`. One that is elided
+/// is what the receiver holds.
+gives_a_named_origin :: (
+  fn(
+    w : &mut TypeWalk,
+    trait_ty : &TypeValue,
+    ensures(match(trait_ty, Rc(.TraitT({ id : _ })) => true, _ => match(&r, .Ok(yes) => !yes.*, .Err(_) => true)))
+  ) -> (r : Result(bool, ShapeError))
+)({
+  (members, said) := match(trait_ty, Rc(.TraitT({ body, assoc_constraint_types })) => (body.field_types(), assoc_constraint_types.*.*.items.clone()), _ => return(.Ok(false)));
+  for(
+    &said,
+    t => if(!try(positions(w, &type_view(t))).positions.is_empty(), {
+      return(.Ok(true));
+    })
+  );
+  for(&members, m => {
+    labels := _labels_of(m);
+    result := match(sig_result(m), .Some(r) => r, .None => continue);
+    table := try(positions(w, &type_view(&result)));
+    if(table.positions.iter().any({ &labels }(p) => match(_names_at(p), .Some(ns) => ns.iter().any({ labels }(n) => !labels.*.contains(n)), .None => false)), {
+      return(.Ok(true));
+    });
+  });
+  .Ok(false)
+});
+/// Whether the function trait `trait_ty` takes an argument with an origin that is not the
+/// call's own nor `static`: `FnMut(a : &(str, q))`. The function may keep it.
+takes_a_named_origin :: (
+  fn(
+    w : &mut TypeWalk,
+    trait_ty : &TypeValue,
+    ensures(match(trait_ty, Rc(.FnTraitT({ base_name : _ })) => true, _ => match(&r, .Ok(yes) => !yes.*, .Err(_) => true)))
+  ) -> (r : Result(bool, ShapeError))
+)({
+  params := match(trait_ty, Rc(.FnTraitT({ base_name : _ })) => sig_params(trait_ty), _ => return(.Ok(false)));
+  for(&params, t => {
+    table := try(positions(w, &type_view(t)));
+    if(table.positions.iter().any(p => (!p.per_call && !is_static_origin(&p.origin) && match(&p.origin, Rc(.OriginSet(_, elided)) => !elided.*, _ => true))), {
+      return(.Ok(true));
+    });
+  });
+  .Ok(false)
+});
 /// What comes in where the bound's slot `want` takes any origin, and the impl's slot
 /// `give` has one of its own: a variable that the member can store in (`kept`), or
 /// `static`.
@@ -822,4 +867,4 @@ _all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -
   match(sig_result(f), .Some(r) => slots.push(r), .None => ());
   slots
 });
-export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);
+export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of, gives_a_named_origin, takes_a_named_origin);

@@ -89,5 +89,5 @@ Tests: `tests/origins/unsound/c7-async-stores-ref-to-by-value-capture.yo` and
 `c7-closure-stores-ref-to-by-value-capture.yo` (E0912), `c7-async-stores-ref-to-by-value-capture-pos.yo` (accept,
 runs clean under ASan); `tests/closure_capture_list.test.yo` "a reference to a by-value capture may not leave through
 a `&mut` capture". The corpus row is deferred. Found while fixing this:
-`issues/2026-11-14-a-reference-a-by-value-capture-holds-stored-through-a-mut-capture-is-rejected-as-a-body-local.md`
+`issues/fixed/2026-11-14-a-reference-a-by-value-capture-holds-stored-through-a-mut-capture-is-rejected-as-a-body-local.md`
 (a pre-existing over-rejection: a ground root declared OUTSIDE the literal is E0912 too).

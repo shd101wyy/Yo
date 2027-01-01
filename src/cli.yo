@@ -6202,9 +6202,8 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   if(plan.verbose, {
     _print_cc_argv(cc.clone(), &argv);
   });
-  // The linker names every file it reads, for the record of a shared build.
+  // The linker names every file it reads (`_list_of_inputs_flag`).
   shared := !plan.share.key.is_empty();
-  if(shared, argv.push(String.from("-Wl,-t")));
   headers_to := _headers_file_of(plan, io);
   match(
     &headers_to,
@@ -6539,6 +6538,12 @@ _is_small :: (fn(units : &ArrayList(String), limit : usize, io : Io, ensures(r |
   });
   bytes < limit
 });
+/// What makes the linker name every file it reads, for the record of a shared
+/// build, which is for Linux or macOS. Apple's `ld` knows `-t` alone and mold
+/// `--trace` alone; GNU `ld`, gold and lld know both.
+_list_of_inputs_flag :: (fn(target : &TargetInfo, ensures(r.starts_with("-Wl,"))) -> (r : String))(
+  String.from(if(is_target_macos(target), "-Wl,-t", "-Wl,--trace"))
+);
 /// Whether a word of `--cflags` speaks to the linker, or chooses it.
 _speaks_to_the_linker :: (fn(word : &String, ensures(!r || word.starts_with("-"))) -> (r : bool))(
   word.starts_with("-Wl,") || (word.* == "-Xlinker") || word.starts_with("-T") || word.starts_with("-fuse-ld") || word.starts_with("--ld-path") || word.starts_with("-B")
@@ -8731,6 +8736,7 @@ run_compile :: (
   plan.deps_to = emit_deps_to;
   plan.started = started;
   _print_warnings_of(&mut share);
+  if(!share.key.is_empty(), plan.argv.push(_list_of_inputs_flag(&target)));
   plan.share = share;
   try(_finish_cc_plan(&plan, profile_json.clone(), io));
   .Ok(())

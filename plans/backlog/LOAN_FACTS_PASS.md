@@ -1,9 +1,9 @@
 # The loan-facts pass: its facts, the lowering, the solver and the two ledgers
 
-**Status: B0 to B3 are built. In v0.2.96 the pass and the tree checker both decide: a body must pass both (§8.5,
-item 2a, with the conditions for going back to the pass alone). The pass has a verdict on every body of `src/` and
-`std/` (both rows of `tests/origins/facts/NO-VERDICT.tsv` are 0). Open: those conditions, then the deletion of the tree
-checker (§8.5, items 3 to 7).** The text below is the design of 2026-12-23, step B0 of
+**Status: the pass decides alone (v0.2.100; §8.5), and the tree checker's rejections, joins, accesses, live ranges and
+loop replay are deleted. A body without a verdict is an internal compiler error. Open: `origin_of` and the places of a
+local borrow, which the stamp of a future's origin, the mode rule of a `&mut` projection and the step pin still read
+(§8.5, items 3 and 6).** The text below is the design of 2026-12-23, step B0 of
 [`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
 builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
 battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were
@@ -138,8 +138,8 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   `src/evaluator/yir-build.yo`: the lowering, which imports the evaluator (`build.yo` below is this file).
   `src/evaluator/loans/`: `facts.yo` (the pass's own tables, keyed by YIR's ids), `relate.yo` (types to origin
   positions, the one type walk), `derive.yo` (from a finished body to the facts), `solve.yo`, `report.yo`. The
-  loans directory imports `src/yir/` and `src/types/` and nothing of the evaluator, the solver imports `facts.yo`
-  only, and `scripts/check-origin-sinks.sh` gains those two lines.
+  loans directory imports `src/yir/` and `src/types/` and nothing of the evaluator, and the solver imports `facts.yo`
+  only (no script checks either).
 - **Nothing recurses over an expression in the solver.** The builder is one recursive walk of the body; every
   sub-expression whose type has an origin position, that is lent, that owns a value with drop glue, or whose
   evaluation calls or can trap, becomes a temporary local. A walk of types
@@ -447,7 +447,7 @@ once, by `relate`. There is no table of "what a payload holds".
   everything as before. Rows: `element-origin-behind-a-pointer-enumerate-pos`, `review/adapters-of-adapters-item{,-pos}`,
   `review/enumerate-item-reference-outlives-the-list`.
 - **A type variable that stands in the bounds alone (added 2026-12-29)**: the `A` of `fold(self : I, init : Acc, f : F,
-  where(I <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) -> Acc)))`. It is a variable of the signature as the
+  where(I <: Iterator(Item :: A), F <: (FnMut(acc : Acc, item : A) -> Acc)))`. It is a variable of the signature as the
   others are (`_variables_of_signature`, `relate.yo`), with the type that the call binds it to. No parameter has a
   position of it, so what flows into it flows on to what it flows into (`_flow_through`), and the item that the callee
   gives to `f` holds what the bounds say an `A` holds (`_hold_by_bounds`, `derive.yo`). A result of a function bound also
@@ -471,7 +471,7 @@ once, by `relate`. There is no table of "what a payload holds".
   bound writes, and of the `where` of an impl. In a `Dyn` it goes for a named origin of the trait's arguments also, since a
   `Dyn` does not say what its arguments hold: that is coarse, and refuses right programs until positions of `Dyn(Tr(A))` are
   carried. Rows: `static-of-a-bound-*`, `any-of-a-bound-*`, `static-trait-argument-*`.
-- **An associated type that a bound says, both ways (added 2026-12-29)**: with `where(S <: Bag(Item := T))` a `T` holds what `S` does. Where a
+- **An associated type that a bound says, both ways (added 2026-12-29)**: with `where(S <: Bag(Item :: T))` a `T` holds what `S` does. Where a
   member of `Bag` takes a `Self.Item`, `S` holds what `T` does as well (`taken_associated`, `loans/relate.yo`). Rows:
   `associated-type-of-a-bound-*`.
 - **An origin of the signature that a bound names (added 2026-12-30)**: with `where(S <: Sink(Option(&(str, q))))` a member takes what has the origin `q`, and may keep it
@@ -905,6 +905,21 @@ argument to a captured closure, or that has an `F <: FnMut(a : A)` or an `Impl(F
 own caller or literal (`OriginAsked`; `bound_flows`, `is_called`; `impl_stores`). Rows: `closure-state-behind-*`,
 `closure-keeps-*`, `closure-given-*`.
 
+**§6.3a A lent `Dyn`** (2026-12-31). A `Dyn` that owns its value (`Box(Dyn(Tr))`) hides only what is `static` (E0909).
+`&Dyn(Tr)` and `&mut Dyn(Tr)` erase nothing: the value stays where it is. So such a type has one position, the
+reference's own, and `dyn(&k)` sends all that `k` holds into it, as Rust reads `&'a dyn Tr` (`_lent_dyn`, `relate.yo`; `_erase`,
+`derive.yo`). It is a flow at one statement, so nothing may come to be in the value later that the reference does not
+know of. Where that can happen, what `k` holds has to be `static`, as it had for every value before: a position in a cell,
+behind a `&mut`, or in what may hide a cell, such as a generator's frame (`can_be_filled`); a `&mut Dyn` of a value with
+two positions, since a member may put one into the other; a `&mut Dyn` of a closure that takes an argument with a named
+origin, which it may keep (`takes_a_named_origin`); and a trait whose member gives out a named origin
+(`gives_a_named_origin`). Nothing replaces the value under a `&mut Dyn`, which has no size. The result of a call of a closure
+behind a `Dyn` holds what the closure holds (§6.3): the reference's position, and for an owned `Dyn` that the call lends right
+there only what is `static`, not the loan of its box (`_held_by_lent_dyn`). A downcast reads a type id, which has no origin
+in it, so `downcast(d, V)` gives a view whose positions hold what the reference's does, but for those that the definition of a
+type in `V` says are `static`; through a `&mut V` a store would reach the value behind the `Dyn`, so there each of those
+positions has to be `static` (`_downcast`; rows `dyn-mut-downcast-store`, `dyn-downcast-*`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
+
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
 the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6
@@ -1035,6 +1050,8 @@ parameter is the per-body ids. Rows 13 to 15 and 19 are the measure of what the 
 ## 8. The two ledgers and the gates
 
 ### 8.1 `tests/origins/facts/DISAGREEMENTS.tsv`
+
+*The file and its gate went with the tree checker (§8.5, item 7); this is what it held until v0.2.98.*
 
 One row per program (in a corpus) or body (in `./src`, `./std`, the tests, the generator's programs) where the
 pass's verdict differs from the checker's. A verdict is ACCEPT or the first code.
@@ -1252,70 +1269,53 @@ The switch and the deletion are separate commits, so the switch can be reverted 
 1. **What an opaque result holds comes from the callee's body** (§4.6; before the switch, ruled 2026-12-25). Without it
    the switch refuses three bodies of our own source that lend a local to a callee which copies it. No verdict of
    the tree checker changes.
-2. **The switch.** `YO_BORROW_FACTS=errors` becomes the only behaviour: the pass's errors (`loans/decide.yo`,
-   `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. **A body on which the
-   pass has no verdict keeps the checker's first rejection** and is never accepted unjudged (ruled 2026-12-26;
-   `_no_verdict` in `yir-build/build.yo`). With `YO_BORROW_FACTS` or `YO_YIR` set each is named on standard error and
-   counted (`[yir] pass: no verdict`); with neither, a user sees the checker's error and no line of ours. A body
-   that the checker accepts and the pass has no verdict on is E1301 (`note_no_verdict`) under `YO_BORROW_FACTS=pass`
-   alone; for every user with the release in which the pass decides alone (v0.2.100). And
-   `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. The same holds for a
-   body the pass says nothing of: one the hook does not lower, or a literal in a body that no walk reached
-   (`loan_bodies_unsettled`, asked when the outermost body ends). So does a body
-   that the lowering takes for a trial (`_leave_trial`): what it meets is no proof of one, since `k :: size_of(time_t)`
-   leaves a constant without a value in any body (2026-12-29). Dropped is only what is refused where the evaluator swallows
-   the error, as v0.2.95 did: in the trial of a generic definition, whose specializations are judged (§2), and in the
-   second check of a trait's default. Those places say so (`loan_errors_swallowed`). The argument of a `comptime_expect_error` inside a body is checked while that
-   body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`). When the
-   checker accepts it, the pass answers (2026-12-30, `loans/expected.yo`): the argument waits for the body around it, which is
-   judged as it runs and then once more for each waiting argument, lowered where its call stands on a path beside the body's
-   (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's evaluation
-   ends is an error, so an expectation is never met in silence. This is what lets the checker go: in the language tests it was the
-   one question that only the checker answered.
-   `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.99) removes it.
-   So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
-   (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
-   `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
-   **2a. Both must accept (2026-12-29).** After the switch, programs were found that the tree checker refuses, the
-   pass accepts, and the address sanitizer reports. So the checker's first rejection of a body that the pass accepts
-   is the body's error as well (`checker_decides_too`, `loans/rejections.yo`; `_judge_loans`, `yir-build/build.yo`).
-   What the tree checker refuses stays refused, and so does what the pass found beyond it. The price is that what only
-   the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone (since 2026-12-30 the checker refuses nothing under
-   it, in an argument of a `comptime_expect_error` and outside of a body neither): the corpora, the facts gate and the ledger
-   are read with it, and `scripts/origins-unsound.sh` checks each program both ways. The programs that the
-   tree checker refuses and the pass accepts are listed in `tests/origins/BOTH-REFUSE.tsv`: the right ones, and the
-   holes of the pass (`missed` rows of `DISAGREEMENTS.tsv`). A language test may hold no such program, so the cases that
-   some tests had are programs there now, and the list's last column names the test each one goes back to. The pass
-   decides alone again, and the list is deleted, when
-   - no `missed` row is left;
-   - a full round of the tester who only tries to break the pass ends without a program that the checker refuses and
-     the pass accepts;
-   - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
-   - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it;
-   - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict;
-   - *done in v0.2.99:* a function with an `Impl(...)` parameter is judged at its definition, as the tree checker does
-     (`_open_reason`, `yir-build/build.yo`; `tests/impl-parameter-at-its-definition.test.yo`). What the parameter hides is
-     not known there, so it is taken to have no cell and to borrow no place that ends: each call is judged again with the type it gives
-     (`TypeWalk.judged_per_call`). The literals in such a body wait for an instance. For a function with
-     `generic(T : Type)`, or a method of a generic `impl`, neither checker says anything before a call
-     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`).
-3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
-4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
+2. **The switch** (v0.2.100). The pass's errors (`loans/decide.yo`, `loans/explain.yo`) end a body, and nothing else
+   raises the five codes but the rules about signatures (§6.6).
+   - **A body on which the pass has no verdict is an internal compiler error** that names the function (`_no_verdict` in
+     `yir-build/build.yo`, `loans/verdicts.yo`): a form with no lowering, a fault of the builder, or a body that looks like a
+     generic definition's trial to the lowering and is none to the evaluator (`_is_abstract`). The evaluator can still refuse
+     the program for another reason after the hook, with a better error, so the fault is raised where the program's
+     evaluation ends. `tests/internal/yir-build-roots.test.yo` plants a form without a lowering.
+   - **A function with an `Impl(...)` parameter** is judged at its definition (`_open_reason`, `yir-build/build.yo`;
+     `tests/impl-parameter-at-its-definition.test.yo`). What the parameter hides is not known there, so it is taken to have no
+     cell and to borrow no place that ends: each call is judged again with the type it gives (`TypeWalk.judged_per_call`). The
+     literals in such a body wait for an instance.
+   - **A function with a `generic` parameter, or a method of a generic `impl`**, is judged at each call, and one that nothing
+     calls is not judged (the manual's limits say so;
+     `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`).
+   - **The argument of a `comptime_expect_error`** (`loans/expected.yo`) waits for the body around it, which is
+     judged as it runs and then once more for each waiting argument, lowered where its call stands on a path beside the body's
+     (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's
+     evaluation ends is an error, so an expectation is never met in silence.
+   - With `YO_BORROW_FACTS` set the pass refuses nothing and prints a line for each body it would refuse (`loans/report.yo`).
+
+   **2a. Both must accept (v0.2.95 to v0.2.98).** After a first switch programs were found that the tree checker refused, the
+   pass accepted, and the address sanitizer reported. So the checker's first rejection of a body stood beside the pass
+   for four releases, until every program that only the tree checker refused was read: the holes of the pass were closed
+   (their programs are in `tests/origins/unsound/`), and the right programs are accepted now.
+   Of the 461 attack programs the pass alone accepts two more than both checkers did, and both are right:
+   `G.get_or_init(...)` of a module-level `OnceLock` (its value is written once and never moves, so the reference lives
+   as long as the program, Rust's `&'static T`; the wrong twins stay refused, `tests/origins/unsound/once-lock-*.yo`),
+   and a `&Dyn(Tr)` of a struct that holds a `&str` which nothing changes while the reference lives. They are
+   `a-oncelock-global-lends-its-value` and `a-dyn-reference-to-a-holder-that-nothing-changes` in `tests/origins/accepted/`.
+3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests. Open: the future's origin.
+4. **The raises and what only they use** (done): the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
    `_check_item_origin`, `_projection_root_error`'s owned rows, `return_check`, `_closure_result_origin_check`,
    `reject_used_assignment_loan` with `g_loan_assignments`, the `static` checks, `lend_through`. They write no state
    but the row of a future's origin, so nothing else changes. A trial of
    2026-12-25 on a throwaway branch at `a8ee70acc4` deleted them: 190 definitions, 6,530 lines out and 242 in over 15
    files, and `yo check ./src` passes on all 325 files. It was type-checked and not built, and no test was run on it.
-5. **The tables and what feeds them**: `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
+5. **The tables and what feeds them** (done, but for `g_local_borrows`, which holds a borrow's mode, its places and its step pin): `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
    receiver marks, the flow regions and exits, the statement aliases, the look-ahead (`local_borrow_range_of`), the
    loop replay (`g_lb_loop*`), the joins (`bind`, `bind_join`, `place_write_join`, `store_through_mut_join`), the
    accesses (`access_*`, `local_borrow_access*`), the capture joins and rule P's pin. With 4: about 10,500 lines.
-6. **`origin_of`** and `ExprInfo.origin`, once 3 has taken its last readers. With 4 and 5: about 11,500 lines, 390 definitions.
-7. **The comparison's own plumbing**: `loans/rejections.yo`, `loan_body_begin/end/reopen`, `rejection_goes_on` in
-   `raise_flow_violation`, `raise_rejection` and `gen.yo`'s `_raise`, the `[loan-facts]` line, `YO_BORROW_FACTS*`,
-   `scripts/check-origin-sinks.sh`, `scripts/yir-facts-gate.sh` and their CI steps. `YO_BORROW_FACTS_SHOW` stays: it
-   is how a verdict is traced to its facts.
+6. **`origin_of`** and `ExprInfo.origin` (open), once 3 has taken its last readers. With 4 and 5: about 11,500 lines, 390 definitions.
+7. **The comparison's own plumbing** (done): the record of the checker's rejections, the ledgers of the differences and their
+   gate. `YO_BORROW_FACTS_SHOW` stays: it is how a verdict is traced to its facts; `YO_BORROW_FACTS_ABLATE` too
+   (`scripts/yir-facts-ablation.sh`). `scripts/check-origin-sinks.sh` held that every place that stores a value reads
+   the value's origin first (`--totality`), by a list of places kept by hand; a store that the lowering does not know is
+   now a body without a verdict.
 
 ## 9. Not verified, and what would stop this design
 
