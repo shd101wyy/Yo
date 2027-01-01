@@ -27,6 +27,7 @@ mascot is Youyou (柚柚), a panda hugging a halved pomelo.
 - [Memory safety by default](./docs/en-US/MEMORY_SAFETY.md) — every use of a raw pointer, C call and inline assembly goes inside `unsafe(...)`; `yo unsafe-report` lists the unsafe surface.
 - [Explicit allocators](./docs/en-US/EXPLICIT_ALLOCATORS.md) — a global allocator by default, or one argument at the creation site.
 - [Formal verification](./docs/en-US/FORMAL_VERIFICATION.md) — `requires`/`ensures` contracts, asserted at run time in every build; `--report` shows which are proved, and a clause that cannot run is counted `unchecked`.
+- [A proof kernel](./docs/en-US/FORMAL_VERIFICATION.md#checking-a-lean-proof-yo-kernel-check) — a checker for the type theory of Lean 4, written in Yo and part of `yo`; it accepts all of [Mathlib](https://github.com/leanprover-community/mathlib4), 573,487 theorems, and it checks every proof that `--report` counts.
 - [Compile-time evaluation](./docs/en-US/CTFE.md) — first-class types, and functions with `comptime` parameters run in the compiler.
 - [Explicit capabilities](./docs/en-US/CAPABILITIES.md) — I/O, allocation and failure are in every signature (`io : Io`, an allocator argument, a `Result`), and `yo effects` reports them.
 - [Async/await](./docs/en-US/ASYNC_AWAIT.md) — a compiler transform over `Io`, on a single-threaded event loop.
