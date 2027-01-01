@@ -242,8 +242,8 @@ of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone befo
 and the dispatch names three more heads by a literal with no constant: `->`, `=>` and `assert`. The script
 covers the constants and those three, or a closure literal would be in no list. A head that is not a builtin's
 is an ordinary call only when its callee evaluated to a function that is not a builtin; any other unknown head
-aborts. Six builtins have a constant and no caller (`__yo_noop`, `__yo_return_self`, `__yo_drop_array_element`,
-`__yo_drop_tuple_element`, `__yo_dyn_drop`, `__yo_sometype_drop`: the first two are declared in the prelude,
+aborts. Five builtins have a constant and no caller (`__yo_noop`, `__yo_drop_array_element`,
+`__yo_drop_tuple_element`, `__yo_dyn_drop`, `__yo_sometype_drop`: the first is declared in the prelude,
 the last four are named only by rejection tests): `kinds.yo` classes them "not written", which aborts if one
 is met, and they get no lowering.
 

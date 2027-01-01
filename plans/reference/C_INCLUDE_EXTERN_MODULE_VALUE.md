@@ -257,9 +257,23 @@ other way was to keep the number and let a `_Static_assert` confirm it. It refus
 each struct with a private field (`struct stat`), and C has to be run to find out.
 
 **What it costs.** `Array(u8, size_of(Big))` is refused, as it is for a struct with
-an `int`. The evaluator learns of the adoption when it meets the `c_include`: a
-function above it that has read the size has a number already, so the `c_include`
-is refused there (E0638, `_measured_already` in `src/evaluator/exprs/c-include.yo`).
+an `int`.
+
+**Where the `c_include` stands.** Anywhere in the module that defines the type: the
+walk of the module reads the names that its `c_include`s declare as types first, and
+the definition of a type with such a name makes it the header's at once
+(`note_type_of_a_header`, `src/evaluator/context.yo`). A type of another module is
+the header's from the `c_include` on. When that module has read the size, it has a
+number already, and the `c_include` is refused (E0638, `_measured_already` in
+`src/evaluator/exprs/c-include.yo`).
+
+**What a derive does.** The derived `Clone` copies C's whole value, since a value
+built of the named fields has zero in the others. The other derived traits see the
+named fields alone.
+
+**An array field.** C's `T a[N]` is no value in C, and the program's `Array(T, N)` is a
+struct around `T data[N]` of the same bytes. The C printer reads and writes the field
+through a pointer to that struct (`header_array`, `src/codegen/yir/places.yo`).
 
 An adopted enum is printed by its numbers, `((Heat)7)`: C's constants have names
 of their own, and nothing compares the two lists.

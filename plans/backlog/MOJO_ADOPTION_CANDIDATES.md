@@ -591,7 +591,8 @@ http-server-demo-yo and markdown-yo have no `c_include`. What it flags:
   adopted structs are refused by the checker's shape, since a C array is
   neither assignable nor an initializer; a plain read of such a field is
   refused by C too, a defect filed as
-  `issues/2026-12-18-an-array-field-of-an-adopted-c-struct-cannot-be-read.md`.
+  `issues/fixed/2026-12-18-an-array-field-of-an-adopted-c-struct-cannot-be-read.md`
+  (fixed in v0.2.100).
   markdown-it-yo's `setlocale` passes.
 
 Two classes where the criterion refuses a declaration no Yo spelling can make

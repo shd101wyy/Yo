@@ -1,0 +1,54 @@
+{ println, Debug } :: import("std/fmt");
+Arr :: struct(v : Array(f32, 2), n : i32, name : Array(u8, 4), grid : Array(Array(i16, 3), 2));
+derive(Arr, Copy, Clone, Eq(Arr), Debug);
+c_include(
+  "\"arr.h\"",
+  Arr : Type,
+  arr_make : (fn(a : f32, b : f32) -> Arr),
+  arr_sum : (fn(a : Arr) -> f32),
+  arr_grid : (fn(a : *Arr) -> i32),
+  arr_hidden : (fn(a : Arr) -> u64)
+);
+second :: (fn(a : &Arr) -> f32)(a.v(usize(1)));
+double :: (fn(a : &mut Arr) -> unit)({
+  a.v(usize(0)) = (a.v(usize(0)) * f32(2));
+  a.grid(usize(1))(usize(2)) = i16(9);
+});
+START :: Arr(v : Array(f32, 2)(1, 2), n : i32(3), name : Array(u8, 4)(1, 2, 3, 4), grid : Array(Array(i16, 3), 2)(Array(i16, 3)(1, 1, 1), Array(i16, 3)(2, 2, 2)));
+main :: (fn() -> unit)({
+  mut(a) := unsafe(arr_make(f32(1.5), f32(2.5)));
+  x := a.v(usize(1));
+  y := second(&a);
+  println(`read ${x} ${y}`);
+  double(&mut a);
+  sum := unsafe(arr_sum(a));
+  grid := unsafe(arr_grid(addr_of(a)));
+  println(`write ${sum} ${grid}`);
+  // The whole field, out and in.
+  whole := a.v;
+  first := whole(usize(0));
+  a.v = Array(f32, 2)(10, 20);
+  both := unsafe(arr_sum(a));
+  println(`whole ${first} ${both}`);
+  mut(i) := usize(0);
+  mut(total) := u32(0);
+  while(i < a.name.len(), {
+    total = (total + u32(a.name(i)));
+    i = (i + usize(1));
+  });
+  println(`loop ${total}`);
+  // A value that the program builds.
+  made := Arr(v : whole, n : i32(4), name : a.name, grid : a.grid);
+  sum2 := unsafe(arr_sum(made));
+  cell := made.grid(usize(1))(usize(2));
+  hidden := unsafe(arr_hidden(made));
+  println(`made ${sum2} ${cell} ${hidden}`);
+  c := a.clone();
+  eq := (a == c);
+  kept := unsafe(arr_hidden(c));
+  println(`clone ${eq} ${kept} ${c:?}`);
+  s := START;
+  sum3 := unsafe(arr_sum(s));
+  println(`constant ${sum3}`);
+});
+export(main);

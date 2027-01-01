@@ -1,0 +1,39 @@
+// The sources of a C library of a build file, the words of `--cflags` that name
+// files, and what the preprocessor's output says of a source (src/c-library.yo).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ source_fault, cflag_inputs, link_words, preprocessed } :: import("../../src/c-library.yo");
+
+_words :: (fn(text : &str) -> ArrayList(String))(text.split(" ").map(word => word.to_string()).collect(ArrayList(String)));
+
+_refusal :: (fn(source : &str) -> String)(
+  match(source_fault(&String.from(source)), .Some(fault) => fault.message.clone(), .None => String.new())
+);
+
+test("a source is a .c or a .m file inside the package", {
+  assert(_refusal("native/shell.c").is_empty() && _refusal("shell_mac.m").is_empty() && _refusal("native/a..b.c").is_empty(), "sources");
+  for(
+    _words("/native/shell.c ../shell.c native/../../shell.c C:\\shell.c native\\..\\shell.c \\\\host\\shell.c"),
+    source =>
+      assert(_refusal(source.as_str()).contains("outside the package"), "outside")
+  );
+  for(_words("shell.cpp shell.cc shell.cxx shell.C shell.mm shell.CPP"), source => assert(_refusal(source.as_str()).contains("is C++"), "C++"));
+  for(_words("shell.h shell.S shell shell.o"), source => assert(_refusal(source.as_str()).contains("is no source"), "another file"));
+  assert(_refusal("").contains("needs a source file"), "no source");
+});
+
+test("a word of --cflags is an input unless an option takes it", {
+  inputs := cflag_inputs(&_words("-O2 a.c -include config.h b.m c.S -Xlinker d.o -x objective-c e.o f.tbd -Ix.c -DNAME=g.c"));
+  assert(inputs.join(" ") == "a.c b.m c.S e.o f.tbd", "the inputs");
+  assert(link_words(&_words("-framework AppKit shell.m -framework Metal -fobjc-arc")).join(" ") == "shell.m -framework AppKit Metal", "what the link alone reads");
+});
+
+test("the preprocessor's output names the files, and its hash is of the rest", {
+  text := String.from("# 1 \"native/a.c\"\n# 1 \"<built-in>\" 1\n#define X 1\n# 1 \"native/a.h\" 1\nint a(void);\n\n# 2 \"native/a.c\" 2\nint a(void) { return X; }\n");
+  one := preprocessed(&text);
+  assert(one.files.join(" ") == "native/a.c native/a.h", "the files");
+  // Another directory gives another marker and the same hash; another macro gives another hash.
+  assert(preprocessed(&text.replace(String.from("native/"), "/elsewhere/")).hash == one.hash, "a path is not in the hash");
+  assert(preprocessed(&text.replace(String.from("X 1"), "X 2")).hash != one.hash, "a macro is");
+});
