@@ -2,6 +2,8 @@
 
 **Severity:** S3 — only behind the `YO_YIR` knob; the body has no lowered form, and the default backend compiles it.
 
+**Fixed (2026-12-31):** the fault the v0.2.96 release reports for it is gone with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned by the CLI case `yir-survey-finds-no-fault-in-global-asm-or-a-computed-result-type`.
+
 **Found:** 2026-12-27, by the YIR survey over the subdirectories of `tests/`: three bodies of `tests/spec/refine-types.test.yo` (52:55, 133:80, 152:59).
 
 ## Reproducer
