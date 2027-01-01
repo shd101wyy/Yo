@@ -6,22 +6,19 @@ Named functions are in [FUNCTIONS.md](./FUNCTIONS.md).
 
 ## Overview
 
-Yo supports closures (anonymous functions that capture their environment).
-
-A closure compiles to a **capture struct** holding the variables it uses. How that struct is stored and called depends on the type it is given:
+A closure, `x => e` or `(x, y) => { … }`, is an anonymous function that may use the variables around it. It compiles to a **capture struct** holding them. How that struct is stored and called depends on the type it is given:
 
 - **`Impl(Fn(...))` — static dispatch, not reference counted.** The compiler monomorphizes the closure into its own function, passes the capture struct **by value**, and emits a direct call. No heap allocation, no vtable, no reference count. Each closure has its own distinct type (see [Closure Type Restrictions](#closure-type-restrictions)), so this form cannot hold two different closures in one variable. A closure is one function, so `Fn(...)` declares no type parameter: `f : Impl(Fn(generic(T : Type), x : T) -> T)` is error E0649, and the function that takes `f` declares `T`.
-- **`Box(Dyn(Fn(...)))` and `&Dyn(Fn(...))` — dynamic dispatch.** The value is a fat pointer of `{data, vtable}` ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)): `dyn(Box.new(f))` moves the capture struct into a heap box the `Box` owns, and `dyn(&f)` borrows a closure where it is, with no allocation. Use this when closures of different types must share one type — storing them in a collection, returning them from different branches, or accepting any callable. The erasure is always written, at a binding, a field, an argument and a result alike; a plain `dyn(f)` of a closure, a named `fn` or an `Impl(Fn(...))` value is E0620. A callable passed bare into a `Dyn(Fn(...))` slot (`(d : Dyn(Fn() -> i32)) = f`, `run(f)`, `S(cb : f)`, a body ending in `f`) is error E0618, whose note names `dyn(f)`; `yo fix <path>` wraps a named callable. An `Impl(Fn(...))` slot is not an erasure and takes the closure bare.
+- **`Box(Dyn(Fn(...)))` and `&Dyn(Fn(...))` — dynamic dispatch.** The value is a fat pointer of `{data, vtable}` ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)): `dyn(Box.new(f))` moves the capture struct into a heap box the `Box` owns, and `dyn(&f)` borrows a closure where it is, with no allocation; a borrowed one is called as `d.*(x)`. Use this when closures of different types must share one type — storing them in a collection, returning them from different branches, or accepting any callable. The erasure is always written, at a binding, a field, an argument and a result alike; a plain `dyn(f)` of a closure, a named `fn` or an `Impl(Fn(...))` value is E0620. A callable passed bare into a `Dyn(Fn(...))` slot (`(d : Dyn(Fn() -> i32)) = f`, `run(f)`, `S(cb : f)`, a body ending in `f`) is error E0618, whose note names `dyn(f)`; `yo fix <path>` wraps a named callable. An `Impl(Fn(...))` slot is not an erasure and takes the closure bare.
 
 In both cases the *captured values* follow the usual rules: a captured `Rc` handle is owned by the capture and released when the capture is dropped.
 
-Please check `tests/closure.test.yo` for closure examples and usage.
-
 ## Basic Closure Syntax
 
-There are two ways to create closures:
+A closure literal needs a place that names its type: a parameter, a field, a result, or a binding
+with the type written out. `f := (x => (x + 1))` alone is an error. There are two ways to bind one to a name:
 
-1. **Using `Impl(Fn(...))`** - Explicit closure type:
+1. **Write the type on the binding:**
 
 ```yo
 test_closure :: (fn() -> unit)({
@@ -35,7 +32,7 @@ test_closure :: (fn() -> unit)({
 });
 ```
 
-2. **Using `ClosureType({...})`** - Closure value from type:
+2. **Apply the closure type to a body:**
 
 ```yo
 test_closure :: (fn() -> unit)({
@@ -51,7 +48,7 @@ test_closure :: (fn() -> unit)({
 Both closures hold their own copy of `x`. A closure that writes a variable of
 its environment borrows it in a [capture list](#capture-lists).
 
-The closure type also applies to a body inline, `f := Impl(Fn(y : i32) -> i32)(body)`:
+The type may also stand in place, `f := Impl(Fn(y : i32) -> i32)(body)`:
 it is the capturing twin of a `(fn(...) -> R)(body)` definition, which captures
 nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)). It captures by the rules of a `=>` closure
 without a capture list.
@@ -63,7 +60,7 @@ Closures capture variables from their environment:
 - **Value types** (primitives, structs) are captured by value: a `Copy` value is copied, any other is moved in
 - **A `&T` reference** (a `&T` parameter, `self : &Self`, `y := &x`, a `match` or `for` binding) is captured by copying the reference, so the closure refers to what it refers to: `() => p.len()` is `{ p }() => p.len()`. To keep a value of its own, the closure captures one: `{ n : p.* }`, or `{ s : p.clone() }`. A `&mut T` reference is captured only in a [capture list](#capture-lists)
 - **A shared cell** (`Rc`, `Arc`) is captured as a handle the closure owns; a second handle is spelled in the capture list, `{ data : Rc.clone(data) }`
-- A closure may write its own by-value state only when it is typed `FnMut` or `FnOnce` (E0913 otherwise)
+- A closure that changes its own by-value state is typed `FnMut` ([below](#call-repeatedly-closures-fnmut)); typed `Fn`, the write is an error
 
 ```yo
 test_capture :: (fn() -> unit)({
@@ -173,6 +170,8 @@ export(main);
   whose note names `c.clone()`); `c.clone()` clones each by-value capture and
   copies the rest. A `&mut` capture makes the closure neither, and
   `where(T <: Copy)` rejects a closure that is not `Copy` (E0602).
+  Passing a closure to a by-value parameter moves it even when it is `Copy`; to use it again,
+  pass `f.clone()`, or a closure that calls it, `{ &f }(v) => f.*(v)`.
 - **Borrowed places are frozen while the closure lives**: no access to a
   `&mut`-captured place, no write or move of a `&`-captured one (E0911). A
   bound capture-list closure's borrow captures are ordinary loans of the

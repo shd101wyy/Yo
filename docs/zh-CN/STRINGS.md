@@ -1,8 +1,8 @@
-# 字符串：字节索引契约
+# 字符串
 
-Yo 的字符串是 UTF-8 编码的，**每一个字符串索引都是字节偏移** —— 与 Rust 和
-Go 的模型相同。这条规则贯穿日常代码里会遇到的所有字符串类型，并且在编译期同样
-成立：
+本页讲 Yo 的字符串：`String`、`str` 与 `comptime_str` 这几种类型，如何索引、读取和写入它们，以及模板字符串和它的格式说明符。
+
+Yo 的字符串是 UTF-8 编码的，**每一个字符串索引都是字节偏移**，与 Rust 和 Go 相同。这对所有字符串类型都成立，无论运行期还是编译期：
 
 | 类型 | `len()` | 切片 | 元素访问 |
 | --- | --- | --- | --- |
@@ -10,8 +10,6 @@ Go 的模型相同。这条规则贯穿日常代码里会遇到的所有字符�
 | `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `as_bytes()(i)` → `u8`（越界即中止） |
 | `StringBuilder`（`std/string`） | 字节数 | — | — |
 | `comptime_str`（编译期） | 字节数 | `slice(a, b)` / `s(a..b)` —— 字节 | `s(i)` → 单 rune 的 `comptime_str` |
-
-它们都以字节为基准，编译期字符串也是如此。字符串索引只有一个故事。
 
 ## 唯一的规则
 
@@ -37,10 +35,10 @@ s.find("中"); // .Some(usize(3)) —— 字节偏移，
 
 ## 边界策略
 
-在 `substring` 上陈述一次，同样适用于区间 `s(a..b)`：
+适用于 `substring(a, b)` 和区间 `s(a..b)`：
 
 - **越界会被钳制（CLAMP）。** 超过 `len()` 的端点被拉回到 `len()`，
-  `start >= end` 得到空字符串。该钳制是有意设计、经过测试的行为。
+  `start >= end` 得到空字符串。
 - **非边界索引会 PANIC。** 落在 rune 内部的端点是程序员错误 —— 一个来自错误
   基准的字节偏移 —— 而不是范围问题；迁就它会交出非法的 UTF-8。
 - **`try_substring(a, b)`** 是不 panic 的形式：对 `a > b`、`b > len()` 或
@@ -63,15 +61,15 @@ s.substring(usize(0), usize(99)); // "aé中𝄞" —— 越界钳制
 `while(i < s.len())` 里逐字节调用 `at(i)` 会经过续延字节 —— 遍历 rune 请改用
 `chars()` / `char_indices()`。
 
-## 搜索方法从不 panic —— 但有一个被钉住的例外
+## 搜索方法
 
-`find` / `rfind` / `contains` / `starts_with` / `ends_with` 有意
-不对位置参数做边界检查：UTF-8 是自同步编码，合法 UTF-8 的 needle 不可能从
+`find` / `rfind` / `contains` / `starts_with` / `ends_with` 接受一个模式，
+即 `&str`、`&String` 或 `&rune`，并且从不 panic。它们不检查位置参数是否落在边界上：UTF-8 是自同步编码，合法 UTF-8 的 needle 不可能从
 续延字节处开始匹配。落在 rune 中间的 `from_index` / `position` 无法凭空制造
 命中，只会得到 `false` / `.None`。对非空 needle，这些方法返回的每个索引都是
 rune 边界。
 
-**空 needle 是例外，其行为已被钉住：**
+**空 needle 是例外：**
 
 - `find("", i)` **原样返回 `.Some(i)`，不做任何校验** —— 包括落在 rune
   内部的 `i` 和超过 `len()` 的 `i`。（JavaScript 的 `indexOf("")` 会钳制到
@@ -207,7 +205,7 @@ std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、
 `set.contains(s.as_str())`、`tree.remove("k")`。`HashMap`、`HashSet` 与 `BTreeMap`
 的查找方法接受任何满足 `Equivalent(K)` 的键类型 `Q`（`BTreeMap` 为 `Comparable(K)`），
 对应 Rust 中由 `K` 借用为 `Q` 的写法；每个类型都与自身等价，`str` 与 `String` 等价。
-插入仍然接收拥有所有权的键（``map.insert(`name`, v)``）。
+`OrderedMap` 用 `&K` 查找，键为 `String` 时即 `&String`。插入接收拥有所有权的键（``map.insert(`name`, v)``）。
 
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
@@ -243,7 +241,7 @@ export(main);
 
 ## 读取 API 位于 `str` 上
 
-读取文本的方法属于 `str`，`String` 通过同名的单行方法转发到 `s.as_str()` 来使用每一个：`is_empty`、
+读取文本的方法属于 `str`，`String` 为每一个都提供同名方法：`is_empty`、
 `is_ascii`、`is_char_boundary`、`contains`、`starts_with`、`ends_with`、`find`、`rfind`、`split`、
 `splitn`、`rsplit`、`split_once`、`split_whitespace`、`lines`、`chars`、`bytes`、`char_indices`、
 `trim`、`trim_start`、`trim_end`、`trim_matches`、`trim_start_matches`、`trim_end_matches`、
@@ -287,20 +285,86 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-## 副本、克隆与字节列表
+## 构建与写入 `String`
 
-每个修改方法（`push_str`、`push_byte`、`push`、`reserve`、
-`clear`、`truncate`、`insert_str`、`insert`、`remove`、`pop`）都接受
-`self : &mut Self` 并就地写入。`String` 独占自己的字节：它是一个值
-（`newtype(_bytes : ArrayList(u8))`），从不共享。`t := s` 会**移动**字符串，之后再使用
-`s` 是 E0901，其帮助信息会给出 `s.clone()`。`clone()` 把字节复制（O(n)）到一个独立的
-新字符串。`&String` 参数、`match(&s, ...)` 的绑定以及 `for(&xs, ...)` 的元素都借用字符串而
-不复制；要保留它就 `.clone()`。字符串是 `Send` 与 `Sync` 的，因此可以移入
-`Thread(...).spawn`，也可以经由 `Channel(String)` 传递。
+`String` 是堆上可增长的 UTF-8 字符串，与 Rust 相同。`String.from("...")` 复制一个 `&str`，
+模板 `` `...` `` 构建一个字符串，`String.new()` 是空字符串，在第一次写入之前不分配内存，
+`String.with_capacity(n)` 预留 `n` 个字节。`+` 产生新字符串并拿走两个操作数，`concat`
+和模板则借用它们：
 
-模板字符串以借用方式追加 `String` 部分：`` `a${s}b` `` 只构建一个新字符串，并把 `s`
-的字节复制进去一次。只有当模板的**第一个**部分是该 `String` 时，才会通过
-`to_string()`（即 `clone()`）渲染它。
+```yo
+s := String.from("Hello ");
+s2 := String.from("World!");
+both := `${s}${s2}`; // 新字符串；`s` 与 `s2` 仍可使用。
+s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
+```
+
+修改方法 `push_str`、`push_byte`、`push`、`reserve`、`clear`、`truncate`、`insert_str`、
+`insert`、`remove` 和 `pop` 接受 `self : &mut Self` 并就地写入。要用许多片段拼出一个字符串，
+请使用 `StringBuilder`：它是拥有自己字节缓冲区的值，`into_string()` 把缓冲区直接交还为
+`String`，不新分配。
+
+`String` 独占自己的字节，从不共享。`t := s` 会**移动**字符串，之后再使用 `s` 是 E0901，
+其帮助信息会给出 `s.clone()`；`clone()` 把字节复制（O(n)）到一个独立的新字符串。字符串是
+`Send` 与 `Sync` 的，因此可以移入 `Thread(...).spawn`，也可以经由 `Channel(String)` 传递。
+
+写入落在被写的位置上：
+
+- **`&T` 参数** `fn(out : &String)` 借用调用方的值。写入它
+  （`out.push_str("!")`，或把它传给 `&mut T` 形参）是 E0908。要修改调用方的字符串，
+  请接受 `out : &mut String`；要产生新字符串，就克隆它，或按值接受 `out : String`
+  并重新绑定（`mut(t) := out;`），然后返回结果。
+- **`for` 或 `match` 的绑定**同样是借用：`for(&xs, s => s.push_str("!"))` 是
+  E0908。`for(&mut xs, s => s.push_str("!"))` 会就地写入每个元素，
+  `xs(i).push_str("!")` 也一样。
+- **结构体字段**通过它的位置写入：在 `p : &mut T` 形参或 `mut(p)` 局部变量上写
+  `p.name.push_str("!")`。
+
+```yo
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+// `&mut T` 参数传入的是调用方的变量本身。
+append_mut :: (fn(out : &mut String) -> unit)({
+  out.push_str("!");
+});
+
+// `&T` 参数是借用的：写一个局部克隆并返回它。
+with_bang :: (fn(s : &String) -> String)({
+  mut(t) := s.clone();
+  t.push_str("!");
+  t
+});
+
+main :: (fn() -> unit)({
+  a := String.from("hi");
+  mut(b) := a.clone(); // b 拥有自己的一份字节
+  b.push_str("?"); // a 不受影响
+  println(`"${a}" "${b}"`); // "hi" "hi?"
+
+  e := String.new();
+  mut(f) := e.clone();
+  f.push_str("x"); // 无论是否为空，克隆都是独立的
+  println(`"${e}" "${f}"`); // "" "x"
+
+  mut(c) := String.new();
+  append_mut(&mut c);
+  d := with_bang(&a);
+  println(`"${c}" "${a}" "${d}"`); // "!" "hi" "hi!"
+
+  mut(names) := ArrayList(String).new();
+  names.push(String.new());
+  names.push(String.from("n"));
+  for(&mut names, s => {
+    s.push_str("!"); // 就地写入元素
+  });
+  println(`"${names(usize(0))}" "${names(usize(1))}"`); // "!" "n!"
+});
+export(main);
+```
+
+## `String` 的字节
 
 `String` 之外的任何东西都不能写它的缓冲区，所以字节列表只会被复制或移动，不会出借：
 
@@ -313,7 +377,7 @@ export(main);
 | `to_cstr_checked()` | 字节加上结尾的 `\0`，用于 C 边界；字符串含 NUL 字节时返回 `Err(.InteriorNul(index))` |
 | `to_cstr()` | 字节加上结尾的 `\0`，不检查：遇到内部 NUL 时 C 只看到它之前的前缀 |
 
-读取字节用 `len()`、`byte_at(i)`、`get_byte(i)`、`as_bytes()` 或 `bytes()` 迭代器，它们都不复制。
+读取字节用 `len()`、`s(i)`、`byte_at(i)`、`get_byte(i)`、`as_bytes()` 或 `bytes()` 迭代器，它们都不复制。
 
 std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-> &String` 或
 `-> &Option(String)`），而不是副本：`Url.scheme`、`path`、`host`、`query`、
@@ -370,102 +434,9 @@ s := "Hello"; // s : &(str, static) —— 字符串字面量是静态字节的�
 s3 := (*u8)("Hi"); // 或使用指针类型转换获取 C 字符串指针。
 ```
 
-## String（可增长字符串）
+## 模板字符串
 
-堆分配的可增长 UTF-8 字符串，与 Rust 的 `String` 形态一致。它**不是**不可变的：
-`push_str`、`push_byte`、`push`、`reserve`、`clear`、
-`truncate`、`insert_str`、`insert`、`remove` 和 `pop` 接受 `self : &mut Self`
-并就地修改；而 `+` 之类的运算符仍然产生新字符串。
-
-增量拼接请使用 `StringBuilder`：它是一个拥有自己字节缓冲区的值
-——`b2 := b` 是移动，`b.clone()` 是独立副本，
-`into_string()` 把缓冲区直接交还为 `String`，不新分配。需要多个所有者
-共享的构建器写作 `Rc(RefCell(StringBuilder))`。
-
-```yo
-s := String.from("Hello ");
-s2 := String.from("World!");
-both := `${s}${s2}`; // 新字符串；`s` 与 `s2` 仍可使用。
-s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
-```
-
-### 通过 `String` 的副本写入
-
-`clone()` 才是独立的副本：它复制字节（O(n)），所以对克隆所做的任何事都不会通过原值
-看到，反之亦然，无论原值是否为空。每个修改方法都接受 `self : &mut Self` 并就地写入，空
-`String` 在第一次写入之前不分配任何内存。
-
-`String` 唯一地拥有自己的字节（`newtype(_bytes : ArrayList(u8))`，而 `ArrayList`
-是值类型）。因此普通的复制就是移动：`t := s`、用 `s` 构造结构体、按值传递 `s`，都会把
-字符串交出去，之后再使用 `s` 是 E0901，其帮助信息会给出 `s.clone()`。从集合中读出的值
-要么就地借用，要么克隆（`xs.get(i).cloned()`）。没有任何缓冲区是共享的，所以写入不会经由
-另一个名字影响到字符串。
-
-写入落在被写的位置上：
-
-- **`&T` 参数** `fn(out : &String)` 借用调用方的值。写入它
-  （`out.push_str("!")`，或把它传给 `&mut T` 形参）是 E0908。要修改调用方的字符串，
-  请接受 `out : &mut String`；要产生新字符串，请按值接受 `out`（普通的
-  `out : String` 拥有其实参，可以写入）并返回它。
-- **`for` 或 `match` 的绑定**同样是借用：`for(xs, s => s.push_str("!"))` 是
-  E0908。`for(&mut xs, s => s.push_str("!"))` 会就地写入每个元素，
-  `xs(i).push_str("!")` 也一样。
-- **结构体字段**通过它的位置写入：在 `p : &mut T` 形参或局部变量上写
-  `p.name.push_str("!")`。
-
-```yo
-{ String } :: import("std/string");
-{ println } :: import("std/fmt");
-{ ArrayList } :: import("std/collections/array-list");
-
-// `&mut T` 参数传入的是调用方的变量本身。
-append_mut :: (fn(out : &mut String) -> unit)({
-  out.push_str("!");
-});
-
-// `&T` 参数是借用的：写一个局部克隆并返回它。
-with_bang :: (fn(s : &String) -> String)({
-  mut(t) := s.clone();
-  t.push_str("!");
-  t
-});
-
-main :: (fn() -> unit)({
-  a := String.from("hi");
-  mut(b) := a.clone(); // b 拥有自己的一份字节
-  b.push_str("?"); // a 不受影响
-  println(`"${a}" "${b}"`); // "hi" "hi?"
-
-  e := String.new();
-  mut(f) := e.clone();
-  f.push_str("x"); // 无论是否为空，克隆都是独立的
-  println(`"${e}" "${f}"`); // "" "x"
-
-  mut(c) := String.new();
-  append_mut(&mut c);
-  d := with_bang(&a);
-  println(`"${c}" "${a}" "${d}"`); // "!" "hi" "hi!"
-
-  mut(names) := ArrayList(String).new();
-  names.push(String.new());
-  names.push(String.from("n"));
-  for(&mut names, s => {
-    s.push_str("!"); // 就地写入元素
-  });
-  println(`"${names(usize(0))}" "${names(usize(1))}"`); // "!" "n!"
-});
-export(main);
-```
-
-由于 `String` 之外的任何东西都不能写它的缓冲区，字节 API 只复制或移动，不出借：
-`to_bytes()` 返回一个独立的 `ArrayList(u8)`；`into_bytes()` 消耗字符串并把缓冲区
-移出（不复制）；`from_bytes(bytes)` / `from_utf8(bytes)`
-接管传入的列表。就地读取字节用 `len()`、`s(i)`、`byte_at(i)`、`get_byte(i)` 和 `bytes()`
-（见[元素访问](#元素访问si-与-byte_ati)）。
-
-### 使用 `${}` 语法的模板字符串插值：
-
-模板字符串的工作方式类似于 JavaScript 的模板字面量，允许你使用 `${}` 语法在字符串中嵌入表达式。`${}` 内的值必须实现 `Display` trait（`std/fmt`）。
+模板字符串写在反引号之间，其值是 `String`。`${}` 中的表达式由它的 `Display` trait（`std/fmt`）渲染，因此其类型必须实现该 trait。`` \` `` 与 `\$` 写出这两个字符本身。
 
 ```yo
 name := "Alice";
@@ -506,7 +477,7 @@ r := Rc.new(String.from("yo"));
 `r = ${r}`; // "r = yo"
 ```
 
-#### 跨行的模板
+### 跨行的模板
 
 模板可以跨行，其中每个行尾都是一个 LF，源文件使用 CR LF 行尾时也一样。回车符写作
 转义 `\r`；该字符本身除非后面跟着换行符，否则是错误（E0013）：
@@ -523,7 +494,7 @@ two`;
 });
 ```
 
-#### 格式说明符 —— `${value:spec}`
+### 格式说明符 —— `${value:spec}`
 
 插值可以在冒号后带一个格式说明符，语法与 Rust、Python 一致（不支持动态宽度与精度）：
 
@@ -549,7 +520,7 @@ pi := f64(3.14159);
 ```
 
 宽度以**字符**计。数字补零时，零位于符号或进制前缀与数字之间——`${i32(-(42)):08}`
-得到 `-0000042`，而非 `000-0042`。
+得到 `-0000042`，而非 `000-0042`。负数在任何进制下都保留符号：`${i32(-(1)):x}` 是 `-1`。
 
 不带精度的浮点数（`${x}`、`x.to_string()`、`println(&x)`、它的 `Debug`，以及 `json.stringify` 与 `toml.stringify` 的文本）用最少的有效数字写出，使其按自身宽度读回时仍是同一个值，因此不会丢失信息。绝对值小于 0.0001 的值，或不小于 1e15 且有效数字少于小数点前位数的值，带指数写出；整数值不带小数点（TOML 会补 `.0`）。NaN 与无穷写作 `NaN`、`inf`、`-inf`（在 JSON 中为 `null`）。
 
