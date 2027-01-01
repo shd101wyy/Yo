@@ -1,0 +1,19 @@
+// expect: accept
+// issues/fixed/2026-12-24-a-reference-matched-out-of-a-by-value-enum-holder-cannot-be-returned.md
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+Ent :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(Full(m : &(ArrayList(i32), p)), Other(m : &(ArrayList(i32), p))));
+impl(
+  generic(p : Origin),
+  Ent(p),
+  list : (fn(self : Self) -> &(ArrayList(i32), p))(match(self, .Full(m) => &m.*, .Other(m) => &m.*))
+);
+// The holder ends with the call, and the list does not.
+list_of :: (fn(generic(q : Origin), e : Ent(q)) -> &(ArrayList(i32), q))(e.list());
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  r := list_of(Ent(xs).Full(m : &xs));
+  assert(r.*.len() == usize(1), "the list");
+});
+export(main);

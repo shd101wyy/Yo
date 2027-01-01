@@ -2,10 +2,9 @@
 
 **Severity:** S2: a valid program is refused.
 
-**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). The program is `repros/2026-12-23-a-by-value-holders-reference-field-reborrowed-whole-cannot-be-returned.yo` (E0912).
+**Status:** fixed (v0.2.100): the loan-facts pass alone judges where a value points, and it accepts the program. Test: `tests/origins/accepted/a-by-value-holders-reference-field-reborrowed-whole-is-returned.yo`.
 
 - Filed: 2026-12-23, by lane `v0293/mut-reborrow`, on a build of develop `2f247cc007`.
-- Status: open.
 
 ## Reproducer
 

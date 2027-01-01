@@ -1,0 +1,67 @@
+//! Where a body writes through a `&` reference.
+//!
+//! What a `&` reference refers to is read-only (decision 18). The evaluator refuses
+//! such a write where it is written, with E0908 or E0912, by a rule for each form of
+//! a place, and a form that no rule names would be accepted. This file reads the
+//! finished body, where a write is one of four accesses and a place says each
+//! reference that it goes through, so nothing is left out: the pass refuses what the
+//! evaluator let through (`decide.yo`).
+//!
+//! A raw pointer on the way ends the question: what it points at is the
+//! programmer's word (`unsafe(...)`).
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, StmtId, PlaceId, Access, AccessKind, stmt_accesses } :: import("../../yir/body.yo");
+/// Statement `stmt` writes `place`, or lends it with `&mut`, through a `&` reference.
+SharedWrite :: struct(stmt : StmtId, place : PlaceId);
+derive(SharedWrite, Copy, Clone);
+/// The access writes its place, or gives the right to.
+_writes :: (fn(kind : AccessKind, ensures(!writes || ((kind != AccessKind.Copy) && (kind != AccessKind.Read)))) -> (writes : bool))(
+  match(
+    kind,
+    .Ref(is_mut) => is_mut,
+    .Assign => true,
+    .Move => true,
+    .Drop(_) => true,
+    .Copy => false,
+    .Read => false,
+    .Index => false,
+    .AddrOf => false,
+    .StorageDead => false
+  )
+);
+/// `place` lies behind a `&` reference, with no raw pointer after it.
+_behind_shared :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!behind || (body.places(usize(place)).step_count > u32(0)))) -> (behind : bool))({
+  at := body.places(usize(place));
+  (mut(shared) : bool) = false;
+  (mut(i) : u32) = u32(0);
+  while(i < at.step_count, i = (i + u32(1)), {
+    match(
+      body.steps(usize(at.first_step + i)),
+      .DerefRef(is_mut) => if(!is_mut, {
+        shared = true;
+      }),
+      .DerefRaw => {
+        shared = false;
+      },
+      _ => ()
+    );
+  });
+  shared
+});
+/// Every write of `body` through a `&` reference, in the order of its statements.
+shared_writes :: (fn(body : &Body, ensures(found.is_empty() || !body.steps.is_empty())) -> (found : ArrayList(SharedWrite)))({
+  mut(found) := ArrayList(SharedWrite).new();
+  mut(accesses) := ArrayList(Access).new();
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    accesses.clear();
+    stmt_accesses(body, StmtId(s), &mut accesses);
+    for(&accesses, access => {
+      if(_writes(access.*.kind) && _behind_shared(body, access.*.place), {
+        found.push(SharedWrite(stmt : StmtId(s), place : access.*.place));
+      });
+    });
+  });
+  found
+});
+export(SharedWrite, shared_writes);

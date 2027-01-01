@@ -2,7 +2,8 @@
 //! errors a body gets.
 //!
 //! `decide` runs the pass over one built body and writes an error for each
-//! rejection (`explain.yo`), in program order. A rejection that stands only
+//! rejection (`explain.yo`), in program order, after one for each write through a `&`
+//! reference (`modes.yo`). A rejection that stands only
 //! because an earlier refused one stayed in its class (`Entry.follow_on`) is
 //! no error of the program and gets none. The hook keeps the errors
 //! (`loan_errors_add` of `verdicts.yo`) and the body's evaluation ends with
@@ -20,7 +21,8 @@
 { Given, derive_error_text, derive_facts } :: import("./derive.yo");
 { stores_asked } :: import("./report.yo");
 { Switches, solve } :: import("./solve.yo");
-{ explain, place_of } :: import("./explain.yo");
+{ explain, explain_shared_write, place_of } :: import("./explain.yo");
+{ shared_writes } :: import("./modes.yo");
 /// What the pass decides on a body: its errors, and, for a literal's body, what
 /// it asks of its literal (`stores_asked`).
 Decision :: struct(errors : ArrayList(YoError), stores : Option(StoresAsked));
@@ -47,6 +49,7 @@ decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built),
     }
   );
   mut(errors) := ArrayList(YoError).new();
+  for(&shared_writes(body), w => errors.push(explain_shared_write(body, w.*.stmt, w.*.place)));
   (mut(i) : usize) = usize(0);
   while(i < verdict.entries.len(), i = (i + usize(1)), {
     if(!verdict.entries(i).follow_on, {

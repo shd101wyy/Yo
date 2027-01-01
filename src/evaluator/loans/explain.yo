@@ -19,7 +19,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 { TokenAndError, YoError, format_error_messages_with_help, with_code } :: import("../../error.yo");
-{ E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
+{ E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { TypeValue, t_origin_spelled_names, SharedList } :: import("../../types/definitions.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
 { is_future_value_type } :: import("../../types/utils.yo");
@@ -1809,4 +1809,11 @@ explain :: (
   );
   with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
 });
-export(explain, place_of);
+/// The error of statement `s`, which writes `place` or lends it with `&mut`
+/// (`modes.yo`): a `&` reference on the way to it makes it read-only.
+explain_shared_write :: (fn(body : &Body, s : StmtId, place : PlaceId, requires((usize(s) < body.stmts.len()) && (usize(place) < body.places.len())), ensures(!err.diagnostics.is_empty())) -> (err : YoError))({
+  mut(d) := _Draft.new(&_at(body, s), `Cannot write ${_what(body, place)} or lend it with \`&mut\`: it is reached through a \`&\` reference, which is read-only.`);
+  d.repair(String.from("take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)"));
+  with_code(&format_error_messages_with_help(&d.entries, &d.help), E_WRITE_THROUGH_BORROW)
+});
+export(explain, explain_shared_write, place_of);

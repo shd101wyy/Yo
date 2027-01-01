@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a correct program is rejected: binding the `Option(&String)` that `opt.as_ref().filter(s => …)` or `.inspect(…)` returns is R-TEMP E0911 naming the closure literal as the temporary, although the result borrows `opt` and not the predicate.
 
+**Status:** fixed (v0.2.100): the loan-facts pass alone judges where a value points, and it accepts the program. Test: `tests/origins/accepted/a-combinator-over-an-option-of-a-reference-takes-a-callback.yo`.
+
 Filed 2026-11-27 by the `v81-s1` lane (STD_RUST_ALIGNMENT S-1) from VERDICTS-93 §2.4 item 2 and §6 finding 2. It predates
 S-1 (`Option.filter` already lent its predicate); S-1's `Option.as_ref` makes it reachable.
 

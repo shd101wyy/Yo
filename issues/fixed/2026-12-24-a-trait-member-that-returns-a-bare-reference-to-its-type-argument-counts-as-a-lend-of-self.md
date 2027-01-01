@@ -2,6 +2,8 @@
 
 **Severity:** S3: a right program is refused (E0911, E0923).
 
+**Status:** fixed (v0.2.100): the loan-facts pass alone judges where a value points, and it accepts the program. Test: `tests/origins/accepted/a-trait-members-bare-reference-result-is-its-arguments.yo`.
+
 **Found:** 2026-12-24, by lane `deref-store-root`, in the probes for rule O3-tv.
 
 ## Reproducer
