@@ -561,8 +561,7 @@ rejected like a direct write, since every callee is judged by what it writes),
 and the task's own handle keeps the payload alive, so `io.await(a.*.lock(io))` with `a : Arc(Mutex(T))` is
 accepted, as are `io.await(count(&r.*.items, io))` with `r : Rc(S)` and a
 path that crosses only `Rc` and `Arc` dereferences (`Rc.new(Arc.new(m))`). A `&mut`
-borrow through either is still rejected: E0919 for an `Rc`, E0909 for an
-`Arc`.
+borrow through either is still rejected (E0919).
 
 Nor may a lent place be rooted in a mutable module-level binding, `mut(G)`,
 or a `thread_local(mut(x))`, `Arc` dereferences included

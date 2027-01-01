@@ -158,7 +158,8 @@ cloned nor copied ([PARALLELISM.md](PARALLELISM.md)).
 
 Writes through an `atomic object` are **compile-time errors** in safe code — field and index
 assignment, and any `&mut` route into it (an argument to a `&mut T` parameter, or a method whose
-receiver is `self : &mut Self`) whose callee may write through that parameter:
+receiver is `self : &mut Self`, also one that an `Arc(Dyn(...))` dispatches), whatever the callee
+does with it. The error is E0919:
 
 ```yo
 a := Arc.new(i32(0));
@@ -170,9 +171,7 @@ bump_by_ten(&mut c.*); // ERROR: cannot pass a &mut argument rooted in atomic ob
 
 A local copy is a value, so `k := c.*; k.bump()` is fine (it mutates the copy);
 `Mutex.with_lock`'s `v : &mut T` is a parameter, so the body may write through `v`; and a
-read-only `&mut self` method — `Display`'s `${c.*.n}`, `Sender.clone` — is fine, because the
-compiler decides by what the callee's body does, not
-by the parameter mode alone.
+`self : &Self` method, such as `Display`'s in `${c.*.n}`, is fine, because it cannot write.
 
 This prevents the most common data-race vector — two threads writing to the same memory without synchronization. To mutate shared state, compose with the right primitive:
 
