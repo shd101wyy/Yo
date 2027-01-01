@@ -4399,17 +4399,21 @@ force_pending_trait_impls_for_type_name :: (fn(head : &TypeHead, trait_name : &S
 /// `force_pending_impls_for_type_name` forces none of the type's others, so
 /// this forces those that declare a member of `wanted`, and else the type's
 /// derives, which register whole impls.
-force_pending_supertrait_impls :: (fn(head : &TypeHead, wanted : &TypeValue, ensures(!head.name.is_empty() || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
-  if(head.name.is_empty(), {
+force_pending_supertrait_impls :: (fn(head : &TypeHead, wanted : &TypeValue, ensures(!head.name.is_empty() || !head.builtin.is_empty() || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
+  // A built-in type is named by what it is written with, and not all of its
+  // impls are forced (`force_pending_impls_for_type_name`).
+  is_builtin := head.name.is_empty();
+  if(is_builtin && head.builtin.is_empty(), {
     return(PendingImplOutcome.NoneForced);
   });
-  (outcome : PendingImplOutcome) = force_pending_impls_for_type_name(head, Option(String).None);
+  by_name := TypeHead(name : if(is_builtin, head.builtin.clone(), head.name.clone()), module : if(is_builtin, .None, head.module.clone()), builtin : head.builtin.clone());
+  (outcome : PendingImplOutcome) = if(is_builtin, PendingImplOutcome.NoneForced, force_pending_impls_for_type_name(&by_name, Option(String).None));
   labels := match(wanted, Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
   (i : usize) = usize(0);
   while((i < labels.len()) && match(&outcome, .NoneForced => true, _ => false), i = (i + usize(1)), {
-    outcome = _force_pending_impls_pass(head, Option(String).Some(labels(i).clone()), false, Option(String).None);
+    outcome = _force_pending_impls_pass(&by_name, Option(String).Some(labels(i).clone()), false, Option(String).None);
   });
-  match(&outcome, .NoneForced => _force_pending_impls_pass(head, Option(String).None, true, Option(String).None), _ => outcome)
+  match(&outcome, .NoneForced => if(is_builtin, outcome, _force_pending_impls_pass(&by_name, Option(String).None, true, Option(String).None)), _ => outcome)
 });
 /// `force_pending_trait_impls_for_type_name` for a check that runs once the
 /// impl in flight is registered whole: an impl of its own type further down
