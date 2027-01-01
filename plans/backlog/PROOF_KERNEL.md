@@ -1366,3 +1366,23 @@ feeds.
 What does not delay v0.2.95 to v0.2.99: KY and KS write no YIR and no lowering record (LOWERED_IR's Z4); YC is
 record fields and one validator rule, in the lane that already owns those files; KD touches the commands only to
 add a line where the `unchecked` count is printed. When build slots are short the campaign's order stands.
+
+### 11.10 Where the kernel and the search stand, and what comes next (2027-01-01)
+
+Written when the work paused at v0.3.0. Done: the kernel (K0 to K2), the obligations and the report (KS, KY, KR), K3's two corpora on one machine.
+KE has its own row in §11.2. What is next, in order. The releases are §11.2's and [`SERIES_0_3`](SERIES_0_3.md)'s.
+
+| # | Next | Where it stands | The first step | Target |
+| --- | --- | --- | --- | --- |
+| 1 | **Facts for the walk**: loops, then memory after a write and raw pointers, then bodies of callees (§11.8, rows 3a to 3c) | Measured: of 1,349 open checks of std, 1,307 do not follow from what the prover is told. `scripts/kernel-trial/ceiling/run.sh` counts again | the shape of §11.8's `BigNat.add`: a list indexed in a loop that writes elsewhere | from v0.3.1 |
+| 2 | **Values that break a check** (§11.2, `PROOF_KERNEL.breaking-values`) | Decided, not built. Part 1, the obligation's hash in the JSON report, is in v0.2.99 | find out whether the source's names of the variables reach the obligation | v0.3.1 |
+| 3 | **K3's rest**: a nightly job over core and Mathlib, and the entry in the arena | Mathlib is accepted ([`KERNEL_LEAN_CORE_TRIAL`](KERNEL_LEAN_CORE_TRIAL.md) §5). No job repeats it | a runner: the exporter needs 13.6 GB, the kernel 5.5 GB, the file 6.7 GB of disk, one after the other. §10's step 2 asks Mathlib's cache server every night, so read its terms and ask its operators first. The entry in the arena is public and needs the maintainer's word | v0.3.4 |
+| 4 | **Pass 4, bit-vectors by SAT** (§11.8) | The checker for a kernel exists with its proof (`scripts/kernel-trial/lrat/Rup.lean`) and is fast enough | the function in Lean that turns an obligation into clauses, with its proof. Row 1 comes before it (`PROOF_KERNEL.facts-before-passes`): today it is worth at most 42 checks of std | v0.3.2 |
+| 5 | **A faster kernel** (`KERNEL_LEAN_CORE_TRIAL` §6) | The large gains are in. Left: contracts that are proved and erased (up to 23%), a substitution that waits, threads | erase first, when KE has landed: it needs no change of the kernel | none set |
+
+**What is known to be open in the kernel itself:**
+
+- A long string literal whose bytes a proof asks for can end in the limit on depth, which is "not judged". Nothing checked so far needs it, Mathlib included.
+- Nothing proves that the kernel is right. Its evidence is the arena's suite, the altered exports and mistakes planted on purpose. A change to
+  `src/kernel` runs the first two again, with 0 wrong, before it lands (`scripts/kernel-arena.py`, `scripts/kernel-mutants.py`). The planted
+  mistakes are listed in #3028, #3103 and #3104; they were built in by hand, and no script in the tree repeats them.
