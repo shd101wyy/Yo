@@ -5594,7 +5594,14 @@ requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) ->
 /// predicate or its message mentions something verification-only. It is one check:
 /// no part of it runs then.
 why_assert_cannot_run :: (fn(call : &AstExpr, table : &ExprInfoTable, ensures(!ast_expr_is_atom(call) || why.is_none())) -> (why : Option(String)))(
-  match(call, Rc(.FnCall(_, _, Rc(args), _, _)) => args.iter().find_map({ table }(a) => _why_unrun(a, table, true)), Rc(.Atom(..)) => .None)
+  match(
+    call,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      for(args, a => match(_why_unrun(a, table, true), .Some(why) => return(.Some(why)), .None => ()));
+      .None
+    },
+    Rc(.Atom(..)) => .None
+  )
 );
 /// E0956 for the first of `requires_exprs` that carries a message and cannot
 /// run (`checkable`, empty for a `lemma` or a law, which never does): nothing
