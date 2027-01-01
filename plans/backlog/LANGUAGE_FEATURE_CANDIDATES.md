@@ -71,7 +71,12 @@ answered with workload examples before an API is chosen.
 
 ## 2. A portable SIMD layer — `std/simd`
 
-> **Waits for one code generator** (maintainer, 2026-12-28; registry:
+> **Scheduled 2027-01-01 in theme 5 of [`SERIES_0_3`](SERIES_0_3.md), after the range pass**
+> ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B3; registry: `VERDICTS-142.simd`). The first step is one kernel of std, measured
+> against clang's own vectors; `f16` is two conversions and no type, and vector and matrix math is a package's.
+> The wait below ended with v0.2.99.
+>
+> **Waited for one code generator** (maintainer, 2026-12-28; registry:
 > `LANGUAGE_FEATURE_CANDIDATES.simd-waits`): no work on `std/simd`, a library
 > version included, before v0.2.99 deletes the old C emitter, so that a vector
 > type is lowered once, into YIR. The four riders MJ27 to MJ30

@@ -144,8 +144,8 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
 - 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
   浮点类型都会被拒绝。
 - 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
-  可以通过。函数指针必须完全匹配，而接受 `const` 指针的 C 回调（如 `qsort` 的）没有 Yo 写法：
-  绑定你自己头文件中的一个包装函数，让它的回调接受 `void *`。
+  可以通过。函数指针必须完全匹配：接受 `const` 指针的 C 回调
+  要用写明 `const` 的 `c_type` 来声明（见[下文](#带-const-参数的回调)）。
 - 被采纳结构体的位域可以读取（`f.high`）、写入（`f.high = v`），也可以用 `&f.high` 借给不保留引用的
   调用，该调用得到的是一份副本。位域没有地址，因此 `&mut f.high` 以及被保留的 `&f.high` 是错误
   E0968：请修改你自己的变量，再把它写回。位域比它的 Yo 类型窄时，gcc 会拒绝编译该结构体（E0638），
@@ -159,6 +159,28 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
     _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
   );
   ```
+
+### 带 `const` 参数的回调
+
+在 C 中，`int (*)(const void *, const void *)` 与 `int (*)(void *, void *)` 是两个不同的类型。用 `c_type` 为
+`const` 类型命名，再指向它：
+
+```yo
+{ const_void, qsort } :: c_include(
+  "<stdlib.h>",
+  const_void : c_type("const void"),
+  qsort : (fn(base : *void, n : usize, size : usize, compare : (fn(a : *const_void, b : *const_void) -> i32)) -> unit)
+);
+
+ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
+  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  x := unsafe((*i32)(a).*);
+  y := unsafe((*i32)(b).*);
+  cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
+});
+```
+
+同样，`c_type("const uint8_t")` 是 `const uint8_t *` 所指的类型。
 
 检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
 未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
