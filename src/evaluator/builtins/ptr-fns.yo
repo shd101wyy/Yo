@@ -1232,7 +1232,18 @@ evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, c
     Rc(.Atom(..)) => return(.Ok(Rc.clone(expr.*)))
   );
   l_gout := ArrayList(AstExpr).new();
+  // The position takes the lend, and its operand is the place behind it: with
+  // `&mut T` expected there, `h.r.*` would read as the reference in `h.r`.
+  l_expected := ctx.expected_type.clone();
+  match(
+    &l_expected,
+    .Some(l_et) => if(t_slot_is_borrow(&l_et.ty), {
+      ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : t_slot_pointee(&l_et.ty), env : Rc.clone(l_et.env)));
+    }),
+    .None => ()
+  );
   l_gerr := evaluate_expression_guarded(&operand, env, ctx, &mut l_gout);
+  ctx.expected_type = l_expected;
   match(l_gerr, .Some(l_ge) => return(.Err(l_ge)), .None => ());
   evaluated := match(l_gout.get(usize(0)).cloned(), .Some(g) => g, .None => make_err_expr());
   info := match(
