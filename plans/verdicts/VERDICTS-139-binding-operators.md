@@ -182,12 +182,12 @@ Counted at `253790f0e2`. "Prose" is inline code in Markdown outside fenced block
 | Code | Raised for | Text | Repair |
 | --- | --- | --- | --- |
 | **E0645** | an argument of an applied trait that is `Label := T`, `Label = T`, `Label == T`, or `Label : T` where no `impl` is being read | "An associated type is fixed with `::`: write `Iterator(Item :: i32)`. `Item : i32` gives the member in an `impl`, and `:=` makes a run-time binding." | the operator becomes `::` |
-| **E0645** | `Label :: v` where `Label` is a member that is no associated type (today "Field "next" is not an associated type…"), and an impl entry whose head is an applied trait, `impl(T, Tr(Item :: X)(…))` | "`next` is not an associated type of `Iterator`: only an associated type is fixed in an applied trait." / "An `impl` gives an associated type as a member: `Tr(Item : X, …)`." | none / `Tr(Item : X, …)` |
+| **E0645** | `Label :: v` where `Label` is a member that is no associated type (today "Field "next" is not an associated type…") | "`next` is not an associated type of `Iterator`: only an associated type is fixed in an applied trait." | none |
 | **E0646** | `name := v`, `name = v`, `name :: v` in `trait(...)` | "A trait declares its members and gives none a value: "name" has one." | deletes a member named `id`; none otherwise |
 | **E0646** | `name ?= v` without a type, `(Item : Type) ?= T` on an associated type, a constant's default that names `Self` | says which, and the form that is accepted | none |
 | **E0647** | `(x : T) := v`, `(x : T) :: v`, struct `(tag : T) :: v`, struct `tag := v` | "A typed binding is written `(x : T) = v`, and a typed compile-time one `(comptime(x) : T) = v`; `:=` and `::` take the type from the value." | the operator, and `comptime(...)` where it is needed |
 | **E0009** | `comptime(x) :: v`, `comptime(mut(x)) :: v` | "`comptime(x) :: v` is spelled `x :: v`." | `x :: v`, `mut(x) :: v` |
-| E0640 (exists) | `::`, `:=`, `=`, `?=` in an `impl` or an impl entry | unchanged | unchanged |
+| E0640 (exists) | `::`, `:=`, `=`, `?=` in an `impl`, in an impl entry, or in the head of one, `impl(T, Tr(Item :: X)(…))` | unchanged | unchanged |
 | E1104 (exists) | `:=` in a body that returns a compile-time value | unchanged | unchanged |
 
 `yo explain E0645` shows the three lines "declares, gives, fixes" of §2. The messages of rows 1, 4 and 26 of §2

@@ -131,7 +131,7 @@ not rewritten.
 
 `yo fix <path>... --generic-bounds` writes the bounds error E0634 asks for
 (below). Each site names its binder and, when one trait provides the use, the
-bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
+bound: `x + y` is `Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
 `x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
 a `where(...)` of its own on the `fn(...)` or `impl(...)` that declares the
 binder (after the last one there, else before the contract clauses of a

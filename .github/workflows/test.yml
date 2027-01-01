@@ -1559,6 +1559,20 @@ jobs:
           name: yo-stage1
       - name: Make the candidate executable
         run: chmod +x yo-stage1
+      # `yo check ./std`, `yo check ./src` and the suites read nothing under
+      # scripts/bench, and a benchmark is run by hand: without this one goes
+      # stale unseen. Compiled, not run, and without a C compiler.
+      - name: Every program under scripts/bench compiles
+        run: |
+          set -uo pipefail
+          programs=$(git ls-files 'scripts/bench/*.yo')
+          [ -n "$programs" ] || { echo "::error::no program found under scripts/bench"; exit 1; }
+          failed=0
+          for f in $programs; do
+            echo "== $f"
+            ./yo-stage1 compile "$f" --std-path ./std --skip-c-compiler -o /tmp/bench-check || failed=1
+          done
+          exit $failed
       - name: Run the I/O budgets (uring + epoll)
         run: |
           YO="$PWD/yo-stage1" YO_STD="$PWD/std" bash scripts/io-budget-check.sh

@@ -231,8 +231,8 @@ import("std/fmt");
 { EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
-{ TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, reference_field_read_is_place, is_reference_deref_site, note_reference_read, is_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
+{ TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ expects_a_reference, is_result_chain_node, result_chain_leaves_into, reject_reference_field_without_deref, projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, reference_field_read_is_place, is_reference_deref_site, note_reference_read, is_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -1592,6 +1592,39 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
     .None => ()
   );
 });
+/// E0901 where the value of a block, an arm or `the(T, e)` is a bare `h.r` whose
+/// field holds a `&mut` reference and the position takes a reference: the value
+/// would be a second copy of it (issues/fixed/2027-01-01-a-mut-reference-is-copied-out-of-a-field-through-a-block.md).
+_reject_mut_reference_field_at_a_tail :: (fn(expr : &AstExpr, ctx : &EvalContext, ensures(raised.is_ok() || !ast_expr_is_atom(expr))) -> (raised : Result(unit, AnyError)))({
+  (chain : AstExpr) = match(
+    expr,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
+      (expects_a_reference(ctx) && is_result_chain_node(expr)) => expr.clone(),
+      // Its type stands in it, whatever the position takes.
+      ast_expr_is_fn_call_of(expr, BF_THE, Option(usize).Some(usize(2))) => match(parts.get(usize(1)), .Some(value) => value.clone(), .None => return(.Ok(()))),
+      true => return(.Ok(()))
+    ),
+    Rc(.Atom(..)) => return(.Ok(()))
+  );
+  mut(leaves) := ArrayList(AstExpr).new();
+  result_chain_leaves_into(&chain, &mut leaves, true, ctx);
+  (i : usize) = usize(0);
+  while(i < leaves.len(), i = (i + usize(1)), {
+    leaf := leaves(i).clone();
+    match(
+      (leaf.clone(), reference_field_read_type(ast_expr_id(&leaf)), expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf))),
+      (Rc(.FnCall(_, _, Rc(parts), _, _)), .Some(held), .Some(info)) => match(
+        parts.get(usize(1)),
+        .Some(label) => if(t_slot_is_mut_ref(&held) && !is_reference_deref_site(&ast_expr_token(label)) && !reference_field_read_is_place(ast_expr_id(&leaf), &info.ty()), {
+          try(reject_reference_field_without_deref(&ast_place_text(&leaf), &ast_expr_token(label).*.value.*, &held, &ast_expr_token(label), ctx));
+        }),
+        .None => ()
+      ),
+      _ => ()
+    );
+  });
+  .Ok(())
+});
 _evaluate_expression_raw_wrapper :: (
   fn(
     expr : &AstExpr,
@@ -1621,6 +1654,7 @@ _evaluate_expression_raw_wrapper :: (
   result := try(_evaluate_expression(expr, env, ctx));
   _bridge_expr_info(expr, &result, ctx);
   _projection_result_as_reference(expr, &result, ctx);
+  try(_reject_mut_reference_field_at_a_tail(expr, ctx));
   match(
     &ctx.expected_type,
     .Some(slot_et) => try(adopt_comptime_slot_type(&result, &slot_et.ty, ctx)),

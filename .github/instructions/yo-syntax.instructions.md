@@ -810,7 +810,7 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
   over a cursor struct holding `&(C, p)`.
 - `for(x, arr, { body })` (3 arguments) is not valid source.
 - **A function that returns an iterator writes a `gen` block**, not a cursor struct and an impl:
-  `f :: (fn(xs : &ArrayList(T)) -> Impl(Iterator(Item := &T)))(gen({ xs }() => { for(xs, x => { yield(x); }); }))`.
+  `f :: (fn(xs : &ArrayList(T)) -> Impl(Iterator(Item :: &T)))(gen({ xs }() => { for(xs, x => { yield(x); }); }))`.
   The closure has no parameter (a capture list brings values in); `yield(v)` hands out an item; `return()` or
   the body's end finishes it. Its type has no name, so an `IntoIterator` impl (which names `IntoIter`) still
   needs a cursor struct. A recursive generator boxes its call; one that borrows keeps an explicit stack
@@ -1016,8 +1016,8 @@ io.async(e => { w := i32(5); w }) // CORRECT — name the `Io` parameter
 - An unsized type by value is E0619; `unsize(a)` of a value and `dyn(v)` of a plain value are E0620.
 - `generic(T : ?Sized)` opts a generic in; a trait's associated type opts in the same way
   (`Target : ?Sized`; `Self.Target` then lives only behind a pointer).
-- A `Dyn` spells the associated types its calls need: `Dyn(Iterator(Item := i32))`,
-  `Dyn(Coroutine(i64)(Yield := i64, Return := i64))`. A member whose signature names one the `Dyn` leaves
+- A `Dyn` spells the associated types its calls need: `Dyn(Iterator(Item :: i32))`,
+  `Dyn(Coroutine(i64)(Yield :: i64, Return :: i64))`. A member whose signature names one the `Dyn` leaves
   unbound (`next` under `Dyn(Iterator)`) has no vtable slot; calling it is E0614.
 - A box forwards `Iterator` and `Coroutine(R)` (`b.next()`, `b.resume(x)`, `for(b, …)`), the payload a
   `Dyn` too.
@@ -1042,7 +1042,7 @@ as a value (`ArrayList(i32).new`) is not emitted yet
 
 - `<:` is the bound operator, read *implements*: `L <: R` says type `L` implements trait `R`. `L` is a
   binder, `Self`, a projection `Self.X` or an application `F(A)`; `R` is a trait, an applied trait (`Eq(T)`,
-  `Iterator(Item := A)`), a grouped `(Fn(x : A) -> B)`, `!Tr`, or in `where` a tuple `(A, B)`. Yo has no
+  `Iterator(Item :: A)`), a grouped `(Fn(x : A) -> B)`, `!Tr`, or in `where` a tuple `(A, B)`. Yo has no
   subtyping: `<:` never relates two types or two traits.
 - It is written in the `where(...)` of a function, a type constructor, a `trait(...)` (supertraits,
   associated-type bounds), an `impl` (on its own `generic(...)` binders only) and a `derive`; and as the
@@ -1070,11 +1070,11 @@ as a value (`ArrayList(i32).new`) is not emitted yet
   constructor's around it, an outer function's): E0412.
 - A kind-annotated binder is inferred from an instantiation: `x : F(A)` given `Option(i32)` binds `F = Option`,
   `A = i32`.
-- `where(I <: Iterator(Item := A))` binds `A` from the argument's impl; `J` in `F <: (Fn(item : A) -> J)`
+- `where(I <: Iterator(Item :: A))` binds `A` from the argument's impl; `J` in `F <: (Fn(item : A) -> J)`
   comes from the closure's body; `Dyn(Fn(x : A) -> B)` parameters infer `A`/`B` too.
 - **An associated-type binding on a parameterised trait is written after the application**:
-  `where(Self <: Iterator(Item := A))` binds on a bare trait name; for a trait constructor, apply, then bind:
-  `where(T <: Add(T)(Output := T))`. One application, `where(T <: Add(T, Output := T))`, is E0603 (`Add(Rhs)`
+  `where(Self <: Iterator(Item :: A))` binds on a bare trait name; for a trait constructor, apply, then bind:
+  `where(T <: Add(T)(Output :: T))`. One application, `where(T <: Add(T, Output :: T))`, is E0603 (`Add(Rhs)`
   takes one argument). The plain bound (`where(T <: (Add(T), Default))`) lets specialization resolve `Output`.
 
 ### Calling a method through its type: `T.m(x)`

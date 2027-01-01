@@ -77,7 +77,7 @@ Five sets of 2026-12-26 are about what a value of another type holds, or gives o
 
 - `gen-item-*` and `generator-item-outlives-the-list`: a generator's item is a borrow that its caller keeps while the
   body goes on. Handing out the same place twice is refused, two elements or two fields are accepted (`-pos`).
-- `opaque-iterator-item-outlives-*`: an item of an iterator behind an `Impl(Iterator(Item := &T))` holds what the
+- `opaque-iterator-item-outlives-*`: an item of an iterator behind an `Impl(Iterator(Item :: &T))` holds what the
   iterator holds and never the borrow that `next` is called with, so it outlives the iterator (`-pos`) and not the list.
   An impl whose item borrows its receiver is refused itself (`impl-item-reborrows-the-receiver`).
 - `rc-across-await-*`, `arc-across-await-thread-pos` and `global-across-await`: a borrow of what a counted cell holds

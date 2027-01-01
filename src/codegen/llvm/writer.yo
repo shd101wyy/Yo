@@ -28,7 +28,8 @@
 //!
 //! **Linkage.** Every function, defined or declared, and every `extern_data`
 //! object has external linkage and default visibility, as the prototypes of
-//! the C chunks have, so an IR chunk and a C chunk call each other by name. A
+//! the C chunks have, so an IR chunk and a C chunk call each other by name;
+//! what a library has for itself is hidden (`hide_symbols`). A
 //! declaration also links against a helper that chunk 0 defines with hidden
 //! visibility. Only the objects of `bytes_data` and
 //! `object_data` are private to their file.
@@ -272,7 +273,7 @@ BodyRow :: struct(first_param : u32, allocas : Rows, variables : Rows, blocks : 
 derive(BodyRow, Copy, Clone);
 /// A function: a declaration until `end_fn` gives it a body. `described` is its
 /// `MetaRow.Function`. The source of the body is in the Yo module `module`.
-FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String);
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String, hidden : bool);
 derive(FnRow, Clone);
 // ---------------------------------------------------------------------------
 // Helpers of the checks
@@ -648,7 +649,7 @@ impl(
       .None => {
         f := IrFn(id : u32(self.fns.len()));
         address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
-        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new()));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new(), hidden : false));
         self.symbols.insert(String.from(name), Symbol.Fn(f));
         f
       }
@@ -726,6 +727,15 @@ impl(
     self.data(usize(row)) = DataRow.Extern(String.from(name));
     self.symbols.insert(String.from(name), Symbol.Data(v));
   }),
+  /// A library keeps each function that `names` has for itself.
+  hide_symbols : (fn(self : &mut Self, names : &HashMap(String, String), ensures(self.fns.len() == old(self.fns.len()))) -> unit)(
+    for(
+      self.fns.indices(),
+      i => if(names.contains_key(&self.fns(i).name), {
+        self.fns(i).hidden = true;
+      })
+    )
+  ),
   /// Give each symbol the name that `names` has for it, and leave one it does
   /// not have as it is.
   rename_symbols : (fn(self : &mut Self, names : &HashMap(String, String), ensures(self.symbols.len() == old(self.symbols.len()))) -> unit)({

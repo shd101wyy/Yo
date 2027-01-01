@@ -447,7 +447,7 @@ once, by `relate`. There is no table of "what a payload holds".
   everything as before. Rows: `element-origin-behind-a-pointer-enumerate-pos`, `review/adapters-of-adapters-item{,-pos}`,
   `review/enumerate-item-reference-outlives-the-list`.
 - **A type variable that stands in the bounds alone (added 2026-12-29)**: the `A` of `fold(self : I, init : Acc, f : F,
-  where(I <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) -> Acc)))`. It is a variable of the signature as the
+  where(I <: Iterator(Item :: A), F <: (FnMut(acc : Acc, item : A) -> Acc)))`. It is a variable of the signature as the
   others are (`_variables_of_signature`, `relate.yo`), with the type that the call binds it to. No parameter has a
   position of it, so what flows into it flows on to what it flows into (`_flow_through`), and the item that the callee
   gives to `f` holds what the bounds say an `A` holds (`_hold_by_bounds`, `derive.yo`). A result of a function bound also
@@ -471,7 +471,7 @@ once, by `relate`. There is no table of "what a payload holds".
   bound writes, and of the `where` of an impl. In a `Dyn` it goes for a named origin of the trait's arguments also, since a
   `Dyn` does not say what its arguments hold: that is coarse, and refuses right programs until positions of `Dyn(Tr(A))` are
   carried. Rows: `static-of-a-bound-*`, `any-of-a-bound-*`, `static-trait-argument-*`.
-- **An associated type that a bound says, both ways (added 2026-12-29)**: with `where(S <: Bag(Item := T))` a `T` holds what `S` does. Where a
+- **An associated type that a bound says, both ways (added 2026-12-29)**: with `where(S <: Bag(Item :: T))` a `T` holds what `S` does. Where a
   member of `Bag` takes a `Self.Item`, `S` holds what `T` does as well (`taken_associated`, `loans/relate.yo`). Rows:
   `associated-type-of-a-bound-*`.
 - **An origin of the signature that a bound names (added 2026-12-30)**: with `where(S <: Sink(Option(&(str, q))))` a member takes what has the origin `q`, and may keep it

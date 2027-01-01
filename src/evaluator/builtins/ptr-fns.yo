@@ -37,10 +37,10 @@
   ValueCell,
   value_cell_new
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, t_slot_origin_names, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, t_refine_inner, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, t_slot_origin_names, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root, reject_write_through_shared_reference_field, is_reference_deref_site } :: import("../utils.yo");
 { _field_own_type } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error, in_unsafe_region } :: import("../memory-safety.yo");
@@ -592,6 +592,20 @@ _reject_raw_pointer_result :: (fn(e : &AstExpr, ctx : &EvalContext) -> Result(un
     _ => .Ok(())
   )
 );
+/// The place whose references a write at `place` goes through: `x` for the bare
+/// read `x.v` of a field that holds a reference, which lends the slot itself
+/// (`&mut x.v` as a `&mut T` with `T := &U`), and `place` for any other.
+_place_behind_slot :: (fn(place : &AstExpr, ensures(!ast_expr_is_atom(place) || ast_expr_is_atom(&r))) -> (r : AstExpr))(
+  match(
+    place,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => match(
+      (parts.get(usize(0)), parts.get(usize(1))),
+      (.Some(object), .Some(label)) => if(reference_field_read_type(ast_expr_id(place)).is_some() && !is_reference_deref_site(&ast_expr_token(label)), object.clone(), place.clone()),
+      _ => place.clone()
+    ),
+    Rc(.Atom(..)) => place.clone()
+  )
+);
 evaluate_address_call :: (
   fn(
     expr : &AstExpr,
@@ -816,6 +830,10 @@ evaluate_address_call :: (
     .Some(pt_mut) => match(_projection_mode_error(&eval_arg, pt_mut, env, ctx), .Some(why) => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), &why))))), .None => ()),
     .None => ()
   );
+  // A `&mut` result is a place the caller writes.
+  if(match(_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => false)), {
+    try(reject_write_through_shared_reference_field(&_place_behind_slot(&place_arg), &ast_expr_token(&arg_expr), false, ctx));
+  });
   // E0921: a `&T` parameter is passed as a copy (decision 34), so its
   // address — or a place inside it — is the callee's copy, not the caller's
   // place, and dangles once the call returns. Exempt: a projection's result
@@ -1006,7 +1024,18 @@ evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, c
     Rc(.Atom(..)) => return(.Ok(Rc.clone(expr.*)))
   );
   l_gout := ArrayList(AstExpr).new();
+  // The position takes the lend, and its operand is the place behind it: with
+  // `&mut T` expected there, `h.r.*` would read as the reference in `h.r`.
+  l_expected := ctx.expected_type.clone();
+  match(
+    &l_expected,
+    .Some(l_et) => if(t_slot_is_borrow(&l_et.ty), {
+      ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : t_slot_pointee(&l_et.ty), env : Rc.clone(l_et.env)));
+    }),
+    .None => ()
+  );
   l_gerr := evaluate_expression_guarded(&operand, env, ctx, &mut l_gout);
+  ctx.expected_type = l_expected;
   match(l_gerr, .Some(l_ge) => return(.Err(l_ge)), .None => ());
   evaluated := match(l_gout.get(usize(0)).cloned(), .Some(g) => g, .None => make_err_expr());
   info := match(

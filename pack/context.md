@@ -60,14 +60,14 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- A function is `name :: (fn(a : A) -> R)(body);`: the type, then the body.
-  `::` binds at compile time, `:=` at run time; module-level `::`, `impl` and
-  `derive` are order-independent. Only `export`ed names leave a module;
-  `main` returns `unit` and is exported.
+- A function is `name :: (fn(a : A) -> R)(body);`: type, then body.
+  `::` binds at compile time, also in `Iterator(Item :: i32)`, and `:=` at run
+  time; module-level `::`, `impl` and `derive` take any order. Only exported
+  names leave a module; `main` returns `unit`, exported.
 - A parameter default is `(k : T) ?= v` (`--doc FUNCTIONS`).
-- Parenthesize wherever two different operators meet, including the right side
+- Parenthesize where different operators meet, also the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
-  `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
+  `.Some(q) => (q != u8(0))`), else E0003. The operator set is closed:
   `**x` is two `*`s (a power is `x.pow(n)`). No compound assignment: `x += 1`
   is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
@@ -493,10 +493,10 @@ export(main);
 
 ## Suspendable bodies: `gen` and `coro`
 
-- `gen({ caps }() => body)` is `Impl(Iterator(Item := Y))`: `for`, `next`,
+- `gen({ caps }() => body)` is `Impl(Iterator(Item :: Y))`: `for`, `next`,
   adapters. `yield(v)` hands `v` out; no parameter, no `return(v)` (E0943).
 - `coro((first : R) => { x := yield(v); .. })` is a
-  `Coroutine(R)(Yield := Y, Return := T)`. `c.resume(arg)` answers
+  `Coroutine(R)(Yield :: Y, Return :: T)`. `c.resume(arg)` answers
   `.Yielded(v)` or `.Complete(r)`; `first` takes the first argument,
   `yield(v)` the next. `return(v)` or a failed `try` completes it; resuming
   then panics. Park one as `Option(type_of(c))`.

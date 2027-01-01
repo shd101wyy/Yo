@@ -44,10 +44,10 @@
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
+{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { bump_type_walk_epoch, note_type_fact_missing, type_fact_added, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
-{ is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_reference_enum_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_weak_handle_type, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type } :: import("./guards.yo");
+{ is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type } :: import("./guards.yo");
 { Token } :: import("../token.yo");
 { Abi, Arch, Os, TargetInfo, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
@@ -1175,7 +1175,7 @@ OpaqueLends :: enum(
   /// generic body, `pop`, an iterator's `next`).
   Never,
   /// Only an instance whose type argument borrows: `wrap : fn(generic(I : Type),
-  /// it : I) -> Impl(Iterator(Item := i32))`.
+  /// it : I) -> Impl(Iterator(Item :: i32))`.
   AtSomeInstance,
   /// A parameter takes a reference.
   Always
@@ -1317,7 +1317,7 @@ note_opaque_result_origins :: (fn(results : &ArrayList(TypeValue), given : &Arra
 });
 /// The opaque value types `t` holds, into `out`. With `in_bounds`, also those a
 /// bound names: `Impl(Num)` of a closure `Impl(Fn(x : i32) -> Impl(Num))` or of
-/// an `Impl(Iterator(Item := Impl(Num)))`.
+/// an `Impl(Iterator(Item :: Impl(Num)))`.
 _opaque_types_in :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList(TypeValue), met : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   if((depth > TYPE_WALK_MAX_DEPTH) || !first_type_visit(met, t), {
     return(());
@@ -5026,7 +5026,7 @@ is_bound_closure_identity :: (fn(t : &TypeValue) -> bool)(
   )
 );
 /// An opaque VALUE type: a bound closure identity whose bounds name no `Fn`
-/// trait, i.e. an `Impl(Iterator(Item := i32))` result. It is a type of its
+/// trait, i.e. an `Impl(Iterator(Item :: i32))` result. It is a type of its
 /// own, known by its bounds, so a blanket impl is matched against it and a
 /// where clause over it is judged like a concrete type's. A function-typed
 /// one (a closure's `Impl(Fn(...))`) is called, not method-dispatched, and
@@ -6163,7 +6163,8 @@ _type_exposes_raw_pointer :: (
     seen : &mut HashSet(String),
     depth : usize,
     // `seen` only grows; nothing is exposed at depth 0.
-    ensures(seen.len() >= old(seen.len()), !r || (depth > usize(0)))
+    ensures(seen.len() >= old(seen.len())),
+    ensures(!r || (depth > usize(0)))
   ) -> (r : bool)
 )({
   if(depth == usize(0), {
@@ -6337,7 +6338,7 @@ dyn_member_is_method :: (fn(member_ty : &TypeValue) -> bool)(
 /// as a `Dyn` lists it, leaves unbound, in the trait's declaration order:
 /// `Yield` and `Return` in `resume`'s `-> CoroutineState(Self.Yield,
 /// Self.Return)` under `Dyn(Coroutine(i64))`, none under
-/// `Dyn(Coroutine(i64)(Yield := i64, Return := i64))`. A member names an
+/// `Dyn(Coroutine(i64)(Yield :: i64, Return :: i64))`. A member names an
 /// associated type by the trait's own variable, a `SomeT` named by the label
 /// at `Self`'s level (`trait_member_type_under_bindings`).
 dyn_member_unbound_assoc_types :: (fn(trait_ty : &TypeValue, member_ty : &TypeValue) -> ArrayList(String))({

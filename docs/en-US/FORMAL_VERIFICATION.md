@@ -586,7 +586,7 @@ the parameters the generator captures as themselves, and anything else through
 
 ```yo
 below :: (
-  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item :: i32)))
 )(
   gen({ limit }() => {
     mut(i) := i32(0);
@@ -630,7 +630,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -924,6 +924,23 @@ stop it. Where a `panic` stands because the place cannot be reached, write
 A proof is about one call in one thread. The prover takes nothing for granted about a value
 that another thread may write, such as an atomic or what a `Mutex` guards, and it believes
 nothing of a C function's result. State what you need there as a check that runs.
+
+A proof takes almost nothing from `unsafe(...)` code on trust about names. Such code may keep a pointer in a private
+field or a global, make two `&mut` of one place, or copy a `&mut` out of memory and write through it later: after
+a call that may do so, the prover knows nothing of any place whose address was ever taken. An allocator is such code: one that is given as
+`alloc : .Some(a)`, or the root module's `global_allocator`, runs at each creation and at each release of a block. So are
+the initializer of a `thread_local`, which runs at the first use on each thread, and a name of a C header, which may be a macro. A proof does rest
+on five promises that every `unsafe(...)` makes, and so does each C function and each `asm` it calls. Where one is broken, a
+`proved` line can be wrong:
+
+- it writes only memory that is alive, and inside the value or the block that the pointer was made for. A local that has
+  gone out of scope is not alive, and neither is a block that was freed. A `::` constant is never written;
+- a value it makes is a value of its type: a `bool` is `true` or `false`, an enum is one of its variants, a reference points at
+  a value of its type, a slice has as many elements as it says, and what a `Box` or an `Rc` owns is a block of the heap;
+- it writes nothing that another thread reads or writes at the same time, unless an atomic or a lock orders the two;
+- a signal handler writes nothing that the code it interrupts keeps, except through an atomic;
+- while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`
+  ([Memory safety](MEMORY_SAFETY.md)). This is the one promise about names. Code without `unsafe(...)` cannot break it.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a

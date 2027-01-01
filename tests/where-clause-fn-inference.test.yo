@@ -1,6 +1,6 @@
 //! Regression tests for where-clause associated-type inference.
 //!
-//! When a function has `where(Self <: Iterator(Item := A))` and
+//! When a function has `where(Self <: Iterator(Item :: A))` and
 //! `where(F <: Fn(a : A) -> B)`, and Self / F are bound to concrete types at
 //! the call site, the associated-type SomeTypes (A, B) inside the
 //! where-clauses must be unified and bound to concrete types as well —
@@ -37,7 +37,7 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (Fn(a : &A) -> B))
     ) -> LocalMapIter(Self, A, B, F)
   )(
@@ -90,7 +90,7 @@ __WbInto :: trait(
   Item : Type,
   IntoIter : Type,
   wb_into : (fn(self : &Self) -> Self.IntoIter),
-  where(Self.IntoIter <: Iterator(Item := Self.Item))
+  where(Self.IntoIter <: Iterator(Item :: Self.Item))
 );
 impl(
   generic(T : Type),
@@ -113,7 +113,7 @@ impl(
   )
 );
 __wb_sum :: (
-  fn(generic(C : Type), c : C, where(C <: __WbInto(Item := i32))) -> i32
+  fn(generic(C : Type), c : C, where(C <: __WbInto(Item :: i32))) -> i32
 )(
   c.wb_into().fold(i32(0), (acc, x) => (acc + x))
 );
@@ -357,7 +357,7 @@ impl(i64, _SsSame(i64)(same : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.* == rh
 impl(i64, _SsSameSelf());
 _ss_same :: (fn(generic(T : Type), a : &T, b : &T, where(T <: _SsSameSelf)) -> bool)(a.same(b));
 // The prelude's parameterized operator traits as supertraits.
-_SsNumber :: trait(where(Self <: (Eq(Self), Ord(Self), Add(Self)(Output := Self))));
+_SsNumber :: trait(where(Self <: (Eq(Self), Ord(Self), Add(Self)(Output :: Self))));
 _SsN :: struct(v : i32);
 derive(_SsN, Clone, Copy, Eq(_SsN), Ord(_SsN));
 impl(
@@ -375,7 +375,7 @@ _ss_sum_max :: (fn(generic(T : Type), a : T, b : T, where(T <: _SsNumber)) -> bo
 // An associated-type constraint naming `Self` is read at the receiver too,
 // on a trait applied to another type (`Shl(u32)`) and on an unparameterized
 // one (`Neg`).
-_SsShifty :: trait(where(Self <: (Neg(Output := Self), Shl(u32)(Output := Self))));
+_SsShifty :: trait(where(Self <: (Neg(Output :: Self), Shl(u32)(Output :: Self))));
 impl(_SsN, Neg(Output : _SsN, neg : (self -> _SsN(v : (i32(0) - self.v)))));
 impl(_SsN, Shl(u32)(Output : _SsN, (<<) : ((lhs, rhs) -> _SsN(v : (lhs.v * i32(2))))));
 impl(_SsN, _SsShifty());
@@ -394,9 +394,9 @@ comptime_expect_error(impl(_SsR, _SsNumber()), "rhs : _SsR) -> Output)\" from tr
 test("a supertrait clause over a parameterized trait applied to Self", {
   assert(_ss_same(&_SsP(x : i32(1)), &_SsP(x : i32(1))), "_SsP's _SsSame(_SsP) through _SsSameSelf");
   assert(!_ss_same(&i64(1), &i64(2)), "i64's _SsSame(i64) through _SsSameSelf");
-  assert(_ss_sum_max(_SsN(v : i32(1)), _SsN(v : i32(2))), "Eq, Ord and Add(Output := Self) at _SsN");
-  assert(_ss_sum_max(i32(1), i32(2)), "Eq, Ord and Add(Output := Self) at i32");
-  assert(_ss_shift_neg(_SsN(v : i32(3))).v == i32(-6), "Neg(Output := Self) and Shl(u32)(Output := Self) at _SsN");
+  assert(_ss_sum_max(_SsN(v : i32(1)), _SsN(v : i32(2))), "Eq, Ord and Add(Output :: Self) at _SsN");
+  assert(_ss_sum_max(i32(1), i32(2)), "Eq, Ord and Add(Output :: Self) at i32");
+  assert(_ss_shift_neg(_SsN(v : i32(3))).v == i32(-6), "Neg(Output :: Self) and Shl(u32)(Output :: Self) at _SsN");
   comptime_assert(Type.impls(_SsP, _SsSameSelf), "_SsP implements _SsSameSelf");
   comptime_assert(!Type.impls(_SsQ, _SsSameSelf), "_SsQ's _SsSame(i32) is not _SsSame(_SsQ)");
 });
@@ -452,27 +452,27 @@ impl(
     })
   )
 );
-_wc_feed_ias :: (fn(generic(I : Type, A : Type, S : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+_wc_feed_ias :: (fn(generic(I : Type, A : Type, S : Type), it : I, s : &mut S, where(I <: Iterator(Item :: A)), where(S <: _WcSink(A))) -> unit)({
   mut(i) := it;
   match(i.next(), .Some(a) => s.take(a), .None => ());
 });
-_wc_feed_isa :: (fn(generic(I : Type, S : Type, A : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+_wc_feed_isa :: (fn(generic(I : Type, S : Type, A : Type), it : I, s : &mut S, where(I <: Iterator(Item :: A)), where(S <: _WcSink(A))) -> unit)({
   mut(i) := it;
   match(i.next(), .Some(a) => s.take(a), .None => ());
 });
-_wc_feed_ais :: (fn(generic(A : Type, I : Type, S : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+_wc_feed_ais :: (fn(generic(A : Type, I : Type, S : Type), it : I, s : &mut S, where(I <: Iterator(Item :: A)), where(S <: _WcSink(A))) -> unit)({
   mut(i) := it;
   match(i.next(), .Some(a) => s.take(a), .None => ());
 });
-_wc_feed_asi :: (fn(generic(A : Type, S : Type, I : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+_wc_feed_asi :: (fn(generic(A : Type, S : Type, I : Type), it : I, s : &mut S, where(I <: Iterator(Item :: A)), where(S <: _WcSink(A))) -> unit)({
   mut(i) := it;
   match(i.next(), .Some(a) => s.take(a), .None => ());
 });
-_wc_feed_sia :: (fn(generic(S : Type, I : Type, A : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+_wc_feed_sia :: (fn(generic(S : Type, I : Type, A : Type), it : I, s : &mut S, where(I <: Iterator(Item :: A)), where(S <: _WcSink(A))) -> unit)({
   mut(i) := it;
   match(i.next(), .Some(a) => s.take(a), .None => ());
 });
-_wc_feed_sai :: (fn(generic(S : Type, A : Type, I : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+_wc_feed_sai :: (fn(generic(S : Type, A : Type, I : Type), it : I, s : &mut S, where(I <: Iterator(Item :: A)), where(S <: _WcSink(A))) -> unit)({
   mut(i) := it;
   match(i.next(), .Some(a) => s.take(a), .None => ());
 });
