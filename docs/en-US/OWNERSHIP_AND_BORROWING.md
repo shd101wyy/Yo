@@ -617,7 +617,9 @@ then. A few more rules decide liveness:
 
 Assigning through a `&T`, passing it to a `&mut T` parameter, calling a
 `self : &mut Self` method on it, or taking `&mut` of a place under it is
-E0908.
+E0908, whatever the callee does with the place: the signature says `&mut`. So a
+method that only reads takes `self : &Self`. A `&mut` reference behind a `&` (a
+`&mut T` field or element reached through it) is read-only too.
 
 ```yo ignore
 reset :: (fn(p : &Point) -> unit)({

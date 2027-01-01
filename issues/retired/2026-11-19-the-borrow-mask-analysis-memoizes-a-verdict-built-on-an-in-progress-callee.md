@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a memo that should be skipped is kept; no user-visible failure is known, but a borrow-mask verdict computed inside a recursion cycle can be cached from a conservative intermediate
 
-**Status:** OPEN (found 2026-11-19 by the R7 lane's copy-then-write audit; not an R7 regression — develop `939fe7160` has the same code)
+**Status:** retired (v0.2.100): the analysis is deleted, a `&mut` argument needs a writable place whatever the callee does (`AGENTS.mut-argument-needs-a-writable-place`). (Found 2026-11-19 by the R7 lane's copy-then-write audit; not an R7 regression — develop `939fe7160` has the same code)
 
 ## Where
 
