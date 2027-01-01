@@ -59,12 +59,12 @@
 { t_usize } :: import("../../types/creators.yo");
 { is_unsafe_cell_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ is_thread_local } :: import("../../expr-info.yo");
 { get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { needed } :: import("./needed.yo");
 { Lends, no_lends, stored_place } :: import("./lends.yo");
+{ runtime_is_quiet, is_built_in_place, is_c_name, is_foreign_type, runs_unseen } :: import("../../yir/unseen.yo");
 { step_base, place_type, operand_type, has_drop_glue, rvalue_type, sig_params, step_type } :: import("../../yir/place-type.yo");
-{ Access, AggregateKind, Body, BodyKind, Callee, CastKind, CheckKind, ClauseKind, ConstId, DataId, FnRefId, LocalId, Linkage, LocalKind, Operand, OwnKind, PlaceId, PrimOp, Region, RegionId, RegionKind, RuntimeFn, Rvalue, StaticId, Step, StmtId, SuspendKind, c_object_of, call_operands, linkage_is_extern, rvalue_operands, stmt_accesses, token_position } :: import("../../yir/body.yo");
+{ AggregateKind, Body, BodyKind, Callee, CastKind, CheckKind, ClauseKind, ConstId, DataId, FnRefId, LocalId, LocalKind, Operand, OwnKind, PlaceId, PrimOp, RegionId, RegionKind, Rvalue, StaticId, Step, StmtId, SuspendKind, call_operands, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { VcDecl, VcSort, VcOp, VcTerm, VcTermNode, VcQuery, new_vc_query, vc_eq, vc_imp, vc_or } :: import("../terms.yo");
 { Scalar, app2, bv_term, cast_term, const_term, eq_term, not_term, pointer_bits, prim_term, scalar_of_type, sort_of_scalar, truth_of } :: import("./ops.yo");
 {
@@ -75,7 +75,6 @@
   Symbols,
   Val,
   ValNode,
-  either_reach,
   goes_through_counted,
   goes_through_owned,
   owns_memory,
@@ -86,7 +85,8 @@
   referent_of,
   same_term,
   same_val,
-  variant_payloads
+  variant_payloads,
+  nullable_variant,
 } :: import("./value.yo");
 { Moving, Side, claim_term, claims_of } :: import("./guess.yo");
 { Contract, contract_of } :: import("./contract.yo");
@@ -333,8 +333,8 @@ _note_pointed :: (fn(known : &ArrayList(Pointed), all : &mut _TurnChange, ensure
 /// A state at a jump from inside a loop back to its head, the statement
 /// `target`.
 _Back :: struct(target : StmtId, st : State);
-/// How often a loop is walked before what its turns change is taken from the
-/// types of its statements (`_forget_turns`), and the statements that the
+/// How often a loop is walked before next to nothing is kept at its head
+/// (`_forget_turns`), and the statements that the
 /// walks of turns may take together for one body. Counts, as `_MAX_FOLLOWED`.
 _MAX_ROUNDS :: usize(6);
 _MAX_TURNED :: usize(20000);
@@ -667,7 +667,7 @@ impl(
     (mut(loc) : Loc) = _whole(Root.Local(self.base + l));
     (mut(ty) : TypeValue) = Rc.clone(body.locals(l).ty);
     // Each reading of a macro is a value of its own.
-    (mut(exact) : bool) = ((body.locals(l).kind != LocalKind.GlobalMut) && !_is_c_name(body, pl.local));
+    (mut(exact) : bool) = ((body.locals(l).kind != LocalKind.GlobalMut) && !is_c_name(body, pl.local));
     (mut(raw) : bool) = false;
     (mut(i) : u32) = u32(0);
     while(i < count, i = (i + u32(1)), {
@@ -691,7 +691,7 @@ impl(
         _ => path_step_type(body, &ty, &named)
       );
       ty = try(next);
-      overlaps := (is_unsafe_cell_type(&base) || match(&base, Rc(.Union(..)) => true, _ => false));
+      overlaps := (is_unsafe_cell_type(&base) || is_foreign_type(&base) || match(&base, Rc(.Union(..)) => true, _ => false));
       match(
         step,
         .DerefRef(_) => {
@@ -858,14 +858,15 @@ impl(
     )
   }),
   /// A new symbol of type `ty` of which one part is known, `part`; for an
-  /// enum, that its variant is still the one `v` has.
+  /// enum, that its variant is still the one `v` has. Where the payload is the tag
+  /// (`nullable_variant`) a store into it may change the variant.
   _with_known_part : (fn(self : &mut Self, body : &Body, st : &mut State, v : &Val, ty : &TypeValue, step : &PathStep, part : &Val, part_ty : &TypeValue, ensures(st.facts.len() >= old(st.facts.len()))) -> (r : Val))({
     r := self.unknown(ty, "memory");
-    if(match(step.step, .Payload(..) => true, _ => false), {
+    if(match(step.step, .Payload(..) => nullable_variant(ty).is_none(), _ => false), {
       match(
-        self.discriminant(v),
+        self.discriminant(v, ty),
         .Some(before) => match(
-          self.discriminant(&r),
+          self.discriminant(&r, ty),
           .Some(after) => {
             self.add_fact(st, vc_eq(&after, &before), false);
           },
@@ -958,7 +959,18 @@ impl(
   // Values as a whole
   // -------------------------------------------------------------------------
   /// The index of the variant an enum value has.
-  discriminant : (fn(self : &mut Self, v : &Val, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))(
+  discriminant : (fn(self : &mut Self, v : &Val, ty : &TypeValue, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))({
+    // A header says which numbers its constants are.
+    if(is_foreign_type(ty), {
+      return(.None);
+    });
+    match(
+      nullable_variant(ty),
+      .Some(w) => if(match(v, Rc(.Variant(known, _)) => (known.* == w), Rc(.Sym(_)) => true, _ => false), {
+        return(self._variant_by_pointer(v, ty, w));
+      }),
+      .None => ()
+    );
     match(
       v,
       Rc(.Variant(w, _)) => .Some(bv_term(u64(w.*), pointer_bits())),
@@ -978,7 +990,32 @@ impl(
       },
       _ => .None
     )
-  ),
+  }),
+  /// The index of the variant of `v`, a value of an enum `ty` that is a
+  /// pointer in C: variant `w` when the pointer in it is not null, whatever `v`
+  /// was made as.
+  _variant_by_pointer : (fn(self : &mut Self, v : &Val, ty : &TypeValue, w : usize, requires(w < usize(2)), ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))({
+    variants := try(variant_payloads(ty));
+    payload := try(variants.get(w));
+    pointer := self.project(v, &path_step(Step.Payload(variant : u32(w), i : u32(0)), &Option(VcTerm).None), &try(payload.get(usize(0))));
+    match(
+      &pointer,
+      Rc(.Sym(id)) => if(self.symbols.all(id.*).address, .Some(bv_term(u64(w), pointer_bits())), {
+        index := self.part_of(id.*, &`variant${w}`, &t_usize());
+        t := self.term_of(&index);
+        match(
+          &t,
+          .Some(which) => {
+            name := match(which, Rc(.Var(n, _)) => n.clone(), _ => String.new());
+            _new := self.vars.ranges.insert(name, app2(VcOp.BvUlt, which, &bv_term(u64(2), pointer_bits())));
+          },
+          .None => ()
+        );
+        t
+      }),
+      _ => .None
+    )
+  }),
   /// The number of elements a reference to a slice, or of bytes a reference
   /// to a `str`, says it has: a part of the reference and not of what it
   /// points at.
@@ -1052,11 +1089,11 @@ impl(
       variant_payloads(ty),
       .Some(variants) => {
         match(
-          self.discriminant(a),
-          .Some(x) => match(self.discriminant(b), .Some(y) => out.push(vc_eq(&x, &y)), .None => ()),
+          self.discriminant(a, ty),
+          .Some(x) => match(self.discriminant(b, ty), .Some(y) => out.push(vc_eq(&x, &y)), .None => ()),
           .None => ()
         );
-        only := match(a, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => match(b, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => Option(usize).None));
+        only := if(nullable_variant(ty).is_some(), Option(usize).None, match(a, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => match(b, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => Option(usize).None)));
         (mut(w) : usize) = usize(0);
         while(w < variants.len(), w = (w + usize(1)), {
           if(match(only, .Some(o) => (o == w), .None => true), {
@@ -1402,57 +1439,6 @@ makes_raw_pointer :: (fn(body : &Body, ensures(!makes || (body.stmts.len() > usi
   false
 });
 _reaches :: (fn(r : Reach, ensures(some == (r.lends || r.raw))) -> (some : bool))(r.lends || r.raw);
-_no_reach :: (fn(ensures(!r.lends && !r.raw)) -> (r : Reach))(Reach(lends : false, raw : false));
-/// What statement `s` may write besides its destination's own local, from
-/// the types alone: what a loop forgets at its head.
-_static_reach :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!r.lends || (body.stmts.len() > usize(0)))) -> (r : Reach))({
-  (mut(r) : Reach) = _no_reach();
-  match(
-    &body.stmts(s),
-    .Assign(dest, rv) => {
-      match(
-        dest,
-        .Some(d) => {
-          pl := body.places(usize(d.*));
-          (mut(i) : u32) = u32(0);
-          while(i < pl.step_count, i = (i + u32(1)), {
-            match(
-              body.steps(usize(pl.first_step + i)),
-              .DerefRef(_) => {
-                r = either_reach(r, Reach(lends : true, raw : false));
-              },
-              .DerefRaw => {
-                r = either_reach(r, Reach(lends : true, raw : true));
-              },
-              _ => ()
-            );
-          });
-        },
-        .None => ()
-      );
-      match(
-        rv,
-        .Call(callee, args) => {
-          mut(operands) := ArrayList(Operand).new();
-          call_operands(body, callee, args.*, &mut operands);
-          (mut(i) : usize) = usize(0);
-          while(i < operands.len(), i = (i + usize(1)), {
-            r = either_reach(r, match(operand_type(body, operands(i)), .Ok(t) => reach_of(&t), .Err(_) => Reach(lends : true, raw : true)));
-          });
-        },
-        _ => ()
-      );
-    },
-    .Drop(place, _, _) => {
-      r = match(place_type(body, place.*), .Ok(t) => if(has_drop_glue(&t), reach_of(&t), _no_reach()), .Err(_) => Reach(lends : true, raw : true));
-    },
-    .Suspend(..) => {
-      r = Reach(lends : true, raw : true);
-    },
-    _ => ()
-  );
-  r
-});
 /// The function that `f` names in `body`: the one the evaluator resolved, or the
 /// member `<type id>.<name>` of a type whose impl was not finished there
 /// (`FnRef`). The finished type has it in its table, where another may have the
@@ -1493,66 +1479,6 @@ _body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) <
 _is_user_assert :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(!is || (body.fns(usize(f)).name == "assert"))) -> (is : bool))(
   (body.fns(usize(f)).name == "assert") && match(_body_of(bodies, body, f), .Some(at) => token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_some(), .None => false)
 );
-/// The compiler's own function `f` runs no code of the program and writes no
-/// place. What each emits, and what that calls, is in PROOF_KERNEL section
-/// 11.3, "The run time". A creation of a counted cell calls an allocator, which may be
-/// the program's, and a release calls the destructor of what the cell holds.
-_runtime_is_quiet :: (fn(f : RuntimeFn, ensures(!quiet || ((f != RuntimeFn.CoroResume) && (f != RuntimeFn.CellNew) && (f != RuntimeFn.RcDecr)))) -> (quiet : bool))(
-  match(
-    f,
-    // The first ends the process.
-    (.Panic | .Errno) => true,
-    // A signal handler may run in it.
-    .MsSleep => false,
-    (.CellNew | .AtomicCellNew | .RcDecr | .RcDecrAtomic | .RcIncr | .RcIncrAtomic | .RcForgetPayload) => false,
-    (.GenNext | .GenDrop | .CoroResume | .FutureStart) => false,
-    (.GetRandom | .Arc4RandomBuf | .BcryptGenRandom | .GetEntropy | .VaStart) => false
-  )
-);
-/// The aggregate `kind` of type `ty` is a value where it stands and no block of
-/// an allocator, which may be the program's code.
-_is_built_in_place :: (fn(kind : AggregateKind, ty : &TypeValue, ensures(!is || (kind != AggregateKind.FutureOf))) -> (is : bool))(
-  (kind != AggregateKind.FutureOf) &&
-    match(step_base(ty), Rc(.Struct({ is_reference_semantics : counted })) => !counted, Rc(.EnumT({ is_reference_semantics : counted })) => !counted, _ => true)
-);
-/// The linkage of a name of C's: it may be a macro. An `extern` name is one
-/// too, when some header that the program includes defines it.
-_may_be_macro :: (fn(linkage : &Linkage, ensures(!may || linkage_is_extern(linkage))) -> (may : bool))(match(linkage, (.CHeader(..) | .CSymbol(_)) => true, (.Yo | .Runtime(_)) => false));
-/// Local `l` stands for an object of C's.
-_is_c_name :: (fn(body : &Body, l : LocalId, ensures(!is || (body.c_objects.len() > usize(0)))) -> (is : bool))(match(c_object_of(body, l), .Some(linkage) => _may_be_macro(&linkage), .None => false));
-/// Naming local `l` runs code that may write any place: it is a
-/// `thread_local`, whose initializer runs when a thread first uses it, or a name of C's,
-/// which may be a macro.
-_name_runs_code :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!runs || match(body.locals(usize(l)).kind, (.Global | .GlobalMut) => true, _ => false))) -> (runs : bool))({
-  one := body.locals.index(usize(l));
-  match(
-    one.kind,
-    (.Global | .GlobalMut) => (
-      _is_c_name(body, l) || match(&one.name, .Some(name) => is_thread_local(&one.decl.*.module_path.*, name), .None => true)
-    ),
-    (.Param | .Named | .Temp | .Hidden | .Old | .Captures | .Result | .Frame) => false
-  )
-});
-/// Statement `s` does what YIR does not show: it names such a local, in whatever
-/// way, or a function of C's as a value; or it loads or stores a value of a type that only C knows. That
-/// type may be an atomic, and then C makes the load an acquire: what other
-/// threads wrote before is seen from there on.
-_runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!unseen || (body.stmts.len() > usize(0)))) -> (unseen : bool))({
-  mut(touched) := ArrayList(Access).new();
-  stmt_accesses(body, u32(s), &mut touched);
-  mut(unseen) := false;
-  for(&touched, a => {
-    by_value := match(a.*.kind, (.Copy | .Move | .Read | .Assign) => true, (.Index | .Ref(_) | .AddrOf | .Drop(_) | .StorageDead) => false);
-    of_c := (by_value && match(place_type(body, a.*.place), .Ok(t) => match(step_base(&t), Rc(.ExternOpaqueT(..)) => true, _ => false), .Err(_) => true));
-    unseen = (unseen || of_c || _name_runs_code(body, body.places(usize(a.*.place)).local));
-  });
-  mut(operands) := ArrayList(Operand).new();
-  match(&body.stmts(s), .Assign(_, rv) => rvalue_operands(body, rv, &mut operands), _ => ());
-  for(&operands, o => {
-    unseen = (unseen || match(o.*, .Func(f) => _may_be_macro(&body.fns(usize(f)).linkage), _ => false));
-  });
-  unseen
-});
 /// The path of `place` goes through a raw pointer.
 _through_raw :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
   pl := body.places(usize(place));
@@ -1619,7 +1545,7 @@ _lends :: (fn(body : &Body, o : Operand, ensures(lends || operand_type(body, o).
 /// anything. For a call of a function it speaks of the arguments alone: the
 /// caller asks the same of the callee's body.
 _writes_only_lent :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!only || match(&body.stmts(s), .Suspend(..) => false, .Asm(..) => false, _ => true))) -> (only : bool))(
-  !_runs_unseen(body, s) && match(
+  !runs_unseen(body, s) && match(
     &body.stmts(s),
     .Assign(dest, rv) => {
       mut(only) := match(dest, .Some(d) => _is_lent_place(body, d.*, false), .None => true);
@@ -1633,11 +1559,11 @@ _writes_only_lent :: (fn(body : &Body, s : usize, requires(s < body.stmts.len())
         // Every write through the pointer is seen where it stands.
         .AddrOf(_) => (),
         .Aggregate(kind, ty, list) => {
-          only = (only && _is_built_in_place(kind.*, ty));
+          only = (only && is_built_in_place(kind.*, ty));
           for(usize(0) .. usize(list.count), i => operands.push(body.operands(usize(list.first) + i)));
         },
         .Call(callee, args) => {
-          only = (only && match(callee, .Direct(_) => true, .Runtime(f, _) => _runtime_is_quiet(f.*), _ => false));
+          only = (only && match(callee, .Direct(_) => true, .Runtime(f, _) => runtime_is_quiet(f.*), _ => false));
           call_operands(body, callee, args.*, &mut operands);
         },
         .Discriminant(_) => (),
@@ -1667,24 +1593,6 @@ _writes_only_lent :: (fn(body : &Body, s : usize, requires(s < body.stmts.len())
     _ => false
   )
 );
-/// The path of `place` goes through a reference.
-_through_reference :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
-  pl := body.places(usize(place));
-  mut(through) := false;
-  for(usize(0) .. usize(pl.step_count), i => {
-    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false));
-  });
-  through
-});
-/// The path of `place` goes through memory that a value owns.
-_through_owned :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
-  pl := body.places(usize(place));
-  mut(through) := false;
-  for(usize(0) .. usize(pl.step_count), i => {
-    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefOwn(_) => true, _ => false));
-  });
-  through
-});
 /// One of `operands` gives a callee memory that its value owns, which the
 /// callee may write although it was lent nothing.
 _gives_memory :: (fn(body : &Body, operands : &ArrayList(Operand), known : &mut HashMap(String, bool), ensures(!gives || (operands.len() > usize(0)))) -> (gives : bool))({
@@ -1694,10 +1602,10 @@ _gives_memory :: (fn(body : &Body, operands : &ArrayList(Operand), known : &mut 
   });
   gives
 });
-/// The storage of local `l` ends inside the loop `r`.
-_ends_in :: (fn(body : &Body, r : &Region, l : LocalId, ensures(!ends || (body.stmts.len() > usize(0)))) -> (ends : bool))({
+/// The storage of local `l` ends inside the statements `first` to `end`.
+_ends_in :: (fn(body : &Body, first : usize, end : usize, l : LocalId, requires(end <= body.stmts.len()), ensures(!ends || (first < end))) -> (ends : bool))({
   mut(ends) := false;
-  for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
+  for(first .. end, s => {
     ends = (ends || match(&body.stmts(s), .StorageDead(d) => (d.* == l), _ => false));
   });
   ends
@@ -2021,14 +1929,18 @@ impl(
         );
         .Some(Rc.new(ValNode.RefTo(at : at.loc.clone(), is_mut : is_mut.*)))
       },
-      .AddrOf(_) => .Some(self.unknown(&ty, "memory")),
+      .AddrOf(place) => {
+        pointer := self.symbols.fresh(&ty, false, "memory");
+        // What lies behind a raw pointer may lie at 0.
+        self.symbols.all(pointer).address = !_through_raw(body, place.*);
+        .Some(_sym(pointer))
+      },
       .Aggregate(kind, _, list) => {
         mut(parts) := ArrayList(Val).with_capacity(usize(list.count));
         (mut(i) : u32) = u32(0);
         while(i < list.count, i = (i + u32(1)), {
           parts.push(try(self.operand_val(body, st, body.operands(usize(list.first + i)))));
         });
-        if(!_is_built_in_place(kind.*, &ty), self.forget_raw(st));
         whole := match(record_fields(&ty), .Some(fields) => (fields.len() == parts.len()), .None => false);
         elements := match(_array_len(&ty), .Some(n) => n, .None => usize(0));
         .Some(
@@ -2086,7 +1998,8 @@ impl(
       },
       .Discriminant(place) => {
         v := try(self.read_place(body, st, place.*));
-        .Some(match(self.discriminant(&v), .Some(t) => _term(t), .None => self.unknown(&ty, "operator")))
+        of := try(place_type(body, place.*).ok());
+        .Some(match(self.discriminant(&v, &of), .Some(t) => _term(t), .None => self.unknown(&ty, "operator")))
       },
       .Len(place) => {
         n := try(self.length(body, st, place.*));
@@ -2122,6 +2035,19 @@ impl(
       .Cast(kind, operand, _) => {
         v := try(self.operand_val(body, st, operand.*));
         from := try(operand_type(body, operand.*).ok());
+        // A reference is no null pointer, and neither is an address at another
+        // type.
+        kept := match(
+          kind.*,
+          .RefToPtr => match(step_base(&ty), Rc(.Pointer(_)) => true, _ => false),
+          .PtrToPtr => match(&v, Rc(.Sym(id)) => self.symbols.all(id.*).address, _ => false),
+          _ => false
+        );
+        if(kept, {
+          pointer := self.symbols.fresh(&ty, false, "conversion");
+          self.symbols.all(pointer).address = true;
+          return(.Some(_sym(pointer)));
+        });
         if(kind.* == CastKind.Unsize, {
           return(.Some(self._unsized(st, &from, &ty)));
         });
@@ -2139,71 +2065,6 @@ impl(
       .Opaque(..) => .None
     )
   }),
-  /// Whether statement `s` of the loop `r`, which is entered in `st`, may write
-  /// through a raw pointer: it calls or ends something that may, or it writes
-  /// through a `&mut` that a callee may have made of one.
-  _writes_what_it_likes : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, r : &Region, s : usize, requires(s < body.stmts.len()), ensures(!may || (body.stmts.len() > usize(0)))) -> (may : bool))(
-    _runs_unseen(body, s) || match(
-      &body.stmts(s),
-      .Assign(_, .Call(callee, args)) => {
-        mut(operands) := ArrayList(Operand).new();
-        call_operands(body, callee, args.*, &mut operands);
-        mut(may) := self._may_write_raw(bodies, body, callee);
-        for(&operands, o => {
-          lends := match(operand_type(body, o.*), .Ok(t) => reach_of(&t).lends, .Err(_) => true);
-          may = (may || (lends && !self._is_known_loan(body, st, r, o.*)));
-        });
-        may
-      },
-      .Assign(.Some(dest), rv) => (!match(rv, .Aggregate(kind, ty, _) => _is_built_in_place(kind.*, ty), _ => true) || _is_mut_global(body, dest.*) || (_through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*))),
-      .Drop(..) => _is_call_or_glue(body, s),
-      .Suspend(..) => true,
-      _ => false
-    )
-  ),
-  /// Whether the operand `o` is a `&mut` that the body made itself, of a local
-  /// or of what a parameter of its own names, wherever it was made.
-  _is_known_loan : (fn(self : &Self, body : &Body, st : &State, r : &Region, o : Operand, ensures(!known || (body.stmts.len() > usize(0)))) -> (known : bool))({
-    place := match(o, .Copy(p) => p, .Move(p) => p, _ => return(false));
-    pl := body.places(usize(place));
-    if(pl.step_count != u32(0), {
-      return(false);
-    });
-    mut(made) := false;
-    mut(known) := true;
-    for(
-      &body.stmts,
-      s => if(match(stored_place(s), .Some(d) => (body.places(usize(d)).local == pl.local), .None => false), {
-        made = true;
-        known = (
-          known && match(
-            s,
-            .Assign(_, .Ref(true, of, _)) => ((!_through_reference(body, of.*) && !_through_raw(body, of.*)) || self._through_parameter(body, st, r, of.*)),
-            _ => false
-          )
-        );
-      })
-    );
-    made && known
-  }),
-  /// Whether `place` is written through one `&mut` alone, a parameter's that
-  /// the loop `r` does not change.
-  _through_parameter : (fn(self : &Self, body : &Body, st : &State, r : &Region, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!is || _through_reference(body, place))) -> (is : bool))({
-    pl := body.places(usize(place));
-    mut(steps) := if(_through_raw(body, place), usize(2), usize(0));
-    for(
-      usize(0) .. usize(pl.step_count),
-      i => if(match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false), {
-        steps = (steps + usize(1));
-      })
-    );
-    entry := match(st.vals.get(self.base + usize(pl.local)), .Some(v) => match(v, Rc(.Sym(id)) => self.symbols.all(id.*).entry, _ => false), .None => false);
-    mut(same) := ((steps == usize(1)) && entry);
-    for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
-      same = (same && match(stored_place(&body.stmts(s)), .Some(d) => ((body.places(usize(d)).local != pl.local) || _through_reference(body, d)), .None => true));
-    });
-    same
-  }),
   /// Whether a call of `callee` may write a place that its arguments did not
   /// lend it. It may not when each body that it can enter is at hand and
   /// every statement there is one that `_writes_only_lent` knows. What else
@@ -2212,7 +2073,7 @@ impl(
     root := match(
       callee,
       .Direct(f) => match(_body_of(bodies, body, f.*), .Some(n) => n, .None => return(true)),
-      .Runtime(f, _) => return(!_runtime_is_quiet(f.*)),
+      .Runtime(f, _) => return(!runtime_is_quiet(f.*)),
       _ => return(true)
     );
     match(
@@ -2683,49 +2544,31 @@ impl(
   // -------------------------------------------------------------------------
   // Loops
   // -------------------------------------------------------------------------
-  /// Forget at the head of loop `r` all that one turn of it may write, as the
-  /// types of its statements say: each local it assigns, and what its writes
-  /// through references, its calls and its drops reach. What is left holds
-  /// before every turn.
-  _forget_turns : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, r : &Region, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
-    (mut(reach) : Reach) = Reach(lends : false, raw : self.raw);
-    mut(writes) := false;
-    mut(owned) := false;
-    (mut(s) : usize) = usize(r.first);
-    while((s < usize(r.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
-      match(
+  /// Forget at the head of the loop `first` to `end` all but the locals that it
+  /// does not store in and whose address nobody has: no statement of it can write
+  /// those, and nothing is asked of any other.
+  _forget_turns : (fn(self : &mut Self, body : &Body, st : &mut State, first : usize, end : usize, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
+    for(
+      first .. end,
+      s => match(
         stored_place(&body.stmts(s)),
         .Some(d) => {
           l := (self.base + usize(body.places(usize(d)).local));
-          ty := Rc.clone(self.types(l));
-          // One that is unset here is set again in every turn that reads it.
-          // One that is lent and outlives the turn has a value from the last.
-          if(!_is_unset(&st.vals(l)) || (self.lends.ever(l) && !_ends_in(body, r, body.places(usize(d)).local)), {
+          if(!_is_unset(&st.vals(l)), {
+            ty := Rc.clone(self.types(l));
             st.vals(l) = self.unknown(&ty, "loop");
           });
-          writes = (writes || self.lends.any(l));
-          owned = (owned || self.lends.outside(l) || _through_owned(body, d));
         },
         .None => ()
-      );
-      match(
-        &body.stmts(s),
-        .Assign(_, .Call(callee, args)) => {
-          mut(operands) := ArrayList(Operand).new();
-          call_operands(body, callee, args.*, &mut operands);
-          owned = (owned || _gives_memory(body, &operands, &mut self.owners));
-        },
-        _ => ()
-      );
-      one := if(self._writes_what_it_likes(bodies, body, st, r, s), Reach(lends : true, raw : true), _static_reach(body, s));
-      reach = either_reach(reach, one);
-    });
-    cond(
-      owned => self._forget_others(st, .None),
-      writes => self._forget_made(st),
-      true => ()
+      )
     );
-    self.forget(st, reach);
+    for(st.vals.indices(), l => {
+      if(self.lends.ever(l) && !_is_unset(&st.vals(l)), {
+        ty := Rc.clone(self.types(l));
+        st.vals(l) = self.unknown(&ty, "loop");
+      });
+    });
+    self.forget_raw(st);
   }),
   /// The state at the head of the loops that start at statement `first`,
   /// before any of their turns, from the state `st` in which they are
@@ -2741,10 +2584,9 @@ impl(
   /// the run has there at that moment. What is kept never names a new symbol,
   /// so the facts of `st` stay true.
   ///
-  /// A part that the types of the loop's statements say no turn can write
-  /// (`_forget_turns`) is kept whatever the walk says of it: a callee that is
-  /// followed into its raw pointers makes the walk forget more than its
-  /// arguments reach.
+  /// The walk of the turn is the only thing that says what a turn may write.
+  /// When it cannot be read, or the work is used up, next to nothing is kept
+  /// (`_forget_turns`).
   enter_loop : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, first : usize, requires(first < body.stmts.len()), ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
     // How many turns ran before this one is not known either.
     _lose(st, String.from("loop"));
@@ -2755,19 +2597,24 @@ impl(
         end = end.max(usize(r.end));
       })
     );
-    mut(by_type) := st.clone();
-    for(body.regions.indices(), r => {
-      region := body.regions(r);
-      if((region.kind == RegionKind.Loop) && (usize(region.first) == first) && (region.end > region.first), self._forget_turns(bodies, body, &mut by_type, &region));
-    });
-    // A lent local that a turn sets and does not end has a value before the
-    // later turns (`write_loc` asks whether it has one).
+    last := end.min(body.stmts.len());
+    // One that is unset here is set again in every turn that reads it. But a
+    // lent local that a turn sets and does not end has a value from the last one
+    // (`write_loc` asks whether it has one).
     for(
-      st.vals.indices(),
-      l => if(_is_unset(&st.vals(l)) && !_is_unset(&by_type.vals(l)), {
-        ty := Rc.clone(self.types(l));
-        st.vals(l) = self.unknown(&ty, "unset");
-      })
+      first .. last,
+      s => match(
+        stored_place(&body.stmts(s)),
+        .Some(d) => {
+          local := body.places(usize(d)).local;
+          l := (self.base + usize(local));
+          if(_is_unset(&st.vals(l)) && self.lends.ever(l) && !_ends_in(body, first, last, local), {
+            ty := Rc.clone(self.types(l));
+            st.vals(l) = self.unknown(&ty, "unset");
+          });
+        },
+        .None => ()
+      )
     );
     name := self._loop_name(first);
     mut(change) := match(self.turns.get(&name).cloned(), .Some(c) => if(c.locals.len() == st.vals.len(), c, _no_change(st.vals.len())), .None => _no_change(st.vals.len()));
@@ -2777,7 +2624,7 @@ impl(
       named := self.next_name;
       mut(head) := self._after_turns(st, &change);
       walked := self.contracted.len();
-      backs := self._turn(bodies, body, first, end.min(body.stmts.len()), &head);
+      backs := self._turn(bodies, body, first, last, &head);
       // After a statement that was not read nothing is known of the state.
       if(backs.iter().any(b => b.gave_up.is_some()), break);
       mut(all) := change.clone();
@@ -2785,14 +2632,14 @@ impl(
       // A write through a reference: each one that is known at the entry or
       // after a turn is compared, and what any other points at is not kept.
       began := head.epoch;
-      if(!all.epoch && (st.epoch != by_type.epoch) && backs.iter().any(b => (b.epoch != began)), {
+      if(!all.epoch && backs.iter().any(b => (b.epoch != began)), {
         all.epoch = true;
         more = true;
         _note_pointed(&st.pointed, &mut all);
         for(&backs, b => _note_pointed(&b.pointed, &mut all));
       });
       for(&backs, b => {
-        found := self._note_change(&head, b, st, &by_type, &mut all);
+        found := self._note_change(&head, b, &mut all);
         more = (more || found);
       });
       if(!more, {
@@ -2806,7 +2653,7 @@ impl(
       });
       change = all;
     });
-    st.* = by_type;
+    self._forget_turns(body, st, first, last);
   }),
   /// Add to `head`, the state before every turn of the loop at `first`, what
   /// may be true there of the integers its turns change (`guess.yo`). `st` is
@@ -3070,12 +2917,11 @@ impl(
     if(all, _all_changed(), Rc.new(_Changed.Parts(parts : parts)))
   }),
   /// Add to `all` what differs between `head`, where a turn began, and
-  /// `back`, where it came back, but for what is the same in `entry` and in
-  /// `by_type`: that no turn can write. Whether `all` did not have it.
-  _note_change : (fn(self : &mut Self, head : &State, back : &State, entry : &State, by_type : &State, all : &mut _TurnChange, requires((all.locals.len() == head.vals.len()) && (head.vals.len() == back.vals.len()) && (entry.vals.len() == by_type.vals.len()) && (head.vals.len() == entry.vals.len())), ensures(all.locals.len() == old(all.locals.len()))) -> (more : bool))({
+  /// `back`, where it came back. Whether `all` did not have it.
+  _note_change : (fn(self : &mut Self, head : &State, back : &State, all : &mut _TurnChange, requires((all.locals.len() == head.vals.len()) && (head.vals.len() == back.vals.len())), ensures(all.locals.len() == old(all.locals.len()))) -> (more : bool))({
     mut(more) := false;
     for(head.vals.indices(), l => {
-      if(!_is_unset(&head.vals(l)) && !same_val(&entry.vals(l), &by_type.vals(l)) && !_covers(&all.locals(l), &_all_changed()), {
+      if(!_is_unset(&head.vals(l)) && !_covers(&all.locals(l), &_all_changed()), {
         ty := Rc.clone(self.types(l));
         c := self._difference(&head.vals(l), &back.vals(l), &ty, u32(0));
         if(!_covers(&all.locals(l), &c), {
@@ -3084,7 +2930,7 @@ impl(
         });
       });
     });
-    if(!all.made && (back.made_epoch != head.made_epoch) && (entry.made_epoch != by_type.made_epoch), {
+    if(!all.made && (back.made_epoch != head.made_epoch), {
       all.made = true;
       more = true;
     });
@@ -3236,9 +3082,10 @@ impl(
   statement : (fn(self : &mut Self, bodies : &Bodies, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), returned : &mut ArrayList(State), back : &mut ArrayList(_Back), requires((s < body.stmts.len()) && (waiting.len() == body.stmts.len())), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
     mut(now) := st;
     (mut(falls) : bool) = true;
-    // C may do that before or after what else the statement does.
-    unseen := _runs_unseen(body, s);
-    if(unseen, self.forget_raw(&mut now));
+    // What it may write beyond what the arms below write it may write
+    // before or after they do. A call says it of its callee there.
+    wild := !_writes_only_lent(body, s);
+    if(wild, self.forget_raw(&mut now));
     match(
       &body.stmts(s),
       .Assign(dest, rv) => {
@@ -3255,7 +3102,7 @@ impl(
           ),
           .None => _give_up(&mut now)
         );
-        if(unseen, self.forget_raw(&mut now));
+        if(wild, self.forget_raw(&mut now));
       },
       .Read(_) => (),
       .StorageDead(l) => {
@@ -3358,7 +3205,7 @@ _constant_val :: (fn(text : &String, ty : &TypeValue, depth : u32, ensures(v.is_
     step_base(ty),
     Rc(.EnumT({ variant_names : names, variant_fields : payloads, is_reference_semantics : is_ref })) => {
       (mut(i) : usize) = usize(0);
-      while(!is_ref && (i < names.len()), i = (i + usize(1)), {
+      while(!is_ref && !is_foreign_type(ty) && (i < names.len()), i = (i + usize(1)), {
         fields := try(payloads.get(i));
         bare := ((names(i) == text.*) || (`.${names(i)}` == text.*));
         mut(parts) := ArrayList(Val).new();

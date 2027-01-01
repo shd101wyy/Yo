@@ -3,7 +3,7 @@
 **Severity:** S1: a heap buffer overflow in code without `unsafe`.
 
 - Filed: 2027-01-01, found by the prover's third reader.
-- Status: open, planned for v0.2.100. In v0.2.98 as well, and in v0.2.99, with both backends.
+- Status: fixed in v0.2.100. Releases to v0.2.99 have it, with both backends.
 
 ## Reproducer
 
@@ -29,14 +29,14 @@ export(main);
 
 `size_of(Big)` is 4, and the C struct has 24 bytes. The list allocates 4 bytes for each element and writes 24: `yo compile fixme.yo --cflags "-I." --sanitize address` ends with a heap-buffer-overflow.
 
-## Workaround
-
-Name every field of the C struct, `Big :: struct(a : u32, b : u64, c : u64)`: the sizes agree, and the program is clean under AddressSanitizer. A field that is an array cannot be built that way through C (`issues/2026-12-18-an-array-field-of-an-adopted-c-struct-cannot-be-read.md`). Such a struct is used behind a pointer that C allocates: declare it as an opaque type, without a Yo `struct`.
-
 ## Root cause
 
 An adopted struct is laid out by its header (docs/en-US/FFI.md, "Limits"). `size_of` and `align_of` (src/evaluator/builtins/sizeof.yo) compute its layout from the fields of the Yo declaration, and nothing compares the number with C's `sizeof`.
 
-## Fix direction
+## Fix
 
-No number that C does not confirm: C's own `sizeof` and `_Alignof` where the size is used at run time, and a `_Static_assert` where it has to be a compile-time value.
+`get_size_of_type` and `get_alignment_of_type` have no number for an adopted type, as they have none for a C `int`. What needs the size then reads C's own `sizeof`, and the LLVM backend reads what its probe of the headers says: the path of every struct with an `int` field. The program prints `24 20`, and is clean under AddressSanitizer.
+
+The evaluator learns of the adoption at the `c_include`. Where a function above it has the size as a number already, the `c_include` is refused with E0638.
+
+The rule and its reasons: `plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md`, §7. Test: the CLI case `a-headers-type-has-the-size-that-c-says`.

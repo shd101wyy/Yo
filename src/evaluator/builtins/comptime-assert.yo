@@ -4,6 +4,7 @@
 //! at compile time and throws if it is false.  When not executing, still
 //! type-checks the condition argument.
 { String } :: import("std/string");
+{ Token } :: import("../../token.yo");
 {
   AstExpr,
   ast_expr_token,
@@ -280,6 +281,16 @@ _run_time_part :: (
 _is_run_time_fn_type :: (fn(ty : &TypeValue, ensures(!r || is_function_type(ty))) -> (r : bool))(
   match(ty, Rc(.Func({ meta })) => !meta.*.*.result_is_comptime_only, _ => false)
 );
+/// The error of a condition that no compile-time evaluation decides, for the
+/// check would be dropped: where, and its text.
+_undecided :: (fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(said.1.starts_with("`comptime_assert`"))) -> (said : Tuple(Token, String)))(
+  match(
+    _run_time_part(arg_expr, env, ctx),
+    .Some(part) => (ast_expr_token(&part), `\`comptime_assert\` cannot check this condition: \`${ast_expr_to_string(&part)}\` is a run-time value`),
+    .None => (ast_expr_token(arg_expr), `\`comptime_assert\` cannot check this condition: the value of \`${ast_expr_to_string(arg_expr)}\` is not known at compile time`)
+  )
+);
+_CHECK_WHEN_IT_RUNS :: "use `assert` from \"std/assert\", which checks it when the program runs";
 /// Run the condition of a `comptime_assert` that validating its body could not
 /// decide: validation calls no compile-time function, so a condition over one
 /// read as unknown and a false assertion passed. A condition that is still
@@ -325,12 +336,8 @@ _run_undecided_condition :: (
     .None => ()
   );
   if(undecided, {
-    why := match(
-      _run_time_part(arg_expr, env, ctx),
-      .Some(part) => (ast_expr_token(&part), `\`${ast_expr_to_string(&part)}\` is a run-time value`),
-      .None => (ast_expr_token(arg_expr), `the value of \`${ast_expr_to_string(arg_expr)}\` is not known at compile time`)
-    );
-    return(.Err(dyn(Box.new(format_error_message_with_help(&why.0, &`\`comptime_assert\` cannot check this condition: ${why.1}`, Option(String).Some(String.from("use `assert` from \"std/assert\", which checks it when the program runs")))))));
+    said := _undecided(arg_expr, env, ctx);
+    return(.Err(dyn(Box.new(format_error_message_with_help(&said.0, &said.1, Option(String).Some(String.from(_CHECK_WHEN_IT_RUNS)))))));
   });
   .Ok(())
 });
@@ -482,6 +489,11 @@ evaluate_comptime_assert :: (
   if(!is_bool_val(&arg_val), {
     if(!is_bool_type(&arg_info.ty()), {
       match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&arg_expr, &head, &arg_info.ty()))), .None => ());
+    });
+    // A `bool` without a value: the size of a C type is C's to say.
+    if(is_bool_type(&arg_info.ty()) && clause_head_of_check(expr).is_none(), {
+      said := _undecided(&arg_expr, env, ctx);
+      return(.Err(dyn(Box.new(format_error_message_with_help(&said.0, &said.1, Option(String).Some(String.from(_CHECK_WHEN_IT_RUNS)))))));
     });
     return(
       .Err(
