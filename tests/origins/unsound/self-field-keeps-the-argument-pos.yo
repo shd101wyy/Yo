@@ -1,0 +1,19 @@
+// expect: accept
+// A field of `N(E)` that holds `N(E)` itself holds what `E` does and nothing more: `n.v` is a `T` at `T := &String`.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+N :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, next : Option(Box(Self))));
+first :: (fn(generic(T : Type), n : &N(T), where(T <: Copy)) -> T)(n.v);
+last :: (fn(generic(T : Type), n : &N(T), where(T <: Copy)) -> T)(
+  match(&n.next, .Some(more) => recur(&more.*.*), .None => n.v)
+);
+main :: (fn() -> unit)({
+  a := String.from("first");
+  b := String.from("last");
+  n := N(&String)(v : &a, next : .Some(Box.new(N(&String)(v : &b, next : .None))));
+  x := first(&n);
+  y := last(&n);
+  println(x);
+  println(y);
+});
+export(main);
