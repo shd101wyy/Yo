@@ -61,6 +61,14 @@ test("the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it ha
   });
   own := bundled_cc(&_target("x86_64-unknown-freebsd"), &String.from("/freebsd"), false, false, io).unwrap();
   assert(!own.flags.iter().any(f => f.starts_with("--sysroot")), "the user's sysroot is not the toolchain's");
+  windows := _target("aarch64-pc-windows-gnullvm");
+  assert(bundled_cc(&windows, &none, false, false, io).is_err(), "no mingw-w64 in this toolchain yet");
+  _write(`${dir}/sysroot/windows-gnullvm/aarch64-w64-mingw32/lib/crt2.o`, "", io);
+  mingw := bundled_cc(&windows, &none, false, false, io).unwrap();
+  assert(mingw.flags.contains(&String.from("--target=aarch64-w64-mingw32")), "clang's name for the target");
+  assert(mingw.flags.contains(&`--sysroot=${dir}/sysroot/windows-gnullvm`), "one sysroot for both Windows targets");
+  assert(bundled_cc(&_target("x86_64-pc-windows-gnullvm"), &none, false, false, io).is_err(), "and the libraries of each");
+  assert(match(bundled_cc(&_target("x86_64-pc-windows-gnu"), &none, false, false, io), .Err(why) => why.contains("gnullvm"), .Ok(_) => false), "gcc's runtime is not in it");
   assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false, io), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
   if((host.os == Os.Linux) && !is_target_musl(&host), {
     // The shell that runs this test may be one of Nix's.
