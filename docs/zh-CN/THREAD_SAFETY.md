@@ -210,7 +210,7 @@ compare-exchange 循环。该循环是无锁的，产生相同的返回值和相
 
 ## Mutex(T) — 闭包作用域锁定
 
-`std/sync` 中的每把锁都记录持有者，因此误用在每个平台上都是带有 API 名称的 **panic**，而不是操作系统原语的未定义行为：持有线程再次加锁、其他线程解锁、未持有 `m` 时调用 `Condvar.wait_with(m)`、以及 `Once` 初始化器重入自己的 `Once`，都会触发陷阱。`try_with_lock` 对持有者在 Windows 上也返回 `.None`（底层 `CRITICAL_SECTION` 本会递归进入）。
+`std/sync` 中的每把锁都记录持有者，因此误用在每个平台上都是带有 API 名称的 **panic**，而不是操作系统原语的未定义行为：持有线程再次加锁、其他线程解锁、未持有 `m` 时调用 `Condvar.wait_with(m, v)`、以及 `Once` 初始化器重入自己的 `Once`，都会触发陷阱。`try_with_lock` 对持有者在 Windows 上也返回 `.None`（底层 `CRITICAL_SECTION` 本会递归进入）。
 
 `Mutex(T)` 将受保护的数据包装在锁内部。通过闭包进行访问：
 
@@ -256,6 +256,22 @@ t.join();
 解锁是自动的——私有解锁器对象在闭包返回时释放锁，保证结构化解锁配对。
 
 **可重入锁定会 panic。** 同一线程在同一个互斥锁的 `with_lock` 内部再次调用 `with_lock`，会在所有平台上以 `Mutex: locked again by the thread that already holds it` panic，而 Rust 的 `std::sync::Mutex` 可能死锁或 panic。Yo 不提供可重入互斥锁。
+
+**等待 `Condvar`** 会在线程停放期间释放互斥锁，所以等待要接收函数体借到的那个值：`cv.wait_with(m, v)`，带期限时用 `cv.wait_timeout_with(m, v, timeout)`。在此期间，其他线程可能修改或替换该值。因此，在等待之前取得、在等待之后使用的指向它内部的引用是 E0911；等待返回后，`v` 本身可以继续使用。如果 `v` 不是 `m` 的值，则会 panic。
+
+```yo
+{ Mutex } :: import("std/sync/mutex");
+{ Condvar } :: import("std/sync/condvar");
+
+wait_until_ready :: (fn(m : &Mutex(bool), cv : &Condvar) -> unit)(
+  m.with_lock({ &m, &cv }(ready) => {
+    // 唤醒可能是虚假的：再次检查条件。
+    while(!ready.*, {
+      cv.wait_with(m, ready);
+    });
+  })
+);
+```
 
 在单个线程上，对应的闭包作用域类型是 `RefCell(T)`（`std/sync/refcell`）：`with` 和 `with_mut` 在运行时检查独占性，冲突时 panic 而不是阻塞。`RefCell` 在 `T` 是 `Send` 时是 `Send`，但永远不是 `Sync`，因此 `Arc(RefCell(T))` 会被拒绝：跨线程请使用 `Arc(Mutex(T))`。
 

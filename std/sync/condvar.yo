@@ -9,16 +9,9 @@
 //! ## Stability
 //!
 //! unstable — the operations are Rust's `Condvar` (`wait`, `wait_timeout`,
-//! `notify_one`, `notify_all`) and are tested
-//! (`tests/sync/condvar.test.yo`), but the CALLING
-//! CONVENTION is known-wrong and slated to change: `wait` takes a
-//! `*__YO_THREAD_SYNC_TYPE` raw pointer that callers can only obtain from
-//! `Mutex._raw_handle_ptr()`. `plans/archive/STD_API_STABILIZATION.md` §4
-//! "Concurrency" carries taking `_raw_handle_ptr` off the public surface as
-//! an open row, and doing that changes every signature in this file.
-//! Freezing follows a `Condvar` that couples to a `Mutex(T)` without naming
-//! its OS primitive — Rust passes a `MutexGuard`, and `Mutex(T)`
-//! deliberately has no guard type to pass.
+//! `notify_one`, `notify_all`), tested in `tests/sync/condvar.test.yo`. Rust's
+//! `wait` takes the `MutexGuard`; `Mutex(T)` has no guard, so `wait_with` takes
+//! the mutex and the `&mut T` that `with_lock` lends its body.
 { __YO_THREAD_SYNC_TYPE, Mutex } :: import("./mutex");
 { Duration } :: import("../time/duration");
 extern(
@@ -85,7 +78,7 @@ impl(
   /// ```yo
   /// m._raw_lock();
   /// while(!ready(), {
-  ///   cv.wait_with(m);
+  ///   cv._wait_raw(m._raw_handle_ptr());
   /// });
   /// m._raw_unlock();
   /// ```
@@ -97,30 +90,44 @@ impl(
   _wait_raw : (fn(self : &Self, handle : *__YO_THREAD_SYNC_TYPE) -> unit)({
     return(unsafe(__yo_cond_wait(addr_of(self._state.*.cv), handle)));
   }),
-  /// `wait` spelled against the `Mutex` itself — the PUBLIC form. Call it
-  /// from inside `m.with_lock(...)`, whose closure runs holding `m`; the
-  /// wait releases `m` while parked and holds it again on return, so the
-  /// guard's unlock at the closure's end stays balanced:
-  ///
-  /// ```yo
-  /// m.with_lock(_v => {
-  ///   while(!ready(), {
-  ///     cv.wait_with(m);
-  ///   });
-  /// });
-  /// ```
-  ///
-  /// The raw-handle `wait` above needs `Mutex._raw_handle_ptr`, which is
-  /// private to `std/sync/` (member visibility: a `_` member is usable only
-  /// from its declaring directory) — this is the door for everyone else.
-  ///
-  /// PANICS unless the calling thread holds `m` (rule D5): waiting on a mutex
-  /// you do not hold is undefined behaviour in the OS primitive, and a
-  /// Windows `CRITICAL_SECTION` held twice would be released one level only.
-  wait_with : (
+  /// The wait on a mutex that guards std's own state and lends no value: the
+  /// caller took it with `_raw_lock`. Panics unless the calling thread holds it.
+  _wait_on : (
     fn(generic(T : Type), self : &Self, m : &Mutex(T), where(T <: Send)) -> unit
   )({
     m._park_begin();
+    unsafe(self._wait_raw(m._raw_handle_ptr()));
+    m._park_end();
+  }),
+  /// Block until another thread calls `notify_one` or `notify_all`. Call it
+  /// from inside `m.with_lock(...)` and give it the value that the body was
+  /// lent: the wait releases `m` while it is parked and holds it again on return.
+  ///
+  /// ```yo
+  /// { Mutex } :: import("std/sync/mutex");
+  /// { Condvar } :: import("std/sync/condvar");
+  /// wait_until_ready :: (fn(m : &Mutex(bool), cv : &Condvar) -> unit)(
+  ///   m.with_lock({ &m, &cv }(ready) => {
+  ///     while(!ready.*, {
+  ///       cv.wait_with(m, ready);
+  ///     });
+  ///   })
+  /// );
+  /// ```
+  ///
+  /// Another thread may change or replace the value while this one is parked,
+  /// so a reference into it that was taken before the wait is over (E0911 where
+  /// it is used after); `v` itself is good again when the wait returns. This is
+  /// Rust's `wait`, which takes the `MutexGuard` and hands it back.
+  ///
+  /// PANICS unless the calling thread holds `m` (rule D5: a wait on a mutex you
+  /// do not hold is undefined behaviour in the OS primitive), and unless `v` is
+  /// the value that `m` protects.
+  wait_with : (
+    fn(generic(T : Type), self : &Self, m : &Mutex(T), v : &mut T, where(T <: Send)) -> unit
+  )({
+    m._park_begin();
+    m._check_lent(v, "Condvar.wait_with: the value is not the one that this mutex protects");
     unsafe(self._wait_raw(m._raw_handle_ptr()));
     m._park_end();
   }),
@@ -136,7 +143,7 @@ impl(
   /// deadline := Duration.from_millis(i64(500));
   /// while(!ready(), {
   ///   cond(
-  ///     !cv.wait_timeout_with(m, deadline) => {
+  ///     !cv.wait_timeout_with(m, v, deadline) => {
   ///       // timed out — give up, or re-arm with the remaining budget
   ///       break;
   ///     },
@@ -157,15 +164,14 @@ impl(
   _wait_timeout_raw : (fn(self : &Self, handle : *__YO_THREAD_SYNC_TYPE, timeout : Duration) -> bool)(
     unsafe(__yo_cond_timedwait(addr_of(self._state.*.cv), handle, timeout.as_nanos()))
   ),
-  /// `wait_timeout` spelled against the `Mutex` itself — the PUBLIC form of
-  /// the raw-handle method above, with the same `true` = woken (possibly
-  /// spuriously) / `false` = timed out contract. Call it from inside
-  /// `m.with_lock(...)`, exactly as `wait_with`.
-  /// PANICS unless the calling thread holds `m`, exactly as `wait_with`.
+  /// `wait_with` with a deadline: `true` = woken (possibly spuriously), `false`
+  /// = timed out. Called from inside `m.with_lock(...)` with the value that the
+  /// body was lent, and with the same two panics as `wait_with`.
   wait_timeout_with : (
-    fn(generic(T : Type), self : &Self, m : &Mutex(T), timeout : Duration, where(T <: Send)) -> bool
+    fn(generic(T : Type), self : &Self, m : &Mutex(T), v : &mut T, timeout : Duration, where(T <: Send)) -> bool
   )({
     m._park_begin();
+    m._check_lent(v, "Condvar.wait_timeout_with: the value is not the one that this mutex protects");
     woke := unsafe(self._wait_timeout_raw(m._raw_handle_ptr(), timeout));
     m._park_end();
     woke

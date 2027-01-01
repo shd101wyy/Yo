@@ -26,7 +26,7 @@ import("std/fmt");
 test("wait_timeout reports a timeout when nobody signals", {
   m := Mutex(i64).new(i64(0));
   cv := Condvar.new();
-  woken := m.with_lock({ &m, &cv }(_v) => cv.wait_timeout_with(m, Duration.from_millis(i64(40))));
+  woken := m.with_lock({ &m, &cv }(v) => cv.wait_timeout_with(m, v, Duration.from_millis(i64(40))));
   assert(!woken, "an unsignalled wait reports false");
 });
 test("wait_timeout returns true when signalled before the deadline", {
@@ -39,10 +39,10 @@ test("wait_timeout returns true when signalled before the deadline", {
     _ := ready.recv();
     m.*.with_lock({ &cv }(_v) => cv.*.*.notify_one());
   });
-  woken := m.*.with_lock({ &m, &cv, &ready }(_v) => {
+  woken := m.*.with_lock({ &m, &cv, &ready }(v) => {
     _ := ready.send(i32(1));
     // A 10s budget that must not be consumed.
-    cv.*.*.wait_timeout_with(&m.*.*, Duration.from_secs(i64(10)))
+    cv.*.*.wait_timeout_with(&m.*.*, v, Duration.from_secs(i64(10)))
   });
   signaller.join();
   assert(woken, "a signalled wait reports true, not a timeout");
@@ -50,12 +50,12 @@ test("wait_timeout returns true when signalled before the deadline", {
 test("wait_timeout treats a zero and a negative Duration as 'do not block'", {
   m := Mutex(i64).new(i64(0));
   cv := Condvar.new();
-  m.with_lock({ &m, &cv }(_v) => {
-    assert(!cv.wait_timeout_with(m, Duration.zero()), "zero times out");
+  m.with_lock({ &m, &cv }(v) => {
+    assert(!cv.wait_timeout_with(m, v, Duration.zero()), "zero times out");
     // A negative Duration must clamp to zero rather than becoming a very long
     // wait through an unsigned conversion.
     assert(
-      !cv.wait_timeout_with(m, Duration.from_millis(i64(-5))),
+      !cv.wait_timeout_with(m, v, Duration.from_millis(i64(-5))),
       "a negative Duration times out too"
     );
   });
@@ -67,8 +67,8 @@ test("wait_timeout re-acquires the mutex before returning", {
   // following acquisition from another thread would then be able to interleave.
   m := Mutex(i64).new(i64(0));
   cv := Condvar.new();
-  m.with_lock({ &m, &cv }(_v) => {
-    cv.wait_timeout_with(m, Duration.from_millis(i64(20)));
+  m.with_lock({ &m, &cv }(v) => {
+    cv.wait_timeout_with(m, v, Duration.from_millis(i64(20)));
     // Still held here, so the guard's unlock at the closure's end is on a
     // mutex we hold, and a try after it must be the only thing that can
     // take it.
@@ -90,12 +90,12 @@ test("wait blocks until signalled, with the predicate re-checked", {
       cv.*.*.notify_one();
     });
   });
-  m.*.with_lock({ &m, &cv, &flag, &waiting }(_v) => {
+  m.*.with_lock({ &m, &cv, &flag, &waiting }(v) => {
     _ := waiting.send(i32(1));
     // The predicate loop is the contract: a spurious wake must not be mistaken
     // for the condition becoming true.
     while(flag.*.*.load(MemoryOrder.SeqCst) == i32(0), {
-      cv.*.*.wait_with(&m.*.*);
+      cv.*.*.wait_with(&m.*.*, v);
     });
   });
   setter.join();
@@ -118,10 +118,10 @@ test("notify_all releases every waiter", {
         woken : Arc.clone(woken),
         parked : parked.clone()
       }(io) => {
-        m.*.with_lock({ &m, &cv, &flag, &parked }(_v) => {
+        m.*.with_lock({ &m, &cv, &flag, &parked }(v) => {
           _ := parked.send(i32(1));
           while(flag.*.*.load(MemoryOrder.SeqCst) == i32(0), {
-            cv.*.*.wait_with(&m.*.*);
+            cv.*.*.wait_with(&m.*.*, v);
           });
         });
         woken.*.fetch_add(i32(1), MemoryOrder.SeqCst);
@@ -148,4 +148,57 @@ test("notify_all releases every waiter", {
   // would leave three of them parked and this test would hang rather than
   // report a wrong number.
   assert(woken.*.load(MemoryOrder.SeqCst) == i32(4), "all four waiters ran to completion");
+});
+// ============================================================================
+// The wait takes the value that the body was lent
+// (issues/fixed/2027-01-02-condvar-wait-with-lets-another-thread-free-what-the-with-lock-body-still-refers-to.md)
+// ============================================================================
+test("a reference into the value ends at the wait, and the value is good after it", {
+  comptime_expect_error({
+    m := Mutex(ArrayList(i32)).new(ArrayList(i32).new());
+    cv := Condvar.new();
+    m.with_lock({ &m, &cv }(v) => {
+      first := v.*.first();
+      cv.wait_with(m, v);
+      assert(first.is_none(), "read after the wait");
+    });
+  }, "borrowed");
+  comptime_expect_error({
+    m := Mutex(ArrayList(i32)).new(ArrayList(i32).new());
+    cv := Condvar.new();
+    m.with_lock({ &m, &cv }(v) => {
+      first := v.*.first();
+      _ := cv.wait_timeout_with(m, v, Duration.zero());
+      assert(first.is_none(), "read after the wait");
+    });
+  }, "borrowed");
+  m := Arc.new(Mutex(ArrayList(i32)).new(ArrayList(i32).new()));
+  cv := Arc.new(Condvar.new());
+  m.*.with_lock(v => v.*.push(i32(1)));
+  parked := Channel(i32).new(usize(1));
+  setter := Thread(unit).spawn({ m : Arc.clone(m), cv : Arc.clone(cv), parked : parked.clone() }(_io) => {
+    _ := parked.recv();
+    m.*.with_lock({ &cv }(v) => {
+      v.*.clear();
+      v.*.shrink_to_fit();
+      v.*.push(i32(7));
+      cv.*.*.notify_one();
+    });
+  });
+  seen := m.*.with_lock({ &m, &cv, &parked }(v) => {
+    before := match(v.*.first(), .Some(x) => x.*, .None => i32(0));
+    _ := parked.send(i32(1));
+    while(match(v.*.first(), .Some(x) => (x.* == before), .None => true), {
+      cv.*.*.wait_with(&m.*.*, v);
+    });
+    v.*.push(i32(8));
+    v.*(usize(0)) + v.*(usize(1))
+  });
+  setter.join();
+  assert(seen == i32(15), "the body reads what the other thread stored");
+});
+test("a wait on a mutex over unit", {
+  m := Mutex(unit).new(());
+  cv := Condvar.new();
+  assert(!m.with_lock({ &m, &cv }(v) => cv.wait_timeout_with(m, v, Duration.from_millis(i64(1)))), "times out");
 });
