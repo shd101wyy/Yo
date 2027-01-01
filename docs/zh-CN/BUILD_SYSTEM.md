@@ -1,6 +1,6 @@
 # 构建系统
 
-Yo 内置了一个声明式构建系统，灵感来自 [Zig 的构建系统](https://ziglang.org/learn/build-system/) 和 [Nix](https://nixos.org/)。构建配置写在 `build.yo` 文件中，在编译期求值——无需额外的配置格式。
+本页是 `yo build` 的参考：构建文件 `build.yo`、包清单 `yo.toml`、依赖和缓存。构建系统是声明式的，借鉴了 [Zig 的构建系统](https://ziglang.org/learn/build-system/)：`build.yo` 是一个在编译期求值的 Yo 文件，说明要构建什么。
 
 ## 快速上手
 
@@ -40,7 +40,7 @@ my-project/
 └── README.md
 ```
 
-这些 agent 文件仅在不存在时创建。它们不携带语言知识的副本：`yo context` 从已安装的工具链打印与版本匹配的指南包，所以升级后不会过期。
+这些面向代理的文件仅在不存在时创建。它们不含语言规则的副本，只说明要运行 `yo context`，由它打印所安装版本的规则。
 
 构建输出位于 `yo-out/<target>/` 目录下，按目标三元组组织（类似 Cargo）：
 
@@ -65,7 +65,7 @@ yo-out/
 ```yo
 build :: import("std/build");
 
-// 定义产物——每个都返回一个 Step 用于依赖连接
+// 定义产物。每个调用返回一个 Step
 exe :: build.executable(.{
   name : "my-project",
   root : "./src/main.yo"
@@ -95,7 +95,7 @@ test_step.depend_on(tests);
 
 ## 配置结构体
 
-构建产物使用带有默认字段值的结构体类型（类似 Zig 的 options 模式）。只有 `name` 和 `root` 是必填的——其余都有合理的默认值：
+每个构建函数接受一个结构体。只有 `name` 和 `root` 是必填的，其余字段有默认值：
 
 ### `Executable`
 
@@ -107,7 +107,7 @@ test_step.depend_on(tests);
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
 | `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c`。这样的步骤需要 `backend : .C` |
-| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
+| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件。它只影响 `backend : .C`：通过 LLVM 的构建总是分成单元 |
 | `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### `StaticLibrary`
@@ -151,9 +151,11 @@ test_step.depend_on(tests);
 | 值                      | 编译器标志 | 描述                 |
 | ----------------------- | ---------- | -------------------- |
 | `Optimize.Debug`        | `-O0 -g`   | 无优化，包含调试符号 |
-| `Optimize.ReleaseSafe`  | `-O2`      | 优化并保留安全检查   |
-| `Optimize.ReleaseFast`  | `-O3`      | 最大性能             |
-| `Optimize.ReleaseSmall` | `-Os`      | 优化二进制体积       |
+| `Optimize.ReleaseSafe`  | `-O2`      | 优化                 |
+| `Optimize.ReleaseFast`  | `-O3`      | 更多优化，体积往往更大 |
+| `Optimize.ReleaseSmall` | `-Os`      | 针对体积优化         |
+
+任何级别都不去掉检查：边界检查、整数溢出检查和契约在每个级别都会运行。
 
 ### 后端
 
@@ -177,8 +179,8 @@ test_step.depend_on(tests);
 mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模块。缺少它时编译失败，并给出
 查找的路径；不会退回到系统分配器。在源码检出中运行
 `git -c protocol.file.allow=always submodule update --init`。`scripts/install.sh`
-由发布的单文件 `yo.c` 构建的安装（没有发布包的平台，或使用 `--from-source`、`--c-compiler`、`--c-flags`
-时）不含 `vendor/`，因此那里无法使用 mimalloc。wasm 目标上同样没有 mimalloc，在那里导入
+由发布的单文件 `yo.c` 构建的安装（使用 `--from-source`、`--c-compiler` 或 `--c-flags` 时）
+不含 `vendor/`，因此那里无法使用 mimalloc。wasm 目标上同样没有 mimalloc，在那里导入
 它同样是错误。
 
 对每个 C 编译器和每组标志，mimalloc 只编译一次，结果放在 `<cache>/objects/`，以后这样构建的
@@ -243,28 +245,7 @@ WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许�
 
 ## 构建步骤
 
-步骤是命名的目标，定义了 `yo build <step>` 的行为。每个构建函数（`executable`、`static_library`、`test`、`run`）都返回一个 `Step` 值。使用 `step.depend_on(dep)` 来连接依赖：
-
-```yo
-build :: import("std/build");
-
-// 每个构建函数都返回一个 Step
-exe :: build.executable(.{ name : "my-app", root : "./src/main.yo" });
-lib :: build.static_library(.{ name : "my-lib", root : "./src/lib.yo" });
-tests :: build.test(.{ name : "tests", root : "./tests/" });
-run_exe :: build.run(exe);
-
-// 创建命名步骤并连接依赖
-install :: build.step("install", "Build all artifacts");
-install.depend_on(exe);
-install.depend_on(lib);
-
-run_step :: build.step("run", "Run the application");
-run_step.depend_on(run_exe);
-
-test_step :: build.step("test", "Run unit tests");
-test_step.depend_on(tests);
-```
+步骤是命名的目标，定义了 `yo build <step>` 的行为。每个构建函数（`executable`、`static_library`、`test`、`run`）都返回一个 `Step` 值。`step.depend_on(dep)` 把 `dep` 排在 `step` 之前，见上文的 [`build.yo`](#buildyo)。
 
 ### 基于 DAG 的执行
 
@@ -420,7 +401,7 @@ raylib :: import("raylib-yo"); // 依赖的 [modules] default
 
 ## 链接库
 
-使用 `step.link()` 将任何库链接到产物 —— 支持静态库、共享库和系统库。类似 Zig 的 `exe.linkLibrary(lib)`：
+`step.link(library)` 把静态库、共享库或系统库链接到产物：
 
 ```yo
 build :: import("std/build");
@@ -450,14 +431,12 @@ install.depend_on(exe);
 install.depend_on(lib);
 ```
 
-`step.link()` 会自动判断库类型：
-
-- **静态/共享库** — 先编译，输出传给链接器
-- **系统库** — 在构建时通过 `pkg-config` 解析，标志应用于产物
+- **静态库或共享库**先被编译，它的文件交给链接器。
+- **系统库**在构建时用 `pkg-config` 查找，得到的标志用于该产物（[系统库](#系统库pkg-config)）。
 
 ### 使用 `extern "Yo"` 进行跨模块链接
 
-静态库导出的 Yo 函数可以通过 `extern "Yo"` 被其他模块调用。这类似于 Zig 的 `@import` 跨模块机制。
+静态库或共享库导出 Yo 函数，链接它的程序通过 `extern("Yo", …)` 调用它们。这适用于单独编译的库；要使用某个模块的代码，请用 `import`。
 
 **库模块**（`add.yo`）：
 
@@ -505,7 +484,14 @@ install.depend_on(exe);
 install.depend_on(lib);
 ```
 
-运行 `yo build` 产生：
+调用 `extern` 函数是 `unsafe` 的，因为编译器无法检查你写的签名。某个模块的不安全函数多于包的
+[`unsafe-baseline.tsv`](MEMORY_SAFETY.md#unsafe-baselinetsv没有写明之前模块就是安全的) 所允许的数量时，`yo build` 会停止；
+没有这个文件时，允许的数量为 0。因此先写出这个文件：
+
+```bash
+yo unsafe-report . --write-baseline   # 写出 unsafe-baseline.tsv
+yo build
+```
 
 ```
 yo-out/
@@ -518,7 +504,7 @@ yo-out/
 
 在库模式下，编译器会：
 
-1. 对导出函数使用普通的 C 名称（如 `add` 而非 `fn_yo3818ce2d_id_3_add`）
+1. 让导出函数使用普通的 C 名称（`add`）
 2. 将所有内部运行时函数标记为 `static`，避免链接时的重复符号
 3. 跳过 `main()` 包装函数的生成
 
@@ -531,48 +517,44 @@ yo compile demo.yo --extern libadd.a -o demo
 
 ## 构建选项
 
-类似 Zig 的 `b.option()`，可以声明用户可配置的构建选项，并通过 CLI 的 `-Dname=value` 设置：
+构建选项是由命令行用 `-Dname=value` 设置的值：
 
 ```yo
 build :: import("std/build");
 
-// 声明带有默认值的构建选项
-strip :: build.option(.{
-  name : "strip",
-  description : "Strip debug symbols",
+// 值是一个 `comptime_str`：`-Dfast=…` 给出的值，或默认值
+fast :: build.option(.{
+  name : "fast",
+  description : "Build with optimization",
   default : "false"
 });
 
-opt_level :: build.option(.{
-  name : "opt",
-  description : "Optimization level",
-  default : "debug"
+exe :: build.executable(.{
+  name : "my-app",
+  root : "./src/main.yo",
+  optimize : cond((fast == "true") => build.Optimize.ReleaseFast, true => build.Optimize.Debug)
 });
+
+install :: build.step("install", "Build all artifacts");
+install.depend_on(exe);
 ```
 
 CLI 用法：
 
 ```bash
-yo build -Dstrip=true -Dopt=release-fast
-yo build run -Dstrip=true
-```
-
-如果没有提供 `-D` 标志，则使用默认值。布尔选项省略 `=` 时默认为 `"true"`：
-
-```bash
-yo build -Dstrip       # 等同于 -Dstrip=true
+yo build -Dfast=true
+yo build run -Dfast     # 省略 `=` 时，值为 "true"
 ```
 
 运行 `yo build --list-options` 可以查看此构建文件声明了哪些选项，包括每个选项的描述、默认值以及当前生效的值：
 
 ```
-$ yo build --list-options
+$ yo build --list-options -Dfast
 Available options:
-  -Dopt=<value>     Optimization level (default: "debug", now: "release-fast")
-  -Dstrip=<value>   Strip debug symbols (default: "false", now: "false")
+  -Dfast=<value>   Build with optimization (default: "false", now: "true")
 ```
 
-构建文件没有声明的 `-D` 名称会**报错**，而不是被默默忽略——否则 `-Dstrip=true` 里的一个拼写错误看起来就只是构建无视了你。依赖的选项有自己的命名空间：`-D<依赖名>.<选项>=<值>` 会传给该依赖的 `build.option("<选项>")`，该依赖未声明的名称同样报错。
+构建文件没有声明的 `-D` 名称会报错。依赖的选项有自己的命名空间：`-D<依赖名>.<选项>=<值>` 会传给该依赖的 `build.option("<选项>")`，该依赖未声明的名称同样报错。
 
 ### `BuildOption`
 
@@ -581,6 +563,35 @@ Available options:
 | `name`        | `comptime_str` | _（必填）_ | 选项名称         |
 | `description` | `comptime_str` | _（必填）_ | 帮助文本         |
 | `default`     | `comptime_str` | `""`       | 未设置时的默认值 |
+
+### 读取环境变量：`build.env`
+
+构建文件可以读取环境变量，其他任何地方都不行：
+
+```yo
+build :: import("std/build");
+
+ci :: build.env_is_set("CI");
+pkgpath :: build.env("PKG_CONFIG_PATH", "");
+```
+
+| | |
+| --- | --- |
+| `build.env(name, fallback)` | 变量的值；未设置时为 `fallback` |
+| `build.env_is_set(name)` | 变量是否存在——否则「值恰好等于 fallback」与「未设置」无法区分 |
+
+**优先使用 `build.option` 与 `-Dname=value`。** option 是显式声明的，会被
+`yo build --list-options` 列出，也会体现在产生该次构建的命令里。只有在确实属于
+环境的场景才用 `env`：CI 检测、`PKG_CONFIG_PATH`、依赖具体机器的默认值。
+
+两条保证使它足够安全：
+
+- **只有构建文件能读。** 普通模块若读取环境，在 `yo build`、`yo check`、
+  `yo test` 和编辑器下会表示不同的程序，因此该 builtin 在其他任何位置都是编译
+  错误——错误信息会指出改用 `-D`。
+- **每次读取都是输入。** 变量名与取值会并入产物的输入指纹，因此构建文件所依赖的
+  变量一旦变化就会重新构建，而不是沿用过期产物。`env_is_set` 探测同样计入：
+  变量是否存在正是该次构建所依据的条件。
 
 ## 交叉编译
 
@@ -623,24 +634,7 @@ build.executable(.{
 yo build --target wasm32-unknown-emscripten
 ```
 
-### 支持的目标
-
-| 目标三元组             | 说明                       |
-| ---------------------- | -------------------------- |
-| `x86_64-unknown-linux-gnu`     | Linux x86-64（glibc）      |
-| `x86_64-unknown-linux-musl`    | Linux x86-64（musl）       |
-| `aarch64-unknown-linux-gnu`    | Linux ARM64（glibc）       |
-| `aarch64-unknown-linux-musl`   | Linux ARM64（musl）        |
-| `aarch64-apple-darwin`        | macOS Apple Silicon        |
-| `x86_64-apple-darwin`         | macOS Intel                |
-| `x86_64-pc-windows-msvc`  | Windows x86-64             |
-| `aarch64-pc-windows-msvc` | Windows ARM64              |
-| `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
-| `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
-| `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
-| `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
-
-目标名与 Rust 的拼写完全一致——没有缩写或别名；无法识别的拼写会被拒绝，并列出支持的目标。
+目标名与 Rust 的拼写完全一致。其他拼写会被拒绝，并列出支持的目标，即[编译目标](#编译目标)中的那些。
 
 ### WASM Emscripten 环境
 
@@ -649,7 +643,7 @@ yo build --target wasm32-unknown-emscripten
 - 输出为 `.html` + `.js` + `.wasm`（完整的浏览器页面）
 - **不**添加 `-sNODERAWFS`（该选项使用 `require('fs')`，浏览器中不存在）
 - 始终添加 `-sEMULATE_FUNCTION_POINTER_CASTS=1`（代码生成所需）
-- 通过 `system_library()` 声明的系统库以 `-l<name>` 形式传递给 emcc（跳过 pkg-config/vcpkg 宿主平台解析）
+- 通过 `system_library()` 声明的系统库以 `-l<name>` 形式传递给 emcc，不询问 `pkg-config`
 
 #### 输出格式自动检测
 
@@ -820,35 +814,6 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 `--chunk-fallback` 让分块变成一种意愿：使用 gcc，或者 clang 没有能读取 LLVM bitcode 的链接器时，程序是一个 C
 文件，并有一行说明原因。`yo build` 对设置了 `emit_chunks` 的产物会传递它。
 
-### 读取环境变量：`build.env`
-
-构建文件可以读取环境变量，其他任何地方都不行：
-
-```yo
-build :: import("std/build");
-
-ci :: build.env_is_set("CI");
-pkgpath :: build.env("PKG_CONFIG_PATH", "");
-```
-
-| | |
-| --- | --- |
-| `build.env(name, fallback)` | 变量的值；未设置时为 `fallback` |
-| `build.env_is_set(name)` | 变量是否存在——否则「值恰好等于 fallback」与「未设置」无法区分 |
-
-**优先使用 `build.option` 与 `-Dname=value`。** option 是显式声明的，会被
-`yo build --list-options` 列出，也会体现在产生该次构建的命令里。只有在确实属于
-环境的场景才用 `env`：CI 检测、`PKG_CONFIG_PATH`、依赖具体机器的默认值。
-
-两条保证使它足够安全：
-
-- **只有构建文件能读。** 普通模块若读取环境，在 `yo build`、`yo check`、
-  `yo test` 和编辑器下会表示不同的程序，因此该 builtin 在其他任何位置都是编译
-  错误——错误信息会指出改用 `-D`。
-- **每次读取都是输入。** 变量名与取值会并入产物的输入指纹，因此构建文件所依赖的
-  变量一旦变化就会重新构建，而不是沿用过期产物。`env_is_set` 探测同样计入：
-  变量是否存在正是该次构建所依据的条件。
-
 ## `yo init` 参考
 
 ```
@@ -862,19 +827,8 @@ Options:
                          （my_App → my-app）
 ```
 
-创建以下文件：
-
-- `yo.toml` — 包清单：`[package]` 的名称与版本、`[modules] default = "src/lib.yo"`、一个空的 `[dependencies]` 表
-- `build.yo` — 构建配置
-- `src/main.yo` — 可执行文件入口
-- `src/lib.yo` — 库代码
-- `tests/main.test.yo`、`tests/lib.test.yo` — 测试文件
-- `.gitignore`、`.gitattributes`（所有检出都使用 LF 行尾）、`README.md`
-
-随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
-
-- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包）
-- `CLAUDE.md` — 只有一行 `@AGENTS.md`，因为 Claude Code 读取 `CLAUDE.md` 而不是 `AGENTS.md`
+它创建[项目结构](#项目结构)中列出的文件。`yo.toml` 含有包的名称和版本、`[modules] default = "src/lib.yo"`
+以及一个空的 `[dependencies]` 表。
 
 ## 多目标构建
 
@@ -883,7 +837,6 @@ Options:
 ```yo
 build :: import("std/build");
 
-// 模块定义
 // 原生构建
 native :: build.executable(.{
   name : "my-app",
@@ -1002,7 +955,7 @@ snapshot  = { git = "https://github.com/user/snapshot-yo", version = "^0.4" }
 | `version`     | 本包的语义化版本（发布标签 `vX.Y.Z` 所携带的版本）                 |
 | `description` | 自由文本                                                         |
 | `license`     | SPDX 标识符                                                      |
-| `yo`          | 最低编译器版本（与 `.yo-version` 对应）                           |
+| `yo`          | 该包所面向的编译器版本。它只是信息：没有命令把它与正在运行的版本比较；固定版本用 `.yo-version`（[VERSION_MANAGEMENT.md](./VERSION_MANAGEMENT.md)） |
 
 #### 在构建文件中读取 `[package]`：`build.manifest()`
 
@@ -1215,7 +1168,9 @@ yo cache gc
 ├── objects/                      # 编译好的 C 单元与完成的构建，由所有检出共享，不超过 1 GB（`YO_CACHE_MAX`）
 ├── store.lock                    # 把源码树重命名进存储时持有的锁
 ├── projects                      # 运行过 `yo install` 的所有项目——`yo cache gc` 据此保留
-└── versions/                     # 已缓存的 Yo 工具链（`yo version`）
+├── versions/                     # 已缓存的 Yo 版本（`yo version`）
+├── toolchains/                   # Yo 自己的 C 工具链（`yo toolchain`）
+└── latest.json                   # 上次查询到的最新版本
 ```
 
 包树的名字**就是**它的内容哈希，因此 `import("dep")` 只凭 `yo.lock` 就能解析（`integrity` → `store/sha256/<hash>`），新克隆的项目 `yo build` 不访问网络就能找到锁记录的一切，而内容漂移的树不再对应它的名字。`yo build` 还会把 `yo-out/deps/<name>` 链接到每个依赖的存储树，让编辑器能通过稳定路径打开依赖源码（是输出而非输入；Windows 上不创建）。
@@ -1281,7 +1236,7 @@ build.system_library(.{
 });
 ```
 
-当 `pkg-config` 可用时（Linux、macOS），它会自动使用 `name` 作为 pkg-config 包名来解析头文件路径和链接标志。当 `pkg-config` 不可用时（常见于 Windows），使用 fallback 字段。依赖的构建文件中的相对 fallback 路径相对于该依赖的目录。
+`name` 是向 `pkg-config` 查询的包名，头文件路径和链接标志取自它的回答。没有 `pkg-config`，或者它不认识这个包时，使用 `fallback_*` 字段。依赖的构建文件中的相对 fallback 路径相对于该依赖的目录。
 
 `defines` 是一个以空格分隔的预处理器宏定义列表，Yo 会将其传递给 C 编译器（clang/gcc 使用 `-D...`，MSVC 使用 `/D...`），用于链接此系统库的任何产物。这适用于头文件修正、功能开关或属于库集成而非编译器本身的平台特定兼容性宏。
 
@@ -1464,39 +1419,18 @@ yo build doc          # 生成文档
 yo build --list-steps # 查看所有步骤（包括 doc）
 ```
 
-### `DocFormat`
-
-```yo
-DocFormat :: enum(
-  Html,
-  // 完全离线的静态 HTML 网站（默认）
-  Markdown,
-  // README.md + module/<name>.md 文件
-  Json // 机器可读的 doc.json
-);
-```
-
 ### `DocConfig`
 
-```yo
-DocConfig :: struct(
-  name : comptime_str,
-  // 步骤名称
-  root : comptime_str,
-  // 源码根文件/目录
-  (output : comptime_str) ?= "yo-out/doc",
-  // 输出目录
-  (format : DocFormat) ?= DocFormat.Html,
-  // 输出格式
-  (title : comptime_str) ?= "",
-  // 自定义站点标题
-  (version : comptime_str) ?= "",
-  // 发布版本；为空时从 git 检测
-  (logo : comptime_str) ?= "",
-  // 侧边栏顶部图片
-  (favicon : comptime_str) ?= "" // 站点图标
-);
-```
+| 字段      | 类型           | 默认值           | 描述                                   |
+| --------- | -------------- | ---------------- | -------------------------------------- |
+| `name`    | `comptime_str` | _（必填）_       | 步骤名称                               |
+| `root`    | `comptime_str` | _（必填）_       | 源文件或目录                           |
+| `output`  | `comptime_str` | `"yo-out/doc"`   | 输出目录                               |
+| `format`  | `DocFormat`    | `DocFormat.Html` | `DocFormat.Html`、`.Markdown` 或 `.Json`（见[输出格式](#输出格式)） |
+| `title`   | `comptime_str` | `""`             | 站点标题                               |
+| `version` | `comptime_str` | `""`             | 发布版本；为空时取自 git               |
+| `logo`    | `comptime_str` | `""`             | 侧边栏顶部的图片                       |
+| `favicon` | `comptime_str` | `""`             | 站点图标                               |
 
 `logo` 渲染为侧边栏顶部的 `<img class="logo">`，`favicon` 渲染为页面的
 `<link rel="icon">`；两者都原样写入 HTML，因此路径由浏览器相对生成的页面解析。

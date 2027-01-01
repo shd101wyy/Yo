@@ -122,7 +122,7 @@ inc :: (fn() -> unit)({
 - `mut` 变量不能借给一次调用（E0916）。请先把它拷贝到局部变量：`v := counter; println(&v);`。
 - 没有值的声明 `a : i32;` 得到的变量无法读取（E0404）。
 - 所有线程共享同一个变量，因此在另一个线程上运行的代码不能触及 `mut` 变量（E0602）。
-  `thread_local(mut(x)) := e` 让每个线程各有一个（[THREAD_SAFETY.md](./THREAD_SAFETY.md#模块级全局变量)）。
+  `thread_local(mut(x)) := e` 让每个线程各有一个（[THREAD_SAFETY.md](./THREAD_SAFETY.md#模块级绑定)）。
 
 ### 顶层的语句
 

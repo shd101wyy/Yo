@@ -1,6 +1,6 @@
 # Build System
 
-Yo includes a declarative build system inspired by [Zig's build system](https://ziglang.org/learn/build-system/) and [Nix](https://nixos.org/). Build configuration lives in a `build.yo` file that is evaluated at compile time — no separate config format needed.
+This page is the reference of `yo build`: the build file `build.yo`, the package manifest `yo.toml`, dependencies and the cache. The build system is declarative and takes after [Zig's](https://ziglang.org/learn/build-system/): `build.yo` is a Yo file that is evaluated at compile time and says what to build.
 
 ## Quick Start
 
@@ -40,9 +40,9 @@ my-project/
 └── README.md
 ```
 
-The agent files are only created if they do not already exist. They carry no
-copy of the language knowledge: `yo context` prints the version-matched pack
-from the installed toolchain, so nothing goes stale on an upgrade.
+The agent files are only created if they do not already exist. They hold no copy of
+the language rules: they say to run `yo context`, which prints the rules of the
+installed version.
 
 Build output goes to `yo-out/<target>/`, organized by target triple (like Cargo):
 
@@ -67,7 +67,7 @@ The build file is a regular Yo source file that imports the `std/build` module. 
 ```yo
 build :: import("std/build");
 
-// Define artifacts — each returns a Step for dependency wiring
+// Define artifacts. Each call returns a Step
 exe :: build.executable(.{
   name : "my-project",
   root : "./src/main.yo"
@@ -97,7 +97,7 @@ test_step.depend_on(tests);
 
 ## Config Structs
 
-Build artifacts use struct types with default field values (like Zig's options pattern). Only `name` and `root` are required — everything else has sensible defaults:
+Each build function takes a struct. Only `name` and `root` are required; the other fields have defaults:
 
 ### `Executable`
 
@@ -109,7 +109,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 | `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c`. The step needs `backend : .C` |
-| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
+| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO. It changes `backend : .C` only: a build through LLVM is always in units |
 | `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `StaticLibrary`
@@ -153,9 +153,11 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | Value                   | Compiler Flags | Description                    |
 | ----------------------- | -------------- | ------------------------------ |
 | `Optimize.Debug`        | `-O0 -g`       | No optimization, debug symbols |
-| `Optimize.ReleaseSafe`  | `-O2`          | Optimized with safety checks   |
-| `Optimize.ReleaseFast`  | `-O3`          | Maximum performance            |
-| `Optimize.ReleaseSmall` | `-Os`          | Optimize for binary size       |
+| `Optimize.ReleaseSafe`  | `-O2`          | Optimized                      |
+| `Optimize.ReleaseFast`  | `-O3`          | Optimized more, often larger   |
+| `Optimize.ReleaseSmall` | `-Os`          | Optimized for size             |
+
+No level removes a check: a bounds check, an integer overflow check or a contract runs in each of them.
 
 ### Backends
 
@@ -182,8 +184,7 @@ checkout carries it as a git submodule. When it is missing, the compile fails
 and names the path it looked for; it never falls back to the system allocator.
 In a checkout, run `git -c protocol.file.allow=always submodule update --init`.
 An install that `scripts/install.sh` built from the published single-file
-`yo.c` (platforms without a release bundle, `--from-source`, `--c-compiler` or
-`--c-flags`) has no `vendor/`, so mimalloc is unavailable there. mimalloc is
+`yo.c` (`--from-source`, `--c-compiler` or `--c-flags`) has no `vendor/`, so mimalloc is unavailable there. mimalloc is
 not available on wasm targets either, so importing it there is an error as
 well.
 
@@ -253,28 +254,7 @@ The host target is also available as `build.target_host`.
 
 ## Build Steps
 
-Steps are named targets that define what `yo build <step>` does. Every build function (`executable`, `static_library`, `test`, `run`) returns a `Step` value. Use `step.depend_on(dep)` to wire dependencies:
-
-```yo
-build :: import("std/build");
-
-// Each build function returns a Step
-exe :: build.executable(.{ name : "my-app", root : "./src/main.yo" });
-lib :: build.static_library(.{ name : "my-lib", root : "./src/lib.yo" });
-tests :: build.test(.{ name : "tests", root : "./tests/" });
-run_exe :: build.run(exe);
-
-// Create named steps and wire dependencies
-install :: build.step("install", "Build all artifacts");
-install.depend_on(exe);
-install.depend_on(lib);
-
-run_step :: build.step("run", "Run the application");
-run_step.depend_on(run_exe);
-
-test_step :: build.step("test", "Run unit tests");
-test_step.depend_on(tests);
-```
+Steps are named targets that define what `yo build <step>` does. Every build function (`executable`, `static_library`, `test`, `run`) returns a `Step` value. `step.depend_on(dep)` puts `dep` before `step`, as in [`build.yo`](#buildyo) above.
 
 ### DAG-Based Execution
 
@@ -430,7 +410,7 @@ This works in every command — `yo build`, `yo compile`, `yo check`, `yo test`,
 
 ## Linking Libraries
 
-Use `step.link()` to link any library to an artifact — works with static, shared, and system libraries. Similar to Zig's `exe.linkLibrary(lib)`:
+`step.link(library)` links a static, shared or system library to an artifact:
 
 ```yo
 build :: import("std/build");
@@ -460,14 +440,12 @@ install.depend_on(exe);
 install.depend_on(lib);
 ```
 
-`step.link()` automatically determines the library type:
-
-- **Static/shared libraries** — compiled first, output passed to the linker
-- **System libraries** — resolved via `pkg-config` at build time, flags applied to the artifact
+- A **static or shared library** is compiled first, and its file is given to the linker.
+- A **system library** is found with `pkg-config` at build time, and its flags are used for the artifact ([System Libraries](#system-libraries-pkg-config)).
 
 ### Cross-Module Linking with `extern "Yo"`
 
-Static libraries export Yo functions that other modules can call using `extern "Yo"`. This is similar to Zig's `@import` across modules.
+A static or shared library exports Yo functions, and a program that links it calls them through `extern("Yo", …)`. This is for a library that is compiled on its own; the code of a module is used with `import`.
 
 **Library module** (`add.yo`):
 
@@ -515,7 +493,15 @@ install.depend_on(exe);
 install.depend_on(lib);
 ```
 
-Running `yo build` produces:
+The call of an `extern` function is `unsafe`, because the compiler cannot check the
+signature you wrote. `yo build` stops when a module has more unsafe functions than the
+package's [`unsafe-baseline.tsv`](MEMORY_SAFETY.md#unsafe-baselinetsv-a-module-is-safe-until-a-line-says-otherwise)
+allows, and without that file the number is 0. So write the file first:
+
+```bash
+yo unsafe-report . --write-baseline   # writes unsafe-baseline.tsv
+yo build
+```
 
 ```
 yo-out/
@@ -528,7 +514,7 @@ yo-out/
 
 In library mode, the compiler:
 
-1. Uses plain C names for exported functions (e.g., `add` instead of `fn_yo3818ce2d_id_3_add`)
+1. Gives exported functions their plain C names (`add`)
 2. Makes all internal runtime functions `static` to avoid duplicate symbols when linking
 3. Skips `main()` wrapper generation
 
@@ -541,48 +527,44 @@ yo compile demo.yo --extern libadd.a -o demo
 
 ## Build Options
 
-Like Zig's `b.option()`, declare user-configurable build options that can be set from the CLI with `-Dname=value`:
+A build option is a value that the command line sets with `-Dname=value`:
 
 ```yo
 build :: import("std/build");
 
-// Declare a build option with a default value
-strip :: build.option(.{
-  name : "strip",
-  description : "Strip debug symbols",
+// The value is a `comptime_str`: the one of `-Dfast=…`, or the default
+fast :: build.option(.{
+  name : "fast",
+  description : "Build with optimization",
   default : "false"
 });
 
-opt_level :: build.option(.{
-  name : "opt",
-  description : "Optimization level",
-  default : "debug"
+exe :: build.executable(.{
+  name : "my-app",
+  root : "./src/main.yo",
+  optimize : cond((fast == "true") => build.Optimize.ReleaseFast, true => build.Optimize.Debug)
 });
+
+install :: build.step("install", "Build all artifacts");
+install.depend_on(exe);
 ```
 
 CLI usage:
 
 ```bash
-yo build -Dstrip=true -Dopt=release-fast
-yo build run -Dstrip=true
-```
-
-If no `-D` flag is provided, the default value is used. Boolean options without `=` default to `"true"`:
-
-```bash
-yo build -Dstrip       # same as -Dstrip=true
+yo build -Dfast=true
+yo build run -Dfast     # without `=`, the value is "true"
 ```
 
 Run `yo build --list-options` to see what this build file declares, with each option's description, its default and the value in force:
 
 ```
-$ yo build --list-options
+$ yo build --list-options -Dfast
 Available options:
-  -Dopt=<value>     Optimization level (default: "debug", now: "release-fast")
-  -Dstrip=<value>   Strip debug symbols (default: "false", now: "false")
+  -Dfast=<value>   Build with optimization (default: "false", now: "true")
 ```
 
-A `-D` name the build file does not declare is an **error**, not a silent no-op — a typo in `-Dstrip=true` would otherwise look like a build that ignored you. A dependency's options live in its own namespace: `-D<dep>.<name>=<value>` reaches the dependency's `build.option("<name>")`, and a name that dependency does not declare is an error too.
+A `-D` name the build file does not declare is an error. A dependency's options live in its own namespace: `-D<dep>.<name>=<value>` reaches the dependency's `build.option("<name>")`, and a name that dependency does not declare is an error too.
 
 ### `BuildOption`
 
@@ -591,6 +573,38 @@ A `-D` name the build file does not declare is an **error**, not a silent no-op 
 | `name`        | `comptime_str` | _(required)_ | Option name              |
 | `description` | `comptime_str` | _(required)_ | Help text                |
 | `default`     | `comptime_str` | `""`         | Default value if not set |
+
+### Reading the environment: `build.env`
+
+A build file may read environment variables. Nothing else may:
+
+```yo
+build :: import("std/build");
+
+ci :: build.env_is_set("CI");
+pkgpath :: build.env("PKG_CONFIG_PATH", "");
+```
+
+| | |
+| --- | --- |
+| `build.env(name, fallback)` | the variable's value, or `fallback` when unset |
+| `build.env_is_set(name)` | whether it is set at all — a variable set to the same text as the fallback is otherwise indistinguishable from an unset one |
+
+**Prefer `build.option` and `-Dname=value`.** An option is declared, listed by
+`yo build --list-options`, and visible in the command that produced a build.
+Reach for `env` only for what genuinely belongs to the environment: CI
+detection, `PKG_CONFIG_PATH`, a default that depends on the machine.
+
+Two guarantees make it safe:
+
+- **Only a build file can read it.** An ordinary module that read the
+  environment would mean something different under `yo build`, `yo check`,
+  `yo test` and the editor, so the builtin is a compile error everywhere else —
+  and the error names `-D` as the alternative.
+- **Every read is an input.** The name and value are folded into the artifact
+  stamp, so changing a variable the build file branches on rebuilds rather than
+  serving a stale artifact. An `env_is_set` probe counts too: whether the
+  variable exists is what the build branched on.
 
 ## Cross-Compilation
 
@@ -634,24 +648,8 @@ build.executable(.{
 yo build --target wasm32-unknown-emscripten
 ```
 
-### Supported Targets
-
-| Target Triple          | Notes                         |
-| ---------------------- | ----------------------------- |
-| `x86_64-unknown-linux-gnu`     | Linux x86-64 (glibc)          |
-| `x86_64-unknown-linux-musl`    | Linux x86-64 (musl)           |
-| `aarch64-unknown-linux-gnu`    | Linux ARM64 (glibc)           |
-| `aarch64-unknown-linux-musl`   | Linux ARM64 (musl)            |
-| `aarch64-apple-darwin`        | macOS Apple Silicon           |
-| `x86_64-apple-darwin`         | macOS Intel                   |
-| `x86_64-pc-windows-msvc`  | Windows x86-64                |
-| `aarch64-pc-windows-msvc` | Windows ARM64                 |
-| `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
-| `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
-| `wasm32-unknown-emscripten`    | WebAssembly (Emscripten)      |
-| `wasm32-wasip1`          | WebAssembly (standalone WASI) |
-
-Targets are spelled exactly as Rust spells them — there are no shorthands or aliases; an unrecognised spelling is rejected with the supported list.
+Targets are spelled exactly as Rust spells them. Another spelling is rejected with the
+list of the supported ones, which are those of [Compilation Targets](#compilation-targets).
 
 ### WASM Emscripten Environment
 
@@ -660,7 +658,7 @@ When building for `wasm32-unknown-emscripten` via `yo build`, the output default
 - Output is `.html` + `.js` + `.wasm` (a complete browser shell)
 - `-sNODERAWFS` is **not** added (it uses `require('fs')` which doesn't exist in browsers)
 - `-sEMULATE_FUNCTION_POINTER_CASTS=1` is always added (required for codegen)
-- System libraries declared via `system_library()` are passed as `-l<name>` to emcc (pkg-config/vcpkg host-platform resolution is skipped)
+- System libraries declared via `system_library()` are passed as `-l<name>` to emcc, without asking `pkg-config`
 
 #### Output Format Auto-Detection
 
@@ -864,38 +862,6 @@ and as many as `auto` gives. The options and the cache are the same.
 reads LLVM's bitcode, the program is one C file, and one line says why. `yo build`
 passes it for an artifact with `emit_chunks`.
 
-### Reading the environment: `build.env`
-
-A build file may read environment variables. Nothing else may:
-
-```yo
-build :: import("std/build");
-
-ci :: build.env_is_set("CI");
-pkgpath :: build.env("PKG_CONFIG_PATH", "");
-```
-
-| | |
-| --- | --- |
-| `build.env(name, fallback)` | the variable's value, or `fallback` when unset |
-| `build.env_is_set(name)` | whether it is set at all — a variable set to the same text as the fallback is otherwise indistinguishable from an unset one |
-
-**Prefer `build.option` and `-Dname=value`.** An option is declared, listed by
-`yo build --list-options`, and visible in the command that produced a build.
-Reach for `env` only for what genuinely belongs to the environment: CI
-detection, `PKG_CONFIG_PATH`, a default that depends on the machine.
-
-Two guarantees make it safe:
-
-- **Only a build file can read it.** An ordinary module that read the
-  environment would mean something different under `yo build`, `yo check`,
-  `yo test` and the editor, so the builtin is a compile error everywhere else —
-  and the error names `-D` as the alternative.
-- **Every read is an input.** The name and value are folded into the artifact
-  stamp, so changing a variable the build file branches on rebuilds rather than
-  serving a stale artifact. An `env_is_set` probe counts too: whether the
-  variable exists is what the build branched on.
-
 ## `yo init` Reference
 
 ```
@@ -909,21 +875,9 @@ Options:
                          kebab-case (my_App → my-app)
 ```
 
-Creates the following files:
-
-- `yo.toml` — Package manifest: `[package]` name and version, `[modules] default = "src/lib.yo"`, an empty `[dependencies]` table
-- `build.yo` — Build configuration
-- `src/main.yo` — Executable entry point
-- `src/lib.yo` — Library code
-- `tests/main.test.yo`, `tests/lib.test.yo` — Test files
-- `.gitignore`, `.gitattributes` (LF line ends in every checkout), `README.md`
-
-Then it writes two entry points for AI coding agents, each only if absent:
-
-- `AGENTS.md` — a toolchain recipe whose first command is `yo context` (the
-  version-matched language pack)
-- `CLAUDE.md` — one line, `@AGENTS.md`, because Claude Code reads `CLAUDE.md`
-  and not `AGENTS.md`
+It creates the files shown in [Project Structure](#project-structure). `yo.toml` holds the
+package's name and version, `[modules] default = "src/lib.yo"` and an empty
+`[dependencies]` table.
 
 ## Multi-Target Builds
 
@@ -932,7 +886,6 @@ Define multiple artifacts with different targets in a single `build.yo`:
 ```yo
 build :: import("std/build");
 
-// Module definition
 // Native build
 native :: build.executable(.{
   name : "my-app",
@@ -1060,7 +1013,7 @@ snapshot  = { git = "https://github.com/user/snapshot-yo", version = "^0.4" }
 | `version`     | Semver version of this package (the version a release tag `vX.Y.Z` carries)        |
 | `description` | Free text                                                                          |
 | `license`     | SPDX identifier                                                                    |
-| `yo`          | Minimum compiler version (mirrors `.yo-version`)                                   |
+| `yo`          | The compiler version the package is for. It is information: no command compares it with the running version; `.yo-version` pins one ([VERSION_MANAGEMENT.md](./VERSION_MANAGEMENT.md)) |
 
 #### Reading `[package]` from a build file: `build.manifest()`
 
@@ -1274,7 +1227,9 @@ The layout under the cache root:
 ├── objects/                      # compiled C units and finished builds, shared by every checkout, under 1 GB (`YO_CACHE_MAX`)
 ├── store.lock                    # the lock held while a tree is renamed into the store
 ├── projects                      # every project `yo install` ran in — what `yo cache gc` keeps
-└── versions/                     # cached Yo toolchains (`yo version`)
+├── versions/                     # cached Yo versions (`yo version`)
+├── toolchains/                   # Yo's own C toolchain (`yo toolchain`)
+└── latest.json                   # the last answer about the newest release
 ```
 
 A package tree's name **is** its content hash, so `import("dep")` resolves from `yo.lock` alone (`integrity` → `store/sha256/<hash>`), `yo build` on a fresh checkout finds everything the lock names without touching the network, and a tree whose contents drift no longer answers to its name. `yo build` also links `yo-out/deps/<name>` → the store tree of each dependency, so an editor can open a dependency's source by a stable path (outputs, not inputs; not created on Windows).
@@ -1340,7 +1295,7 @@ build.system_library(.{
 });
 ```
 
-When `pkg-config` is available (Linux, macOS), it automatically resolves include paths and link flags using the `name` as the pkg-config package name. The fallback fields are used when `pkg-config` is not found (common on Windows). Relative fallback paths of a dependency's build file are relative to the dependency.
+`name` is the package name that `pkg-config` is asked for; its answer gives the include paths and the link flags. The `fallback_*` fields are used when there is no `pkg-config`, or when it does not know the package. Relative fallback paths of a dependency's build file are relative to the dependency.
 
 `defines` is a space-separated list of preprocessor definitions that Yo passes to the C compiler (`-D...` on clang/gcc, `/D...` on MSVC) for any artifact that links this system library. This is useful for header fixups, feature toggles, or platform-specific compatibility macros that belong to the library integration rather than the compiler itself.
 
@@ -1526,39 +1481,18 @@ yo build doc          # Generate documentation
 yo build --list-steps # See all steps including doc
 ```
 
-### `DocFormat`
-
-```yo
-DocFormat :: enum(
-  Html,
-  // Fully offline static HTML site (default)
-  Markdown,
-  // README.md + module/<name>.md files
-  Json // Machine-readable doc.json
-);
-```
-
 ### `DocConfig`
 
-```yo
-DocConfig :: struct(
-  name : comptime_str,
-  // Step name
-  root : comptime_str,
-  // Source root file/directory
-  (output : comptime_str) ?= "yo-out/doc",
-  // Output directory
-  (format : DocFormat) ?= DocFormat.Html,
-  // Output format
-  (title : comptime_str) ?= "",
-  // Custom site title
-  (version : comptime_str) ?= "",
-  // Release version; empty detects it from git
-  (logo : comptime_str) ?= "",
-  // Sidebar header image
-  (favicon : comptime_str) ?= "" // Site icon
-);
-```
+| Field     | Type           | Default          | Description                                                  |
+| --------- | -------------- | ---------------- | ------------------------------------------------------------ |
+| `name`    | `comptime_str` | _(required)_     | Step name                                                    |
+| `root`    | `comptime_str` | _(required)_     | Source file or directory                                     |
+| `output`  | `comptime_str` | `"yo-out/doc"`   | Output directory                                             |
+| `format`  | `DocFormat`    | `DocFormat.Html` | `DocFormat.Html`, `.Markdown` or `.Json` (see [Output Formats](#output-formats)) |
+| `title`   | `comptime_str` | `""`             | Site title                                                   |
+| `version` | `comptime_str` | `""`             | Release version; empty takes it from git                     |
+| `logo`    | `comptime_str` | `""`             | Image at the top of the sidebar                              |
+| `favicon` | `comptime_str` | `""`             | Site icon                                                    |
 
 `logo` renders as an `<img class="logo">` at the top of the sidebar and
 `favicon` as the page's `<link rel="icon">`; both are emitted verbatim into the

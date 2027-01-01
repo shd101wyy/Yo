@@ -136,7 +136,7 @@ inc :: (fn() -> unit)({
   read (E0404).
 - All threads share one variable, so code that runs on another thread may not
   reach a `mut` one (E0602). `thread_local(mut(x)) := e` gives each thread its own
-  ([THREAD_SAFETY.md](./THREAD_SAFETY.md#module-level-globals)).
+  ([THREAD_SAFETY.md](./THREAD_SAFETY.md#module-level-bindings)).
 
 ### Statements at the top level
 
