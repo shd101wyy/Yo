@@ -4,7 +4,7 @@
 
 **Found:** 2027-01-01, for the ruling on issue #3137.
 
-**Status:** fixed in v0.3.0.
+**Status:** fixed in v0.2.100.
 
 ## Reproducer
 
