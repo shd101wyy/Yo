@@ -1044,7 +1044,7 @@ Lean v4.38 起）。这个命令不读取 Yo 源码。`--report` 找到的证明
 
 这个内核接受了整个 [Mathlib](https://github.com/leanprover-community/mathlib4)（提交 `59eeb892`）：
 573,487 个定理和 235,623 个定义，所用公理只有 `propext`、`Classical.choice` 和 `Quot.sound` 三条，
-用了 78 分钟 CPU 时间和 5.5 GB 内存。这说明有效的证明能通过；无效的证明是否会被拒绝是另一个问题，
+用了 72 分钟 CPU 时间和 5.5 GB 内存。这说明有效的证明能通过；无效的证明是否会被拒绝是另一个问题，
 Yo 的测试用改动过的证明和专门为骗过内核而写的文件来检验它。
 
 ```bash

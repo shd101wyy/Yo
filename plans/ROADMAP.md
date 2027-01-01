@@ -98,7 +98,7 @@ opts out).
 
 - **Its docs pass** changes the words of PHILOSOPHY and the README slogan ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md) §5).
 - **Of memory safety** its notes make the soundness claim (S) only if no S1 is open. That does not gate the cut.
-- **Of verification** its notes say: a contract is checked at run time; the kernel is in the release; "checks Mathlib" only if K3 is done; that builds prove, or erase, only if KR or KE shipped.
+- **Of verification** its notes say: a contract is checked at run time; the kernel is in the release; the kernel accepts all of Mathlib (maintainer, 2027-01-01; [`KERNEL_LEAN_CORE_TRIAL`](backlog/KERNEL_LEAN_CORE_TRIAL.md) §5), and "checked nightly" only if K3 is done; that builds prove, or erase, only if KR or KE shipped.
 - **Not in it:** erase by default, written specs by default, proved by default (below).
 
 ## After v0.3.0: the 0.3.x series
