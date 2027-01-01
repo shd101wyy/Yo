@@ -9,7 +9,7 @@ and both backends give the same. Nothing compared these before: `backend-llvm.ym
 | --- | --- | --- |
 | `fix-module-names`, `fix-spec-baseline` | `yo fix` finds no path | repaired: `issues/fixed/2027-01-01-on-windows-two-modes-of-yo-fix-find-no-path.md` |
 | `build-links-the-libraries-of-an-imported-module` | `yo: error: file or directory not found` | repaired: `issues/fixed/2027-01-01-a-system-library-needs-pkg-config-in-spite-of-its-fallback.md` |
-| `build-shared-library` | `Error: Executable exited with code -1` | open: `issues/2027-01-01-on-windows-a-program-does-not-find-its-shared-library.md` |
+| `build-shared-library` | `Error: Executable exited with code -1` | repaired: `issues/fixed/2027-01-01-on-windows-a-program-does-not-find-its-shared-library.md` |
 | `async-dns-lookup-off-the-loop` | rc 1, nothing printed | the case: its slow resolver includes `<netdb.h>` |
 | `a-static-library-for-windows-is-named-a` | rc 1, nothing printed | the case: `--cc zig`, and the runner has no zig |
 | `a-static-library-takes-the-archiver-of-its-target` | `file or directory not found` | the case: its `ar` and `clang` are shell scripts |
@@ -19,7 +19,7 @@ and both backends give the same. Nothing compared these before: `backend-llvm.ym
 | `sanitize-address-bare-output-name`, `sanitize-address-keeps-the-heap-calls` | the bundled toolchain has no sanitizer on Windows | as documented |
 | `a-failed-write-keeps-the-old-file` | `ulimit -f` is not there | the case |
 
-`build-cache` has a report of its own (`issues/2027-01-01-on-windows-yo-build-builds-an-unchanged-artifact-again.md`).
+`build-cache` has a report of its own (`issues/fixed/2027-01-01-on-windows-yo-build-builds-an-unchanged-artifact-again.md`).
 
 ## To do
 
