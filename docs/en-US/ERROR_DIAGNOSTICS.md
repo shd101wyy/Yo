@@ -407,8 +407,9 @@ note: raised here, inside the standard library
 
 ## C-compiler diagnostics (`--line-directives`)
 
-Yo compiles through C. Without help, a C compiler's own diagnostic points at a
-line of the generated `yo.c`, a machine-generated file nobody reads. `yo compile
+With [`--backend c`](./INSTALL.md#c-or-llvm-ir---backend) a program goes through C.
+Without help, a C compiler's own diagnostic points at a line of the generated
+`yo.c`, a machine-generated file nobody reads. `yo compile --backend c
 --line-directives` gives it a Yo location: the emitted C carries `#line` directives
 that map every statement back to its `.yo` source, and restore directives that
 give compiler-generated code (drops, async state machines, runtime

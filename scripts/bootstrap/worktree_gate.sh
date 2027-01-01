@@ -121,7 +121,7 @@ within "peak memory of check in KB" "$(cat "$T/a.rss")" "$(cat "$T/b.rss")" 1000
 
 # --- 2. The C ---------------------------------------------------------------
 emit() { # <directory> <entry> <file>
-  (cd "$1" && "$BIN" compile "$2" --std-path ./std --skip-c-compiler --emit-c-to "$3") > "$3.log" 2>&1 || { tail -20 "$3.log"; stop "no C in $1"; }
+  (cd "$1" && "$BIN" compile "$2" --std-path ./std --skip-c-compiler --backend c --emit-c-to "$3") > "$3.log" 2>&1 || { tail -20 "$3.log"; stop "no C in $1"; }
   [ -s "$3" ] || stop "no C in $1"
 }
 emit "$A" "$ENTRY" "$T/a.c"

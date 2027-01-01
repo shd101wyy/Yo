@@ -218,7 +218,7 @@
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
+{ Backend, backend_for, backend_asked, choose_backend } :: import("./backend.yo");
 { BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
 { take_ir_units, unit_text } :: import("./codegen/llvm/driver.yo");
 { compiles_again } :: import("./codegen/yir/switch.yo");
@@ -4766,6 +4766,7 @@ _compile_chunks_parallel :: (
     force_recompile : bool,
     hits_out : &mut ArrayList(usize),
     verbose : bool,
+    quiet : bool,
     ffi_checks : &ArrayList(Diagnostic),
     io : Io
   ) -> Result(ArrayList(String), AnyError)
@@ -4810,7 +4811,7 @@ _compile_chunks_parallel :: (
   });
   hits := (chunk_c_files.len() - missing.len());
   hits_out.push(hits);
-  println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${missing.len().to_string()} to compile (jobs=${jobs.to_string()})`);
+  if(!quiet, println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${missing.len().to_string()} to compile (jobs=${jobs.to_string()})`));
   if(missing.len() == usize(0), {
     return(.Ok(objs));
   });
@@ -5216,6 +5217,9 @@ CcPlan :: struct(
   /// the exec-handoff child re-runs the plan in a fresh image where the CLI
   /// flag is gone.
   verbose : bool,
+  /// CHUNKED: the units were not asked for, so how many there are is told with
+  /// `-v` alone.
+  quiet_units : bool,
   /// EXE / CHUNKED, when a module links the bundled mimalloc: the source as
   /// `argv` names it, and the flags its object is compiled with
   /// (`_mimalloc_object`). Empty otherwise.
@@ -5260,6 +5264,7 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     capture_cc : false,
     ffi_checks : get_ffi_check_errors(),
     verbose : false,
+    quiet_units : false,
     mimalloc_source : String.new(),
     mimalloc_flags : ArrayList(String).new(),
     obj_path : String.new(),
@@ -5350,6 +5355,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`jobs_memory_capped ${if(plan.jobs_memory_capped, String.from("1"), String.from("0"))}\n`.as_str());
   out.push_str(`capture_cc ${if(plan.capture_cc, String.from("1"), String.from("0"))}\n`.as_str());
   out.push_str(`verbose ${if(plan.verbose, String.from("1"), String.from("0"))}\n`.as_str());
+  out.push_str(`quiet_units ${if(plan.quiet_units, String.from("1"), String.from("0"))}\n`.as_str());
   out.push_str(`cc ${_cc_plan_escape(&plan.cc)}\n`.as_str());
   out.push_str(`c_path ${_cc_plan_escape(&plan.c_path)}\n`.as_str());
   out.push_str(`output ${_cc_plan_escape(&plan.output)}\n`.as_str());
@@ -5414,6 +5420,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "verbose") => {
             plan.verbose = (val == "1");
+          },
+          (key == "quiet_units") => {
+            plan.quiet_units = (val == "1");
           },
           (key == "cc") => {
             plan.cc = val;
@@ -6102,6 +6111,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         false,
         &mut hits,
         plan.verbose,
+        plan.quiet_units,
         &plan.ffi_checks,
         io
       )
@@ -6158,6 +6168,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         false,
         &mut chunk_hits,
         plan.verbose,
+        plan.quiet_units,
         &plan.ffi_checks,
         io
       )
@@ -6215,6 +6226,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
           true,
           &mut retry_hits,
           plan.verbose,
+          plan.quiet_units,
           &plan.ffi_checks,
           io
         )
@@ -6283,14 +6295,18 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
 /// A program that reads a file has 860 KB of C and costs 3.0 G, an HTTP server
 /// has 1.2 MB and costs 8.0 G. clang needs three to five times as much for the
 /// same C with optimization, and the first of the two costs 9.1 G then.
+/// One through LLVM costs 1.2 times as much as through C, and its IR counts by
+/// half (`_is_small`): the same two programs are 830 KB and 1.2 MB then
+/// (2027-01-01).
 _too_small_to_share :: (fn(optimize : &String, ensures((r == usize(1048576)) || (r == usize(524288)))) -> (r : usize))(
   if(optimize.is_empty() || (optimize.* == "0"), usize(1048576), usize(524288))
 );
-/// Whether the C in `units` is less than `limit`.
+/// Whether the C in `units` is less than `limit`, and half of the LLVM IR, which
+/// clang reads faster.
 _is_small :: (fn(units : &ArrayList(String), limit : usize, io : Io, ensures(r || (limit == usize(0)) || !units.is_empty())) -> (r : bool))({
   mut(bytes) := usize(0);
   for(units, u => {
-    bytes = (bytes + match(io.await(metadata(Path.new(u.as_str()), io)), .Ok(md) => usize(md.len()), .Err(_) => limit));
+    bytes = (bytes + match(io.await(metadata(Path.new(u.as_str()), io)), .Ok(md) => (usize(md.len()) / if(u.ends_with(".ll"), usize(2), usize(1))), .Err(_) => limit));
   });
   bytes < limit
 });
@@ -7082,10 +7098,16 @@ run_compile :: (
   if(jobs == usize(0), {
     jobs = cond((chunk_auto_cap >= usize(1)) => chunk_auto_cap, true => usize(8));
   });
-  set_backend_option(backend);
+  // emcc implies wasm32-unknown-emscripten when no target was given.
+  if((cc == "emcc") && (target_triple == ""), {
+    target_triple = String.from("wasm32-unknown-emscripten");
+  });
+  // A triple that is none ends the compile below, where the target is resolved.
+  backend_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => t, .Err(_) => host_target());
+  choose_backend(backend, &backend_target);
   // IR has no UBSan, and `YO_BACKEND=auto` leaves to C what the LLVM backend
   // cannot do: here the whole program.
-  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), set_backend_option(.Some(Backend.C)));
+  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), choose_backend(.Some(Backend.C), &backend_target));
   yir_emit_c();
   // ----- C compiler resolution ---------------------
   // Auto-select emcc for wasm targets when --cc was not given; otherwise probe
@@ -7096,8 +7118,7 @@ run_compile :: (
   leave_shell_output_out();
   // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
   // asked for the types of C headers (src/codegen/llvm/probe.yo).
-  ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
-  if((ir_target != Backend.C) && (cc != "emcc"), {
+  if(backend_for(&backend_target) != Backend.C, {
     cc = try(ir_compiler(&cc, io));
   });
   if((cc == "") && !skip_cc, {
@@ -7112,10 +7133,6 @@ run_compile :: (
     );
   });
   if(!skip_cc, warn_of_gcc_fault(&cc, io));
-  // emcc implies wasm32-unknown-emscripten when no target was given.
-  if((cc == "emcc") && (target_triple == ""), {
-    target_triple = String.from("wasm32-unknown-emscripten");
-  });
   // Arm the cooperative evaluator deadline before anything is evaluated. A
   // malformed value disarms rather than failing the compile: this is runner
   // infrastructure, and refusing to compile because a TIMEOUT was misspelled
@@ -7854,7 +7871,7 @@ run_compile :: (
     if(c_spill_exists, {
       try(io.await(remove_file(Path.new(code_spill_path.as_str()), io)));
     });
-    small = (std_from_image && _is_small(&c_units, _too_small_to_share(&optimize), io));
+    small = (std_from_image && _is_small(&if(chunk_c_files.is_empty(), c_units.clone(), chunk_c_files.clone()), _too_small_to_share(&optimize), io));
     // One small unit is compiled and linked by one command: keeping its object
     // takes a run of the preprocessor and a command for the link.
     if(small && emit_chunks_auto && (chunk_c_files.len() == usize(1)), {
@@ -8451,6 +8468,7 @@ run_compile :: (
   plan.jobs_memory_capped = jobs_defaulted;
   plan.capture_cc = line_directives;
   plan.verbose = verbose;
+  plan.quiet_units = (units_unasked && !verbose);
   plan.mimalloc_source = mimalloc_source;
   plan.mimalloc_flags = mimalloc_flags;
   plan.units = c_units;
@@ -10059,11 +10077,14 @@ run_test :: (
     });
   });
   // A compiler that reads the IR is found once, for all batches.
-  if(!list_only && (test_backend == .Some(Backend.Llvm)), {
-    set_backend_option(test_backend);
-    try(check_backend_target(&match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target())));
-    test_cc = try(ir_compiler(&test_cc, io));
-    batch_cc = test_cc.clone();
+  if(!list_only, {
+    backend_target := match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target());
+    choose_backend(test_backend, &backend_target);
+    try(check_backend_target(&backend_target));
+    if(backend_for(&backend_target) != Backend.C, {
+      test_cc = try(ir_compiler(&test_cc, io));
+      batch_cc = test_cc.clone();
+    });
   });
   // Here, and not in each batch's compile.
   if(!list_only, warn_of_gcc_fault(&batch_cc, io));
@@ -14150,13 +14171,13 @@ _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
       tr(
         `Usage: yo compile <file.yo> [options]
 
-Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
+Compile a '.yo' source file to a native executable (via LLVM IR, or C11).
 
 Options:
   -o <path>                 Output binary path
-  --backend <c|llvm>        How the functions are compiled: as C (the default), or as
-                            LLVM IR, which needs clang 18 or newer, zig or bundled.
-                            Never falls back to the other one
+  --backend <c|llvm>        How the functions are compiled: as LLVM IR, which needs
+                            clang 17 or newer, zig or bundled (the default for Linux
+                            and macOS), or as C (for the other targets)
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
                             Any level above 0 also enables the LTO
@@ -14218,15 +14239,15 @@ Options:
 Examples:
   $ yo compile main.yo -o app
   $ yo compile main.yo --optimize 2 --target x86_64-unknown-linux-gnu -o app
-  $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`,
+  $ yo compile main.yo --backend c --emit-c --skip-c-compiler --optimize 2`,
         `用法：yo compile <file.yo> [options]
 
-把 '.yo' 源文件编译为原生可执行文件（经 C11 或 LLVM IR）。
+把 '.yo' 源文件编译为原生可执行文件（经 LLVM IR 或 C11）。
 
 选项：
   -o <path>                 输出二进制路径
-  --backend <c|llvm>        函数的编译方式：C（默认），或 LLVM IR（需要 clang 18 或更新
-                            版本、zig 或 bundled）。从不自行改用另一个
+  --backend <c|llvm>        函数的编译方式：LLVM IR（需要 clang 17 或更新版本、zig 或
+                            bundled；Linux 和 macOS 的默认值）或 C（其他目标）
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
                             真实构建请用 2，s 为优化体积。大于 0 的级别
                             还会启用 --emit-chunks 所依赖的 LTO 配对。
@@ -14285,7 +14306,7 @@ Examples:
 示例：
   $ yo compile main.yo -o app
   $ yo compile main.yo --optimize 2 --target x86_64-unknown-linux-gnu -o app
-  $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`
+  $ yo compile main.yo --backend c --emit-c --skip-c-compiler --optimize 2`
       )
     ),
     "build" => Option(String).Some(
@@ -14303,7 +14324,7 @@ Options:
   --report                  List every check of the package: proved, runs or cannot run
   --dry-run                 Resolve the build graph without running it
   --build-file <path>       Use an alternate build.yo
-  --backend <c|llvm>        Backend of every step, whatever build.yo says (default c)
+  --backend <c|llvm>        Backend of every step, whatever build.yo says (default: the target's)
   --cc, --c-compiler <cc>   C compiler to use
   -t, --target <triple>     Cross-compile target
   --sysroot <dir>           Sysroot for cross-compilation
@@ -14336,7 +14357,7 @@ Examples:
   --report                  列出本包的每一项检查：proved、runs 或 cannot run
   --dry-run                 只解析构建图，不实际执行
   --build-file <path>       使用其他 build.yo
-  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认 c）
+  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认由目标决定）
   --cc, --c-compiler <cc>   使用的 C 编译器
   -t, --target <triple>     交叉编译目标
   --sysroot <dir>           交叉编译的 sysroot
@@ -14390,7 +14411,7 @@ Options:
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --optimize <level>        C optimization level of the test binaries (default 0)
-  --backend <c|llvm>        Backend for test binaries (default c)
+  --backend <c|llvm>        Backend for test binaries (default: the target's)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -14445,7 +14466,7 @@ Examples:
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
-  --backend <c|llvm>        测试二进制的后端（默认 c）
+  --backend <c|llvm>        测试二进制的后端（默认由目标决定）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，

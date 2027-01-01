@@ -1,7 +1,8 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，或 LLVM IR 加 C
-（[`--backend`](#c-还是-llvm-ir--backend)），因此每次安装都需要一个可用的 C 编译器。
+本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux 或 macOS 目标时，Yo 生成 LLVM IR 加 C；
+面向 Windows 和 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
+每次安装都需要一套可用的 C 工具链。
 
 ## 安装脚本
 
@@ -60,7 +61,8 @@ $ sudo pacman -S pkgconf
 
 异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）。
 
-要使用系统的 C 编译器以及它自己的头文件和库，请指明它：`--cc clang`、`--cc gcc` 或 `--cc zig`。
+要使用系统的 C 编译器以及它自己的头文件和库，请指明它：`--cc clang`（17 或更新版本）或 `--cc zig`。`gcc` 只能通过 C
+编译程序：`--backend c --cc gcc`（[C 还是 LLVM IR](#c-还是-llvm-ir--backend)）。
 在 Windows arm64 上请使用 `clang` 或自带的工具链：zig 0.16 在那里会崩溃，也无法为该平台构建未经优化的程序。
 
 使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
@@ -87,7 +89,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
 - 它在 Linux 和 Windows 上运行。在那里，不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。在 macOS 上，
-  `yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个。
+  `yo` 使用 `PATH` 上 `clang`、`cc`、`zig` 中第一个能读取 LLVM IR 的。
 - 机器上没有工具链时，第一次构建会下载它。`YO_OFFLINE=1` 时这是一个错误，错误信息会给出需要带来的文件。
 - `yo version install` 和 `yo upgrade` 安装的版本需要另一个工具链时会一并下载；`yo cache gc` 删除
   没有任何已安装版本使用的工具链。
@@ -98,7 +100,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 - 只有为本机自己的目标构建时，才会查找本机的库，包括 `std/crypto/tls` 使用的 OpenSSL。
   在 musl 机器上需要它们的静态形式（Alpine：`openssl-libs-static`）。
 - `--sanitize address|leak|thread|undefined` 可用于本机自己的 `-gnu` 目标；`-musl` 只支持
-  `undefined`。要得到可读的堆栈，请设置
+  `undefined`。`undefined` 需要 `--backend c`。要得到可读的堆栈，请设置
   `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
   `yo test` 会自动设置。
 - 在 NixOS 上和 Nix shell 里，为本机构建的程序使用 Nix 的加载器和该 shell 的库链接。
@@ -108,16 +110,18 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 #### C 还是 LLVM IR：`--backend`
 
 `yo compile`、`yo build` 和 `yo test` 接受 `--backend c` 或 `--backend llvm`，它决定程序的函数如何编译。
-`c` 是默认值，把整个程序写成 C。`llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，
-并由同一个 C 编译器编译两者。
+`llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，并由同一个 C 编译器编译两者。
+`c` 把整个程序写成 C。
+
+不带该选项时，Linux 和 macOS 目标使用 `llvm`，其他目标使用 `c`。由目标决定，与机器上安装了什么无关。
 
 ```bash
-$ yo compile main.yo --backend llvm -o app
-$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
+$ yo compile main.yo --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
+$ yo compile main.yo --backend c -o app
 ```
 
-- `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
-  `--cc` 时，`yo` 在 Linux 和 Windows 上使用自带的工具链，在其他系统上使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
+- `llvm` 需要能读取 LLVM IR 的编译器：clang 17 或更新版本（Apple clang 16）、`zig` 或自带的工具链。使用
+  其他编译器时构建会报错（E1507）：请换用其中之一，或使用 `--backend c`。
 - 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
 - `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
   可以编译同一个程序。
@@ -128,7 +132,7 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
 
 ### macOS
 
-Clang 和 Apple 的 SDK 包含在 Xcode 命令行工具中：
+Clang 和 Apple 的 SDK 包含在 Xcode 命令行工具中。`yo` 需要 Apple clang 16 或更新版本：
 
 ```bash
 $ xcode-select --install
@@ -193,7 +197,8 @@ $ scoop install vcpkg
 
 ## 从可移植的 C 源码构建
 
-每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它。
+每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它，gcc 也可以（由它构建出的 `yo` 编译你的程序时，
+仍使用 [C 工具链](#c-工具链)中列出的工具）。
 `install.sh --from-source` 下载它，用你的工具链编译，并按预编译发行包的布局安装结果。
 在预编译包无法运行的系统上（NixOS；脚本检测到这类系统时会提示）使用它。
 `--c-compiler <cc>` 或 `--c-flags '<flags>'` 选择工具链，并隐含 `--from-source`：

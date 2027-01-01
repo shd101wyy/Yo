@@ -4,7 +4,7 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
 
 # Releases
 
-- **Cut only when develop's `test.yml` battery AND its `native.yml` run are green on the exact tip** (release.yml's gate checks both). Diff the code directories against each run's head; do not reason from run ordering. Empty ⇒ covered; otherwise wait for a battery on the new tip:
+- **Cut only when develop's `test.yml` battery, its `native.yml` run AND its `backend-c.yml` run are green on the exact tip** (release.yml's gate checks the three). Diff the code directories against each run's head; do not reason from run ordering. Empty ⇒ covered; otherwise wait for a battery on the new tip:
 
   ```bash
   git diff --stat <battery-head-sha>..origin/develop -- src/ std/ tests/ .github/ scripts/ build.yo

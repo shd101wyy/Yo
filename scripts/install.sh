@@ -352,9 +352,21 @@ MISSING_GIT=""
 MISSING_PKGCONFIG=""
 MISSING_OPENSSL=""
 
-# The bundled toolchain counts: `yo compile` takes it.
+# Whether the C compiler $1 is a clang that reads the LLVM IR Yo writes: the
+# floor of `yo` itself (src/backend-options.yo). gcc reads none.
+reads_llvm_ir() {
+  has_cmd "$1" || return 1
+  major="$("$1" --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -1)"
+  [ -n "$major" ] && [ "$major" -ge 17 ]
+}
+
+# The bundled toolchain counts: `yo compile` takes it. Without one, on macOS or
+# where the release has none, Yo's LLVM backend needs a clang that reads its IR.
+# On macOS that is the one of the Command Line Tools, and there is nothing to put
+# in its place.
 has_c_compiler() {
-  [ -n "$HAVE_TOOLCHAIN" ] || has_cmd clang || has_cmd gcc || has_cmd cc
+  if [ "$OSNAME" = "macos" ]; then has_cmd clang; return; fi
+  [ -n "$HAVE_TOOLCHAIN" ] || reads_llvm_ir clang || reads_llvm_ir cc || has_cmd zig
 }
 
 compute_missing_deps() {
@@ -476,8 +488,9 @@ check_c_compiler() {
     return 0
   fi
   warn ""
-  warn "WARNING: no C compiler (clang, gcc or cc) found on PATH."
-  warn "Yo compiles to C, so 'yo compile' will fail until you install one."
+  warn "WARNING: no clang 17 or newer, and no zig, found on PATH."
+  warn "Yo compiles to LLVM IR and C, so 'yo compile' will fail until you install one."
+  warn "With another C compiler, 'yo compile --backend c' works."
   if [ "$OSNAME" = "macos" ]; then
     warn "    xcode-select --install"
   else

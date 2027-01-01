@@ -108,7 +108,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `target`    | `comptime_str` | `target_host`      | Target triple (e.g. `"wasm32-unknown-emscripten"`) |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
-| `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c` |
+| `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c`. The step needs `backend : .C` |
 | `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
 | `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
@@ -161,7 +161,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 
 | Value             | What the C compiler builds                             |
 | ----------------- | ------------------------------------------------------ |
-| `Backend.Default` | The compiler's default, as `yo compile` without a flag |
+| `Backend.Default` | The default of the target, as `yo compile` without a flag |
 | `Backend.C`       | C                                                      |
 | `Backend.Llvm`    | LLVM IR ([C or LLVM IR](INSTALL.md#c-or-llvm-ir---backend)) |
 
@@ -722,7 +722,7 @@ Options:
   --build-file <path>    Path to build file (default: ./build.yo)
   --target <triple>      Override target for all artifacts
   --sysroot <path>       Sysroot directory for cross-compilation
-  --backend <c|llvm>     Backend of every step (default: c; see INSTALL.md, "C or LLVM IR")
+  --backend <c|llvm>     Backend of every step (default: the target's; see INSTALL.md, "C or LLVM IR")
   --cc <compiler>        C compiler: clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          Verbose build output
   --dry-run              Resolve the build graph and print it; build nothing
@@ -828,8 +828,8 @@ holds of the standard library does not grow with the number of rounds.
 
 ### Chunked C emission
 
-`yo compile` normally emits one C file. `--emit-chunks <n|auto>` splits the
-emitted C into `n` translation units and compiles them in parallel
+With `--backend c`, `yo compile` normally emits one C file. `--emit-chunks <n|auto>`
+splits the emitted C into `n` translation units and compiles them in parallel
 (`--jobs <n>`; `auto` picks the count from the emitted size and the core
 count, `YO_JOBS` overrides). When `--jobs` is not given, the job count is
 also capped so the concurrent C compilers fit in half of physical memory (the
@@ -853,6 +853,9 @@ allows, and keeps what it made in `<cache>/objects/`; an edit of a unit that man
 others take functions from makes it work again. So units pay for a large program on
 a machine with many cores, and little for a small one. `--no-cache` disables these
 caches as well.
+
+A build through LLVM is in units without the option, of LLVM IR and of C, by module
+and as many as `auto` gives. The options and the cache are the same.
 
 `--chunk-fallback` turns units into a wish: with gcc, or where no linker of clang
 reads LLVM's bitcode, the program is one C file, and one line says why. `yo build`

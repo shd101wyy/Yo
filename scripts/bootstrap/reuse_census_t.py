@@ -33,7 +33,7 @@ and one line per function:  fid gross ceiling_same_type ceiling_same_size ceilin
 (`.map` next to the output: slot → __yo_tN → Yo type name; `.fmap`: fid → C name).
 
 Usage:
-  yo compile src/main.yo --emit-c --skip-c-compiler --std-path ./std --optimize 2 > /tmp/re/fresh.c
+  yo compile src/main.yo --backend c --emit-c --skip-c-compiler --std-path ./std --optimize 2 > /tmp/re/fresh.c
   python3 scripts/bootstrap/reuse_census_t.py /tmp/re/fresh.c /tmp/re/reuse.c /tmp/re/reuse_dump.txt
   clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \
         -o /tmp/re/yo_reuse /tmp/re/reuse.c -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm

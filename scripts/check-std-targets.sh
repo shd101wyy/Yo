@@ -29,7 +29,7 @@ one() { # <module.yo> <target>
   name=$(echo "${1%.yo}" | tr / -).$2
   log=$OUT/$name.log
   printf 'm :: import("%s");\nmain :: (fn() -> unit)(());\nexport(main);\n' "${1%.yo}" > "$OUT/$name.yo"
-  "$YO" compile "$OUT/$name.yo" --std-path ./std --target "$2" --skip-c-compiler --emit-c-to "$OUT/$name.c" > "$log" 2>&1
+  "$YO" compile "$OUT/$name.yo" --std-path ./std --target "$2" --skip-c-compiler --backend c --emit-c-to "$OUT/$name.c" > "$log" 2>&1
   rc=$?
   rm -f "$OUT/$name.c"
   if [ "$1 $2" = "$REFUSED" ]; then

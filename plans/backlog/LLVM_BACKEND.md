@@ -39,7 +39,7 @@ the freeze it amended (`AGENTS.never-freeze`).
 | # | Question | Decision |
 | --- | --- | --- |
 | LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS, and v0.2.101 at the latest Windows: v0.3.0 waits for all three (*amended 2026-12-29*). `wasm32-wasip1` stays on C until its own gate after v0.3.0, and `wasm32-unknown-unknown` prints IR from its first day (*amended 2027-01-01*, VERDICTS-140) |
-| LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 18 to 22, Apple clang 21 and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
+| LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 17 to 22, Apple clang from 16 on and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
 | LB-D3 | What is replaced? | **One function body at a time.** An IR-printed function has the symbol, the C ABI signature and the layouts of the C that the C backend prints for it. So the backends mix function by function inside the chunked-emission layout: the shared header and chunk 0 stay C, and a chunk's bodies may be IR (§3.1) |
 | LB-D4 | Who knows a layout? | **Yo computes it, and the C compiler checks it.** `layout_of(type, triple)` by C's rules; the C backend prints one `_Static_assert` per type and field, so every C compile of every CI leg checks the engine. What only C defines (an extern type, a type of the runtime's header) is asked of clang once and cached (§3.3) |
 | LB-D5 | Who knows the C ABI? | **Yo lowers each C prototype itself, and clang checks every one.** Four families of rules. clang prints the lowered signature of any prototype for any triple on one machine with no sysroot (M: seven tried), and that is the oracle, on every prototype of the corpus (§3.4) |
@@ -136,7 +136,7 @@ with an error that names the construct (M): `getelementptr inbounds nuw` before 
 one-argument `llvm.lifetime` of 22 before 22, and the debug records (`#dbg_value`) that clang 19 writes, by 18. So
 the printer writes the old spelling wherever every reader takes it, and a spelling that must differ is a row keyed by
 the clang it will hand the file to (the driver already asks each compiler for its version). In `text.yo` the table is
-`SPELLINGS`: every intrinsic and attribute the text names, each with one row from clang 18 on. No row for a newer clang
+`SPELLINGS`: every intrinsic and attribute the text names, each with one row from the floor (clang 17) on. No row for a newer clang
 exists, because none was needed (M: clang 18.1.8, 19.1.7, 20.1.8, 21.1.8 and 22.1.8 read one text that uses every
 instruction the writer has, at `-O0` and `-O2`, and the program gave C's answers; `zig cc` 0.16.0 too).
 
@@ -389,7 +389,7 @@ wasm it is `emcc`, which is clang. So the one user the flip changes is a Linux m
 
 | Compiler | Reads Yo's IR | Measured |
 | --- | --- | --- |
-| clang 18.1.8 to 22.1.8 | yes | M (mixing, sanitizers and LTO on 21.1.8; the probe line on 18 to 22; the ABI oracle on 22) |
+| clang 17.0.6 to 22.1.8 | yes | M (mixing, sanitizers and LTO on 21.1.8; the probe line on 18 to 22; the ABI oracle on 22) |
 | Apple clang 21.0.0, arm64 macOS | yes, with and without ThinLTO | M (`adviser/hm.ll` on the Mac mini) |
 | `zig cc` 0.16.0 (clang 21.1.8 inside) | **yes, by the file's extension** (`x.ll`, `x.bc`); it refuses `-x ir`. Linked for `aarch64-linux-musl`, `x86_64-windows-gnu` and `aarch64-macos` from Linux. `-flto` with IR and C inlines the C. `-g` keeps the IR's lines. TSan links and reports; **ASan and MSan do not link** (Zig ships no runtime for them) | M, by the adviser and again by the measuring agent |
 | `emcc` 4.0.12 | yes | M |
@@ -400,14 +400,18 @@ driver then looks for a compiler that reads IR, in the order it uses today witho
 such compiler is found, or the clang is older than the floor, the build stops:
 
 ```text
-error: the LLVM backend needs clang 18 or newer, zig, or emcc; found only gcc 14.3.0
+error: the LLVM backend needs clang 17 or newer (Apple clang 16), or zig; found only gcc 14.3.0
   = help: install clang (scripts/install.sh does), or build this program through C: --backend c
 ```
 
 It never falls back to C by itself: a program must not change its backend because of what is installed.
 
-**The floor is clang 18**: the oldest whose driver, LTO and sanitizers were tried. The plain text was read back to
-LLVM 15 (M), so the floor can move down when a leg runs an older clang; it is not claimed before.
+**The floor is clang 17, and Apple clang 16**, which is made from LLVM 17 (M, 2026-12-31: programs at `-O0` and `-O2`,
+with debug information, with AddressSanitizer and as one file without ThinLTO, and 16 test files or directories, `std/collections`
+among them). Clang 17.0.6 on Linux and Apple clang 16.0.0 of Xcode 16.0 to 16.2 on macOS run all of them. Clang 15 and 16
+read the text too, but refuse the C beside it (`(atomic_bool)false`,
+[`issues/2026-12-31-the-c-of-an-atomicbool-does-not-compile-with-clang-16.md`](../../issues/2026-12-31-the-c-of-an-atomicbool-does-not-compile-with-clang-16.md)).
+Clang 14 has no opaque pointers and refuses the text.
 
 **The bundle is its own plan** (amended 2026-12-25): the maintainer decided that Yo ships its own clang and lld before
 v0.3.0, and [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) holds the design
@@ -620,6 +624,8 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
     route that shows what LLVM adds. **Met on Linux** (2026-12-31, run 52945461289, three rounds of each route in
     turn): x64, C 6,552, 6,547 and 6,459 MB, LLVM 6,290, 6,299 and 6,291; arm64, C 6,921, 6,982 and 6,990 MB, LLVM
     6,333, 6,307 and 6,325. The time is the same (753 to 866 s and 686 to 726 s, either route).
+    **Met on macOS** (2027-01-01, a Mac mini M4 with 16 GB and Apple clang 21, idle, two rounds of each route in
+    turn): C 7,414 and 7,387 MB, LLVM 6,761 and 6,716; 253 and 256 s through C, 270 and 270 s through LLVM.
 11. The IR is in units like the C, with the same object cache: clang runs on several at once, and an edit compiles the
     units it changes and no other.
 

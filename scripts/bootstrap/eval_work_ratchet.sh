@@ -99,7 +99,7 @@ else
   echo "      (no PMU visible here, or kernel.perf_event_paranoid > 2); allocation calls alone decide."
 fi
 cmd=(check src/main.yo --std-path ./std)
-[ "$WORK" = emit ] && cmd=(compile src/main.yo --std-path ./std --optimize 2 --skip-c-compiler --emit-c-to "$work/emit.c")
+[ "$WORK" = emit ] && cmd=(compile src/main.yo --std-path ./std --optimize 2 --skip-c-compiler --backend c --emit-c-to "$work/emit.c")
 first=""
 counts=()
 insns=()

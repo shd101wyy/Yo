@@ -216,9 +216,9 @@ note: raised here, inside the standard library
 
 ## C 编译器诊断（`--line-directives`）
 
-Yo 经由 C 编译。若不加处理，C 编译器自己的诊断会指向生成的 `yo.c`
-的某一行，而那是一个没人阅读的机器生成文件。`yo compile
---line-directives` 为它提供 Yo 位置：生成的 C 携带 `#line` 指令，把每条语句
+使用 [`--backend c`](./INSTALL.md#c-还是-llvm-ir--backend) 时，程序经由 C 编译。若不加处理，
+C 编译器自己的诊断会指向生成的 `yo.c` 的某一行，而那是一个没人阅读的机器生成文件。
+`yo compile --backend c --line-directives` 为它提供 Yo 位置：生成的 C 携带 `#line` 指令，把每条语句
 映射回它的 `.yo` 源码；恢复指令则让编译器生成的代码（drop、异步状态机、
 运行时脚手架）保持真实的 C 行号：
 
