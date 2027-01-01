@@ -509,15 +509,16 @@ if [[ -n "$SHARD" ]]; then
   [[ ${#CASES[@]} -eq 0 ]] && { echo "error: shard $SHARD selects no case" >&2; exit 2; }
 fi
 
-# A case has a HOME of its own and no network, and on Linux `yo` compiles with its own C toolchain: found, or fetched, once
-# for all cases, here.
+# A case has a HOME of its own and no network, and on Linux and Windows `yo` compiles with its own C toolchain: found, or
+# fetched, once for all cases, here.
 TOOLCHAIN=
-if [[ "$(uname)" == Linux ]]; then
+if [[ "$(uname)" == Linux || "$(uname)" == MINGW* || "$(uname)" == MSYS* ]]; then
   TOOLCHAIN=${YO_TOOLCHAIN_DIR:-$("$YO_SELF_BIN" toolchain path 2>/dev/null)}
   if [[ -z "$TOOLCHAIN" ]]; then
     "$YO_SELF_BIN" toolchain install >&2 || exit 2
     TOOLCHAIN=$("$YO_SELF_BIN" toolchain path)
   fi
+  TOOLCHAIN=${TOOLCHAIN%$'\r'}
 fi
 
 # ── run the case ────────────────────────────────────────────────────────────
@@ -539,6 +540,10 @@ run_case() {
   done
 
   [[ "$(opt "$cdir" backend "")" == c ]] && export YO_BACKEND=c
+
+  # Windows keeps a cache in %LOCALAPPDATA%, which HOME does not move: the case would share the user's own, and one that
+  # collects it would delete from it (issues/fixed/2027-01-01-on-windows-the-cli-cases-use-the-cache-of-the-user.md).
+  if [[ "$(uname)" == MINGW* || "$(uname)" == MSYS* ]]; then export XDG_CACHE_HOME="$home/.cache"; fi
 
   local -a envkv=() kv
   # A case is hermetic unless it declares network=1: YO_OFFLINE=1 lets no
@@ -670,7 +675,7 @@ for cdir in "${CASES[@]}"; do
   if [[ -n "$stdout_keep_match" && ! -s "$work/run.out" ]]; then
     COUNT[NO-GOLDEN]=$(( COUNT[NO-GOLDEN] + 1 ))
     REPORT+=("NO-GOLDEN|$name|stdout_keep_match matched nothing — vacuous")
-    echo "── NO-GOLDEN  $name  (stdout_keep_match matched nothing — vacuous)" >&2
+    { echo "── NO-GOLDEN  $name  (stdout_keep_match matched nothing — vacuous)"; tail -20 "$work/run/stdout.raw" | cut -c1-240 | sed 's/^/      /'; } >&2
     if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
     continue
   fi

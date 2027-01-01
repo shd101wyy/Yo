@@ -1119,7 +1119,8 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
   `scripts/bench/async-vs-libuv/io_bench_uv.c` (runtime level), `bench.yo` and `bench_uv.c` (std level).
   `brew install libuv`, then build the C twin with
   `-I$(brew --prefix libuv)/include -L$(brew --prefix libuv)/lib -luv`. Alternate binaries per round and
-  take medians.
+  take medians. CI compiles every program under `scripts/bench` (the I/O budgets job), so a change of std that
+  one of them reads is repaired in the same PR.
 - **Measurement pitfalls:** `sample <pid>` is wall-clock (a thread blocked in `kevent` shows as `kevent`);
   split user and system time with `/usr/bin/time -l`. A `DYLD_INSERT_LIBRARIES` interposer counts libc
   wrappers (`send`/`recv` go through `sendto`/`recvfrom`). A kqueue is locked to the first API family:
