@@ -231,7 +231,7 @@ import("std/fmt");
 { EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
-{ TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, reference_field_read_is_place, is_reference_deref_site, note_reference_read, is_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
@@ -1524,9 +1524,12 @@ _lends_the_place_it_names :: (fn(e : &AstExpr, place_ty : &TypeValue, ctx : &Eva
 /// field refers to, where the position may take the field's reference instead.
 /// `h.r.*` is the same node with its label at the `*`
 /// (`is_reference_deref_site`): it asks for that place, and `&h.r.*` with
-/// `r : &mut(&U)` is a new `& &U`, never the field's own reference.
+/// `r : &mut(&U)` is a new `& &U`, never the field's own reference. A bare `h.r`
+/// of that field stays the place: its `&mut` reference is not `Copy`, and the
+/// holder keeps it
+/// (issues/2027-01-01-a-mut-reference-is-copied-out-of-a-field-through-a-block.md).
 _field_read_is_the_place_it_refers_to :: (fn(read : &AstExpr, ty : &TypeValue, ensures(!r || reference_field_read_is_place(ast_expr_id(read), ty))) -> (r : bool))(
-  reference_field_read_is_place(ast_expr_id(read), ty) && match(
+  reference_field_read_is_place(ast_expr_id(read), ty) && reference_field_read_type(ast_expr_id(read)).is_some_and(held => !t_slot_is_mut_ref(&held)) && match(
     read,
     Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(usize(1)), .Some(label) => !is_reference_deref_site(&ast_expr_token(label)), .None => true),
     Rc(.Atom(..)) => true
