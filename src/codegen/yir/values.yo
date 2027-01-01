@@ -12,6 +12,7 @@
 { step_base, operand_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { c_string_literal } :: import("../shared/c-text.yo");
+{ fixed_report_of } :: import("../shared/report.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { CNames } :: import("./names.yo");
 { CValue, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type, as_passed } :: import("./core.yo");
@@ -260,26 +261,12 @@ _bytes :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ens
 /// The call that ends the program with a report that is known when the program
 /// is built, but for the two numbers `shown`: `message`, `detail` and the
 /// position `at`, in a file that is named as `site_arguments` names it.
-///
-/// The report is one string literal: a static record has a relocation for each
-/// of its pointers, and a program has thousands of checks. It holds numbers,
-/// each with a space after it, and then the bytes of the file, the message and
-/// the detail, with a space between two. The numbers are the length of the file,
-/// that of the message, that of the detail and 1 more (0: there is none), and how
-/// to read `shown`. The position is an argument beside it, so that the checks of
-/// a file share their strings: 20 bits of line and 12 of column in one word,
-/// which is a short instruction. A position that does not fit is 0 there, and
-/// its line and its column are two more numbers of the string.
+/// The report is one string literal (`shared/report.yo`).
 fixed_report :: (fn(n : &mut Dyn(CNames), message : &String, detail : &Option(String), at : &Token, written : bool, shown : Option(_Shown), ensures(call.ends_with(")"))) -> (call : String))({
-  path := n.site_path(at, written);
-  said := match(detail, .Some(text) => ` ${text}`, .None => String.new());
   how := match(&shown, .Some(both) => both.how, .None => u32(0));
-  line := (at.*.*.row + u32(1));
-  column := (at.*.*.column + u32(1));
-  fits := ((line < u32(1048576)) && (column < u32(4096)));
-  beside := if(fits, String.new(), `${line} ${column} `);
-  site := if(fits, `${line}u << 12 | ${column}`, String.from("0"));
-  text := c_string_literal(&`${path.len()} ${message.len()} ${said.len()} ${how} ${beside}${path} ${message}${said}`);
+  report := fixed_report_of(&n.site_path(at, written), message, detail, how, at.*.*.row + u32(1), at.*.*.column + u32(1));
+  site := if(report.line == u32(0), String.from("0"), `${report.line}u << 12 | ${report.column}`);
+  text := c_string_literal(&report.text);
   match(
     &shown,
     .Some(both) => `${n.check_failed_with(true)}(${text}, ${site}, ${both.numbers})`,

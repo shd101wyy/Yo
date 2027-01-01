@@ -1,0 +1,35 @@
+//! The report of a failed check or of a panic that is known when the program is
+//! built, for every printer of lowered bodies: one string, and the C that reads
+//! it.
+//!
+//! A static record has a relocation for each of its pointers, and a program has
+//! thousands of checks. The string holds numbers, each with a space after it, and
+//! then the bytes of the file, the message and the detail, with a space between
+//! two. The numbers are the length of the file, that of the message, that of the
+//! detail and 1 more (0: there is none), and how to read the two numbers that a
+//! check shows (`CheckShown`: 0 there are none, 1 unsigned, 2 signed). The
+//! position is an argument beside it, so that the checks of a file share their
+//! strings: 20 bits of line and 12 of column in one word, which is a short
+//! instruction. A position that does not fit is 0 there, and its line and its
+//! column are two more numbers of the string.
+{ String } :: import("std/string");
+/// The string, and the position beside it: two zeros when it is in the string.
+FixedReport :: struct(text : String, line : u32, column : u32);
+derive(FixedReport, Clone);
+/// The report of `message` and `detail` at `line` and `column`, counted from 1,
+/// of the file `path`.
+fixed_report_of :: (fn(path : &String, message : &String, detail : &Option(String), how : u32, line : u32, column : u32, ensures((r.line == u32(0)) || ((r.line == line) && (r.column == column)))) -> (r : FixedReport))({
+  said := match(detail, .Some(text) => ` ${text}`, .None => String.new());
+  fits := ((line < u32(1048576)) && (column < u32(4096)));
+  beside := if(fits, String.new(), `${line} ${column} `);
+  FixedReport(
+    text : `${path.len()} ${message.len()} ${said.len()} ${how} ${beside}${path} ${message}${said}`,
+    line : if(fits, line, u32(0)),
+    column : if(fits, column, u32(0))
+  )
+});
+/// The first lines of a C function of `const char* report` and `uint32_t site`:
+/// the six numbers as `n`, `file` and `message`. The detail starts at
+/// `message + n[1] + 1`.
+REPORT_PARTS_IN_C :: "  size_t n[6] = { 0, 0, 0, 0, site >> 12, site & 4095 };\n  for (int i = 0; i < (site == 0 ? 6 : 4); i++, report++) for (; *report != ' '; report++) n[i] = n[i] * 10 + (size_t)(*report - '0');\n  const uint8_t* file = (const uint8_t*)report;\n  const uint8_t* message = file + n[0] + 1;\n";
+export(FixedReport, fixed_report_of, REPORT_PARTS_IN_C);

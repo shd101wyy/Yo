@@ -28,12 +28,13 @@
 { Body } :: import("../../yir/body.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ REPORT_PARTS_IN_C } :: import("../shared/report.yo");
 { DebugState, Printer } :: import("./places.yo");
 { print_body, print_step, print_task_step } :: import("./control.yo");
 { FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
 { Writer } :: import("./writer.yo");
 { IrUnits, unit_count, split_module, unit_text } :: import("./units.yo");
-{ CHECK_FAILED, PANICKED } :: import("./ops.yo");
+{ CHECK_FAILED, CHECK_FAILED_WITH, CHECK_FAILED_AT, PANICKED } :: import("./ops.yo");
 /// The module of the program being compiled, `.None` while nothing is in it.
 (g_module : RefCell(Option(Printer))) = RefCell(Option(Printer)).new(Option(Printer).None);
 SitePath :: (fn(module_path : &String, written : bool) -> String);
@@ -115,6 +116,20 @@ print_task_fn :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &String, site_p
 _CHECK_FAILED_IN_C :: "(const uint8_t* message, size_t message_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit) {\n  fflush(stdout);\n  fprintf(stderr, \"%.*s\", (int)message_len, (const char*)message);\n  if (shown == 1) fprintf(stderr, \": %llu not in [0, %llu)\", (unsigned long long)found, (unsigned long long)limit);\n  if (shown == 2) fprintf(stderr, \": %lld not in [0, %lld)\", (long long)found, (long long)limit);\n  fprintf(stderr, \" (at %.*s:%u:%u)\\n\", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);\n  __yo_abort();\n}\n";
 /// The definition of `PANICKED` (the comment of `panicked` in `ops.yo`).
 _PANICKED_IN_C :: "(const uint8_t* message, size_t message_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, const uint8_t* detail, size_t detail_len) {\n  if (shown != 0) {\n    fflush(stdout);\n    fprintf(stderr, \"%.*s\", (int)message_len, (const char*)message);\n    if (shown == 2) fprintf(stderr, \": %.*s\", (int)detail_len, (const char*)detail);\n    fprintf(stderr, \" (at %.*s:%u:%u)\\n\", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);\n  }\n  __yo_abort();\n}\n";
+/// The definitions of `CHECK_FAILED_WITH` and `CHECK_FAILED_AT` (`ops.yo`).
+_fixed_reports_in_c :: (fn(ensures(text.starts_with("_Noreturn"))) -> (text : String))(
+  `_Noreturn void ${CHECK_FAILED_WITH}(const char* report, uint32_t site, uint64_t found, uint64_t limit) {
+  fflush(stdout);
+${REPORT_PARTS_IN_C}  fprintf(stderr, "%.*s", (int)n[1], (const char*)message);
+  if (n[2] != 0) fprintf(stderr, ": %.*s", (int)(n[2] - 1), (const char*)message + n[1] + 1);
+  if (n[3] == 1) fprintf(stderr, ": %llu not in [0, %llu)", (unsigned long long)found, (unsigned long long)limit);
+  if (n[3] == 2) fprintf(stderr, ": %lld not in [0, %lld)", (long long)found, (long long)limit);
+  fprintf(stderr, " (at %.*s:%u:%u)\\n", (int)n[0], (const char*)file, (unsigned)n[4], (unsigned)n[5]);
+  __yo_abort();
+}
+_Noreturn void ${CHECK_FAILED_AT}(const char* report, uint32_t site) { ${CHECK_FAILED_WITH}(report, site, 0, 0); }
+`
+);
 /// Settle whose each static is, with the ones C defines by the constant they
 /// hold (`CodeGenContext.constant_statics`).
 _settle_statics :: (fn(p : &mut Printer, in_c : &HashMap(String, String), ensures(p.w.data.len() == old(p.w.data.len()))) -> unit)({
@@ -128,7 +143,7 @@ _settle_statics :: (fn(p : &mut Printer, in_c : &HashMap(String, String), ensure
 /// C is written, and `in_c` are the statics it defines.
 c_half :: (fn(in_c : &HashMap(String, String), ensures(text.is_empty() || text.starts_with("_Noreturn"))) -> (text : String))({
   g_module.with_mut({ in_c }(m) => match(m, .None => (), .Some(p) => _settle_statics(p, in_c)));
-  g_module.with(m => match(m, .None => String.new(), .Some(p) => `_Noreturn void ${CHECK_FAILED}${_CHECK_FAILED_IN_C}_Noreturn void ${PANICKED}${_PANICKED_IN_C}${p.c_half}${p.c_functions}`))
+  g_module.with(m => match(m, .None => String.new(), .Some(p) => `_Noreturn void ${CHECK_FAILED}${_CHECK_FAILED_IN_C}${_fixed_reports_in_c()}_Noreturn void ${PANICKED}${_PANICKED_IN_C}${p.c_half}${p.c_functions}`))
 });
 /// The symbols of the module, defined or declared. `.None` when nothing was
 /// printed.
@@ -136,8 +151,8 @@ ir_module_symbols :: (fn() -> Option(ArrayList(String)))(
   g_module.with(m => match(m, .Some(p) => Option(ArrayList(String)).Some(p.w.symbols.keys().cloned().collect(ArrayList(String))), .None => .None))
 );
 /// The symbols of the module that a library has for itself: those it defines,
-/// and those of Yo's own that the C unit does, which has the two that end the
-/// program also when the module names neither. The others are of a C library.
+/// and those of Yo's own that the C unit does, which has the four that end
+/// the program also when the module names neither. The others are of a C library.
 ir_own_symbols :: (fn(ensures(names.is_empty() || ir_module_symbols().is_some())) -> (names : ArrayList(String)))(
   g_module.with(m => {
     mut(own) := ArrayList(String).new();
@@ -145,6 +160,8 @@ ir_own_symbols :: (fn(ensures(names.is_empty() || ir_module_symbols().is_some())
       m,
       .Some(p) => {
         own.push(String.from(CHECK_FAILED));
+        own.push(String.from(CHECK_FAILED_WITH));
+        own.push(String.from(CHECK_FAILED_AT));
         own.push(String.from(PANICKED));
         for(&p.w.symbols, (name, symbol) => {
           defined := match(symbol, .Fn(f) => p.w.fns(usize(f.id)).body.is_some(), _ => false);

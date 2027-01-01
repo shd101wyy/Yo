@@ -24,6 +24,7 @@
 { CNames, CSymbol } :: import("../yir/names.yo");
 { pointee_of } :: import("../yir/constants.yo");
 { starts_or_waits } :: import("../yir/starts.yo");
+{ literal_bytes } :: import("../yir/values.yo");
 { stays_in_c } :: import("./probe.yo");
 { _held_by } :: import("../yir/casts.yo");
 { Carries, CParam } :: import("../shared/prototype.yo");
@@ -32,7 +33,7 @@
 { Part, Passing, plain } :: import("./abi-parts.yo");
 { FnAbi, Prototype, c_prototype, prototype_of, lower_signature } :: import("./abi.yo");
 { Printer, Hold, Kept, Held, kept_of, load, store, offset_from, slot_of, spot_of, value_base } :: import("./places.yo");
-{ operand_value, operand_word, type_of_operand, report_site, panicked } :: import("./ops.yo");
+{ operand_value, operand_word, type_of_operand, report_site, panicked, fixed_failure } :: import("./ops.yo");
 { Bridge, outlined_call, future_of, c_call, variadic_call, runtime_call, dyn_call, dyn_clone, spelled_cast, vtable_type_id, panic_parts } :: import("./boundary.yo");
 // ---------------------------------------------------------------------------
 // The convention of a function
@@ -596,9 +597,21 @@ _text_words :: (fn(p : &mut Printer, body : &Body, operand : Option(Operand), ar
   args.push(second);
   .Ok(())
 });
-/// `runtime(panic)` at `token`: a call of `PANICKED`, which does not return.
+/// `runtime(panic)` at `token`: a call that does not return.
 _panic :: (fn(p : &mut Printer, body : &Body, operands : &ArrayList(Operand), token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
   parts := try(panic_parts(body, operands));
+  detail := parts.detail.and_then(said => literal_bytes(body, said));
+  if(
+    parts.location.is_none() && (detail.is_some() || parts.detail.is_none()),
+    match(
+      parts.message.and_then(said => literal_bytes(body, said)),
+      .Some(text) => {
+        fixed_failure(p, &text, &detail, token, true, &.None);
+        return(.Ok(Held.Nothing));
+      },
+      .None => ()
+    )
+  );
   mut(args) := ArrayList(IrValue).new();
   try(_text_words(p, body, parts.message, &mut args));
   try(report_site(p, body, parts.location, token, true, &mut args));

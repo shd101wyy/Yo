@@ -19,6 +19,8 @@
 { step_base, operand_type, prim_arity } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { int_text, float_text, as_f32 } :: import("../shared/const-text.yo");
+{ fixed_report_of } :: import("../shared/report.yo");
+{ literal_bytes } :: import("../yir/values.yo");
 { IrType, I1, I32, I64, IrValue, IrFn, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
 { plain } :: import("./abi-parts.yo");
 { Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, is_compile_time_field, payload_offset, lent_capture, spot_of, spot_to_read, store_variant, variant_index } :: import("./places.yo");
@@ -778,6 +780,45 @@ check_failed :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contain
   );
   p.w.declare_fn(CHECK_FAILED, sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]))
 });
+/// The names of the two that a check calls whose report is known when the
+/// program is built (`../shared/report.yo`), and a panic too:
+///
+/// ```c
+/// _Noreturn void __yo_ll_check_failed_with(const char* report, uint32_t site, uint64_t found, uint64_t limit);
+/// _Noreturn void __yo_ll_check_failed_at(const char* report, uint32_t site);
+/// ```
+///
+/// They say what `CHECK_FAILED` does. Arguments beyond the registers would give
+/// each function with a check a larger frame, and every argument counts when LLVM
+/// decides whether to inline the function.
+CHECK_FAILED_WITH :: "__yo_ll_check_failed_with";
+CHECK_FAILED_AT :: "__yo_ll_check_failed_at";
+/// How to read the two numbers a check shows, and the two.
+_Shown :: struct(how : u32, found : IrValue, limit : IrValue);
+derive(_Shown, Clone);
+/// End the program with `message` and `detail` at `token`, in a file that is
+/// named as `report_site` names it.
+fixed_failure :: (fn(p : &mut Printer, message : &String, detail : &Option(String), token : &Token, written : bool, shown : &Option(_Shown), ensures(p.w.current == old(p.w.current))) -> unit)({
+  how := match(shown, .Some(s) => s.how, .None => u32(0));
+  path := (p.site_path)(&token.*.*.module_path.*, written);
+  report := fixed_report_of(&path, message, detail, how, token.*.*.row + u32(1), token.*.*.column + u32(1));
+  mut(types) := ArrayList(Slot).from([plain(IrType.Ptr), plain(I32)]);
+  mut(args) := ArrayList(IrValue).from([p.text(&report.text), p.w.const_int(I32, i64((report.line << u32(12)) | report.column))]);
+  name := match(
+    shown,
+    .Some(s) => {
+      types.push(plain(I64));
+      types.push(plain(I64));
+      args.push(s.found);
+      args.push(s.limit);
+      CHECK_FAILED_WITH
+    },
+    .None => CHECK_FAILED_AT
+  );
+  sig := p.w.signature(&types, plain(IrType.Void), false);
+  f := p.w.declare_fn(name, sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]));
+  p.w.emit_call(f, &args);
+});
 /// The name of the function a `panic` calls.
 PANICKED :: "__yo_ll_panicked";
 /// What `runtime(panic)` calls. The C unit defines it (`driver.yo`), and it does
@@ -845,17 +886,8 @@ report_site :: (fn(p : &mut Printer, body : &Body, location : Option(Operand), t
   .Ok(())
 });
 /// The tested value and its limit, as `check_failed` takes them.
-_shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
-  pair := match(
-    shown,
-    .Some(s) => s,
-    .None => {
-      args.push(p.w.const_int(I32, i64(0)));
-      args.push(p.w.const_int(I64, i64(0)));
-      args.push(p.w.const_int(I64, i64(0)));
-      return(.Ok(()));
-    }
-  );
+_shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), ensures(match(&r, .Ok(both) => (both.is_none() == shown.is_none()), .Err(_) => true))) -> (r : Result(Option(_Shown), Unprinted)))({
+  pair := match(shown, .Some(s) => s, .None => return(.Ok(.None)));
   num := try(_num_of(p, &try(type_of_operand(body, pair.found))));
   signed := match(num, .Int(s) => s, _ => return(.Err(_form(String.from("a check shows a value that is no integer")))));
   if(try(_num_of(p, &try(type_of_operand(body, pair.limit)))) != num, {
@@ -863,10 +895,7 @@ _shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), args :
   });
   found := try(operand_word(p, body, pair.found));
   limit := try(operand_word(p, body, pair.limit));
-  args.push(p.w.const_int(I32, if(signed, i64(2), i64(1))));
-  args.push(p.w.emit_int_cast(found, I64, signed));
-  args.push(p.w.emit_int_cast(limit, I64, signed));
-  .Ok(())
+  .Ok(.Some(_Shown(how : if(signed, u32(2), u32(1)), found : p.w.emit_int_cast(found, I64, signed), limit : p.w.emit_int_cast(limit, I64, signed))))
 });
 /// Whether `kind` is a clause the program wrote; the others are the lowering's
 /// guards.
@@ -884,6 +913,22 @@ check :: (fn(p : &mut Printer, body : &Body, kind : CheckKind, operand : Operand
   failed := p.w.new_block();
   p.w.emit_cond_br(holds, passed, failed);
   p.w.start_block(failed);
+  message := literal_bytes(body, .Const(fail.message));
+  detail := fail.detail.and_then(said => literal_bytes(body, said));
+  if(
+    fail.location.is_none() && (detail.is_some() || fail.detail.is_none()),
+    match(
+      &message,
+      .Some(text) => {
+        shown := try(_shown(p, body, fail.shown));
+        fixed_failure(p, text, &detail, token, _is_written(kind), &shown);
+        p.w.emit_unreachable();
+        p.w.start_block(passed);
+        return(.Ok(()));
+      },
+      .None => ()
+    )
+  );
   mut(args) := ArrayList(IrValue).new();
   match(
     try(constant(p, body, fail.message)),
@@ -897,7 +942,19 @@ check :: (fn(p : &mut Printer, body : &Body, kind : CheckKind, operand : Operand
   match(
     fail.detail,
     .None => {
-      try(_shown(p, body, fail.shown, &mut args));
+      match(
+        try(_shown(p, body, fail.shown)),
+        .Some(shown) => {
+          args.push(p.w.const_int(I32, i64(shown.how)));
+          args.push(shown.found);
+          args.push(shown.limit);
+        },
+        .None => {
+          args.push(p.w.const_int(I32, i64(0)));
+          args.push(p.w.const_int(I64, i64(0)));
+          args.push(p.w.const_int(I64, i64(0)));
+        }
+      );
       f := check_failed(p);
       p.w.emit_call(f, &args);
     },
@@ -918,4 +975,4 @@ check :: (fn(p : &mut Printer, body : &Body, kind : CheckKind, operand : Operand
   p.w.start_block(passed);
   .Ok(())
 });
-export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, check_failed, PANICKED, panicked, report_site, check);
+export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, CHECK_FAILED_WITH, CHECK_FAILED_AT, check_failed, fixed_failure, PANICKED, panicked, report_site, check);

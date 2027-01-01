@@ -494,6 +494,19 @@ _Noreturn void __yo_ll_check_failed(const u8 *message, size_t message_len, const
   snprintf(panic_text + n, sizeof panic_text - n, " (at %.*s:%u:%u)", (int)file_len, (const char *)file, line, column);
   LEAVE();
 }
+// A report that is known when the program is built (src/codegen/shared/report.yo).
+_Noreturn void __yo_ll_check_failed_with(const char *report, u32 site, u64 found, u64 limit) {
+  unsigned file, message, detail, shown; int at;
+  sscanf(report, "%u %u %u %u %n", &file, &message, &detail, &shown, &at);
+  const char *text = report + at + file + 1;
+  int n = snprintf(panic_text, sizeof panic_text, "%.*s", (int)message, text);
+  if (detail) n += snprintf(panic_text + n, sizeof panic_text - n, ": %.*s", (int)detail - 1, text + message + 1);
+  if (shown == 1) n += snprintf(panic_text + n, sizeof panic_text - n, ": %llu not in [0, %llu)", (unsigned long long)found, (unsigned long long)limit);
+  if (shown == 2) n += snprintf(panic_text + n, sizeof panic_text - n, ": %lld not in [0, %lld)", (long long)found, (long long)limit);
+  snprintf(panic_text + n, sizeof panic_text - n, " (at %.*s:%u:%u)", (int)file, report + at, site >> 12, site & 4095);
+  LEAVE();
+}
+_Noreturn void __yo_ll_check_failed_at(const char *report, u32 site) { __yo_ll_check_failed_with(report, site, 0, 0); }
 _Noreturn void __yo_ll_panicked(const u8 *message, size_t message_len, const u8 *file, size_t file_len, u32 line, u32 column, u32 shown, const u8 *detail, size_t detail_len) {
   int n = snprintf(panic_text, sizeof panic_text, "%.*s", (int)message_len, (const char *)message);
   if (shown == 2) n += snprintf(panic_text + n, sizeof panic_text - n, ": %.*s", (int)detail_len, (const char *)detail);

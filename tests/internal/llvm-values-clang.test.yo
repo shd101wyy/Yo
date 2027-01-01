@@ -21,6 +21,7 @@ fs_file :: import("std/fs/file");
 { Printer } :: import("../../src/codegen/llvm/places.yo");
 { print_body } :: import("../../src/codegen/llvm/control.yo");
 { write_text } :: import("../../src/codegen/llvm/text.yo");
+{ REPORT_PARTS_IN_C } :: import("../../src/codegen/shared/report.yo");
 { new_printer } :: import("../llvm/bodies.yo");
 { clangs, for_clang, compile_with, with_libm, printed, report } :: import("../llvm/clangs.yo");
 { lower_file } :: import("../llvm/lower.yo");
@@ -35,6 +36,10 @@ _c_half :: (fn(names : &ArrayList(String)) -> String)({
   mut(text) := String.from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
   text.push_str(
     "_Noreturn void __yo_ll_check_failed(const uint8_t* m, size_t n, const uint8_t* f, size_t k, uint32_t l, uint32_t c, uint32_t s, uint64_t a, uint64_t b) {\n  (void)s; (void)a; (void)b;\n  printf(\"%.*s (at %.*s:%u:%u)\\n\", (int)n, (const char*)m, (int)k, (const char*)f, l, c);\n  exit(3);\n}\n"
+  );
+  // A report that is known when the program is built (src/codegen/shared/report.yo).
+  text.push_str(
+    `_Noreturn void __yo_ll_check_failed_with(const char* report, uint32_t site, uint64_t a, uint64_t b) {\n  (void)a; (void)b;\n${REPORT_PARTS_IN_C}  printf("%.*s (at %.*s:%u:%u)\\n", (int)n[1], (const char*)message, (int)n[0], (const char*)file, (unsigned)n[4], (unsigned)n[5]);\n  exit(3);\n}\n_Noreturn void __yo_ll_check_failed_at(const char* report, uint32_t site) { __yo_ll_check_failed_with(report, site, 0, 0); }\n`.as_str()
   );
   mut(calls) := String.new();
   for(names, name => {
