@@ -848,22 +848,27 @@ was_erasing :: (fn(p : &Proofs, ensures(!r || !p.rows.is_empty())) -> (r : bool)
 // The report
 // ---------------------------------------------------------------------------
 /// The rows of the clauses that nothing checks at run time, from their ids
-/// (`unchecked_clause_ids`: `<kind of function>@<file>:<row>:<column> <clause>`).
+/// (`unchecked_clause_ids`: `<kind of function>@<file>:<row>:<column> <clause>`). The
+/// row of an `assert` stands at the `assert` and says why it cannot run.
 unchecked_rows :: (fn(ids : &ArrayList(String), ensures(r.len() == ids.len())) -> (r : ArrayList(CheckRow)))({
   mut(rows) := ArrayList(CheckRow).new();
   for(ids, id => {
     space := id.find(" ").unwrap_or(id.len());
     from := match(id.find("@"), .Some(n) => if(n < space, n + usize(1), usize(0)), .None => usize(0));
     clause := id.substring(space, id.len()).trim().to_string();
+    // An `assert` has a place and a reason of its own: `assert@<row>:<column>: <why>`.
+    own := match(clause.strip_prefix("assert@"), .Some(rest) => rest.split_once(": "), .None => .None);
+    function_at := id.substring(from, space);
+    file := function_at.substring(usize(0), function_at.find(".yo:").map(n => (n + usize(4))).unwrap_or(usize(0)));
     rows.push(
       CheckRow(
-        at : id.substring(from, space),
+        at : match(own, .Some((spot, _)) => `${file}${spot}`, .None => function_at),
         function : String.new(),
         instance : String.new(),
-        kind : match(clause.find("#"), .Some(n) => clause.substring(usize(0), n), .None => clause),
+        kind : cond(own.is_some() => String.from("assert"), true => match(clause.find("#"), .Some(n) => clause.substring(usize(0), n), .None => clause.clone())),
         callee : .None,
         status : CheckStatus.CannotRun,
-        why : `nothing checks it at run time, and no command proves it in this release`,
+        why : match(own, .Some((_, why)) => `${why}, and no command proves it in this release`, .None => `nothing checks it at run time, and no command proves it in this release`),
         unknown : ArrayList(String).new(),
         through : ArrayList(String).new(),
         id : id.clone(),
