@@ -33,14 +33,15 @@
 { Environment, Frame, new_frame, add_variable_to_env, get_variables_from_env, frame_truncate_variables, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_runtime_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
-{ is_function_type, is_struct_type } :: import("../../types/guards.yo");
+{ get_adopted_extern_c_type, is_enum_type, is_function_type, is_struct_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
 { Token } :: import("../../token.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types } :: import("../../types/definitions.yo");
 { t_unit, t_extern_opaque, t_type } :: import("../../types/creators.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
 { register_adopted_extern_c_type, register_extern_type_decl, type_decl_id } :: import("../../types/guards.yo");
-{ format_error_message, format_eval_failure } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
+{ E_C_HEADER_MISMATCH } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_reserved_ffi_member, reject_ffi_member_contract } :: import("./extern.yo");
@@ -110,7 +111,8 @@ record_c_include_for_extern :: (fn(name : &String, header : &String) -> unit)({
 /// One `c_include` member: its C name, its label's token, its declared type
 /// (a function's carries the FFI marker), its header, and which parameters
 /// of a function are written `comptime(...)` (a constant operand in C).
-/// `adopts` marks `Name : Type` over a Yo struct; `ty` is then that struct.
+/// `adopts` marks `Name : Type` over a Yo struct or enum; `ty` is then that
+/// type.
 FfiDecl :: struct(name : String, token : Token, ty : TypeValue, header : String, comptime_params : ArrayList(bool), adopts : bool);
 derive(FfiDecl, Clone);
 /// C name → its declarations, the latest last.
@@ -188,6 +190,57 @@ ffi_field_token :: (
     .None => Option(Token).None
   )
 );
+/// The types whose size or alignment the program has asked for, by their keys.
+/// The number is the one of the Yo declaration, and a header may lay out the
+/// type, or a part of it.
+(g_measured_types : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// The program has the size or the alignment of `ty` as a number.
+note_measured_type :: (fn(ty : &TypeValue) -> unit)({
+  is_made_of_others := match(ty, Rc(.Struct(..) | .EnumT(..) | .Array(..) | .Tuple(..) | .Union(..)) => true, _ => false);
+  if(is_made_of_others, {
+    key := type_key(ty);
+    held := Rc.clone(ty);
+    g_measured_types.with_mut({ key, held }(m) => {
+      _before := m.insert(key, held);
+    });
+  });
+});
+/// Add to `found` the declaration of each type of a header that `ty` has in its
+/// own bytes. `seen` has the types that were looked at.
+_add_adopted_within :: (fn(ty : &TypeValue, seen : &mut HashMap(String, bool), found : &mut ArrayList(FfiDecl), ensures(found.len() >= old(found.len()))) -> unit)({
+  if(seen.insert(type_key(ty), true).is_some(), {
+    return(());
+  });
+  match(
+    get_adopted_extern_c_type(ty),
+    .Some(adopted) => {
+      match(find_ffi_decl(&adopted.c_name, ty), .Some(d) => if(d.adopts, found.push(d)), .None => ());
+      return(());
+    },
+    .None => ()
+  );
+  each := (fn(types : &SharedList(TypeValue), seen : &mut HashMap(String, bool), found : &mut ArrayList(FfiDecl)) -> unit)(
+    for(usize(0) .. types.len(), i => _add_adopted_within(&types.get(i).unwrap(), seen, found))
+  );
+  match(
+    ty,
+    Rc(.Struct({ field_types, is_reference_semantics : false })) => each(field_types, seen, found),
+    Rc(.Tuple({ field_types })) => each(field_types, seen, found),
+    Rc(.Union({ field_types })) => each(field_types, seen, found),
+    Rc(.EnumT({ variant_fields, is_reference_semantics : false })) => for(usize(0) .. variant_fields.len(), v => each(&variant_fields.get(v).unwrap(), seen, found)),
+    Rc(.Array(element, _, _)) => recur(element, seen, found),
+    _ => ()
+  );
+});
+/// The declarations of the headers' types whose size the program has as a
+/// number: C has to say the same one.
+measured_ffi_decls :: (fn(ensures(found.is_empty() || found(usize(0)).adopts)) -> (found : ArrayList(FfiDecl)))({
+  mut(all) := ArrayList(FfiDecl).new();
+  mut(seen) := HashMap(String, bool).new();
+  types := g_measured_types.with(m => m.values().cloned().collect(ArrayList(TypeValue)));
+  for(&types, ty => _add_adopted_within(ty, &mut seen, &mut all));
+  all
+});
 /// Whether `YO_DEBUG_FFI_CHECK=all` asks for a checker per declaration.
 ffi_check_all :: (fn(ensures(!check_all || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (check_all : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
 /// Every recorded declaration, for `YO_DEBUG_FFI_CHECK=all`.
@@ -385,6 +438,26 @@ evaluate_c_include :: (
       )
     );
   });
+  // The text stands after `#include`: with another one the first member that is
+  // used was reported as a name the header does not have.
+  if(!(c_header_file.starts_with("<") && c_header_file.ends_with(">")) && !(c_header_file.starts_with("\\\"") && c_header_file.ends_with("\\\"")), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(&c_header_file_arg),
+                `the header \`${c_header_file}\` has neither brackets nor quotes around it`,
+                .Some(`write \`c_include("<${c_header_file}>", ...)\` for a header of the system, or \`c_include("\\"${c_header_file}\\"", ...)\` for one of your own`)
+              ),
+              E_C_HEADER_MISMATCH
+            )
+          )
+        )
+      )
+    );
+  });
   // Iterate over the field declarations (args[1..]). Each field is bound in
   // the CURRENT frame while the list is walked, so a later field can name an
   // earlier one (`FILE : Type, stdin : *FILE`); those bindings are removed
@@ -550,8 +623,8 @@ evaluate_c_include :: (
                 &c_spelling,
                 c_header_file.clone()
               );
-              if(is_struct_type(&existing_ty), {
-                _record_ffi_fields(&existing_ty, &decl_token);
+              if(is_struct_type(&existing_ty), _record_ffi_fields(&existing_ty, &decl_token));
+              if(is_struct_type(&existing_ty) || is_enum_type(&existing_ty), {
                 _record_ffi_decl(
                   FfiDecl(
                     name : c_spelling.clone(),
@@ -666,4 +739,4 @@ evaluate_c_include :: (
 });
 export(evaluate_c_include);
 export(get_c_include_for_extern, get_c_includes_for_extern);
-export(FfiDecl, find_ffi_decl, ffi_field_token, ffi_check_all, all_ffi_decls);
+export(FfiDecl, find_ffi_decl, ffi_field_token, ffi_check_all, all_ffi_decls, note_measured_type, measured_ffi_decls);

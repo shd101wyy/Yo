@@ -4,7 +4,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
-{ is_bool_type, is_function_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
+{ is_bool_type, is_enum_type, is_function_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalValue } :: import("../../value.yo");
@@ -141,7 +141,7 @@ header_calls :: (fn(context : &mut CodeGenContext, ensures(calls.is_empty() || !
   checks := context.ffi_checks.clone();
   mut(calls) := ArrayList(Tuple(String, String)).new();
   for(&checks, check => {
-    is_call := match(&check.form, .Field(_) => false, .Global => false, _ => is_function_type(&check.ty));
+    is_call := match(&check.form, .Field(_) => false, .Global => false, .Layout(_, _) => false, _ => is_function_type(&check.ty));
     if(is_call, calls.push((check.c_name.clone(), _ffi_function_checker(check, context))));
   });
   calls
@@ -154,6 +154,7 @@ _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (
     &check.form,
     .Field({ owner }) => `the field \`${check.token.*.value.*}\` of \`${type_to_string(owner)}\` does not match the C struct in ${check.header}`,
     .Address({ owner }) => `a reference to the field \`${check.c_name}\` of \`${type_to_string(owner)}\`, which is a bit-field${if(is_bool_type(&check.ty), " or no `bool`", "")} in ${check.header}`,
+    .Layout(size, align) => `\`${check.c_name}\` has ${size} bytes, aligned to ${align}, by its Yo declaration, and another layout in ${check.header}`,
     .Global => `\`${check.c_name}\` is not declared as ${check.header} declares it`,
     _ => `the function \`${check.c_name}\` is not declared as ${check.header} declares it`
   );
@@ -161,6 +162,11 @@ _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (
     &check.form,
     .Field(_) => String.from("give the field the header's type: a value must keep its value when it is read and when it is written"),
     .Address(_) => `${if(is_bool_type(&check.ty), "C has no `bool` at the address", "a bit-field has no address")}: read it into a variable, lend the variable, and write the result back with \`x.f = v\``,
+    .Layout(_, _) => if(
+      is_enum_type(&check.ty),
+      String.from("the program needs its size: declare the C functions with an integer type, and make the Yo enum from the number"),
+      String.from("the program needs its size (`size_of`, a collection, a `Box`): name every field of the C struct in its order, or declare an opaque type, which has no Yo `struct`, and use it behind a pointer that C allocates")
+    ),
     .Global => String.from("give it the header's type, or one that holds every value of it"),
     _ => String.from("each argument must keep its value in the header's parameter type, and the result in the declared one; a parameter the header needs as a constant is written `comptime(name) : T`")
   );
@@ -201,14 +207,17 @@ emit_ffi_header_checkers :: (
   (i : usize) = usize(0);
   while(i < checks.len(), i = (i + usize(1)), {
     check := checks(i).clone();
+    // A type's name may be two words, `struct stat`.
+    is_layout := match(&check.form, .Layout(_, _) => true, _ => false);
     rest := match(
       &check.form,
       .Field({ owner }) => _ffi_field_checker(&check, owner, context),
       .Address({ owner }) => _ffi_address_checker(&check, owner, context),
+      .Layout(size, align) => `(void) { _Static_assert((sizeof(${check.c_name}) == ${size}) && (_Alignof(${check.c_name}) == ${align}), "the header lays the type out in another way"); }`,
       .Global => `(void) { ${get_type_string(&check.ty, context)} r = ${check.c_name}; (void)r; }`,
       _ => _ffi_function_checker(&check, context)
     );
-    out.push_str(`${line_directive(&check.token.*.module_path.*, check.token.*.row)}\nstatic inline void __yo_ffi_chk_${i.to_string()}_${check.c_name}${rest}\n`.as_str());
+    out.push_str(`${line_directive(&check.token.*.module_path.*, check.token.*.row)}\nstatic inline void __yo_ffi_chk_${i.to_string()}_${if(is_layout, String.from("layout"), check.c_name.clone())}${rest}\n`.as_str());
     errors.push(_ffi_check_error(&check));
   });
   out.push_str("#pragma GCC diagnostic pop\n");

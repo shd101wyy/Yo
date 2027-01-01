@@ -22,7 +22,7 @@
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { get_func_type, fn_has_specializations, whole_function_of } :: import("../../function-value.yo");
-{ get_all_some_types, is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
+{ get_alignment_of_type, get_all_some_types, get_size_of_type, is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
 { extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { CodeGenContext, DynImplEntry, FfiCheck, FfiCheckForm, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
@@ -36,7 +36,7 @@
 { find_methods_from_generic_impls, get_trait_key, get_base_trait_key } :: import("../../evaluator/values/impl.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { get_func_param_comptime } :: import("../../evaluator/types/function.yo");
-{ get_c_include_for_extern, get_c_includes_for_extern, FfiDecl, find_ffi_decl, ffi_check_all, all_ffi_decls } :: import("../../evaluator/exprs/c-include.yo");
+{ get_c_include_for_extern, get_c_includes_for_extern, FfiDecl, find_ffi_decl, ffi_check_all, all_ffi_decls, measured_ffi_decls } :: import("../../evaluator/exprs/c-include.yo");
 // Auto-derived __yo_drop_glue synthesis (collect_dispose_methods): synthesize the
 // recursive RC-field-drop function from the struct's fields, parse + evaluate it,
 // register it as the type's __yo_drop_glue method. parser.yo
@@ -411,6 +411,16 @@ _register_extern_global_header :: (
 /// and the header it needs: how a library's declarations are checked against
 /// a platform's headers.
 register_all_ffi_decls :: (fn(context : &mut CodeGenContext, ensures(context.ffi_checks.len() >= old(context.ffi_checks.len()))) -> unit)({
+  for(&measured_ffi_decls(), d => {
+    match(
+      (get_size_of_type(&d.ty), get_alignment_of_type(&d.ty)),
+      (.Some(bits), .Some(align)) => {
+        context.add_c_include(&d.header);
+        _add_ffi_check_of(d, FfiCheckForm.Layout(size : (bits / usize(8)), align : align), ArrayList(Option(EvalValue)).new(), context);
+      },
+      _ => ()
+    );
+  });
   if(!ffi_check_all(), {
     return(());
   });
