@@ -78,8 +78,9 @@ A handle compares, orders, hashes and prints as its payload does
 ([TRAITS.md](./TRAITS.md#dereference)). `a == b` asks whether the values are equal, and
 `Rc.ptr_eq(&a, &b)` whether the two handles name one cell.
 
-`Rc.new(v)` takes the type from `v`. Write it, `Rc(T).new(...)`, when `v` does not say it
-(`.None`, a closure literal). `Rc.new(v, alloc : .Some(a))` places the cell in the
+`Rc.new(v)` takes the type from `v`. Write it, `Rc(T).new(...)`, when `v` does not say it,
+as `.None` does not. A closure is first bound to a name with its function type:
+`(f : Impl(Fn() -> i32)) = (() => 3); h := Rc.new(f);`. `Rc.new(v, alloc : .Some(a))` places the cell in the
 allocator `a` ([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)). `dyn(Rc.new(v))` is an
 `Rc(Dyn(Trait))`, one trait object with several owners
 ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)).

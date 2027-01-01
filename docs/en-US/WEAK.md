@@ -1,174 +1,138 @@
-# Weak(T) and ArcWeak(T) — Non-Owning Handles
+# `Weak(T)`: a handle that does not own
 
-`Weak(T)` is Rust's `rc::Weak<T>`: a handle to an `Rc(T)` cell that does not keep
-the payload alive. It is defined in `std/prelude.yo` beside `Rc`, so `Weak` is
-available everywhere. A `Weak` is the way to close a cycle without leaking: a
-parent owns its children through `Rc`, and each child names its parent through a
-`Weak`.
+A `Weak(T)` names the cell of an [`Rc(T)`](./SHARED_OWNERSHIP.md) without keeping its value
+alive. It is how a structure points back at what owns it: a parent holds its children
+through `Rc`, and each child names its parent through `Weak`, so the two do not keep each
+other alive for ever. `ArcWeak(T)` is the same for an [`Arc(T)`](./ARC.md). Both are in the
+prelude.
 
-## The API
+## Using one
 
-```yo ignore
-impl(generic(T : Type), Rc(T),
-  downgrade : (fn(self : &Self) -> Weak(T))(...)              // Rust's Rc::downgrade(&rc)
-);
-impl(generic(T : Type), Weak(T),
-  new : (fn() -> Self)(...),                                   // names no cell: upgrade is .None
-  upgrade : (fn(self : &Self) -> Option(Rc(T)))(...),
-  strong_count : (fn(self : &Self) -> usize)(...),
-  weak_count : (fn(self : &Self) -> usize)(...),
-  ptr_eq : (fn(self : &Self, other : &Self) -> bool)(...)
-);
-// plus Clone (a second Weak to the same cell), Default (Weak.new()) and Drop
-```
-
-`Rc.downgrade(&h)` is spelled through the type, as `Rc.try_unwrap` is, so a
-payload method named `downgrade` stays reachable as `h.downgrade()`.
+`Rc.downgrade(&h)` makes a `Weak`. To read the value, ask for an `Rc` with `upgrade`, which is
+`.None` once the value is gone:
 
 ```yo
-a := Rc.new(i32(7));
-w := Rc.downgrade(&a);
-assert(w.strong_count() == usize(1), "one Rc");
-match(
-  w.upgrade(),
-  .Some(b) => assert(b.* == i32(7), "a new Rc to the same cell"),
-  .None => assert(false, "a is alive")
-);
-consume(a); // the last Rc: the payload is dropped
-assert(w.upgrade().is_none(), "nothing to upgrade to");
+{ assert } :: import("std/assert");
+
+main :: (fn() -> unit)({
+  a := Rc.new(i32(7));
+  w := Rc.downgrade(&a);
+  match(
+    w.upgrade(),
+    .Some(b) => assert(b.* == i32(7), "b is a new Rc to the same cell"),
+    .None => assert(false, "a is alive")
+  );
+  drop(a); // the last Rc: the value is dropped
+  assert(w.upgrade().is_none(), "nothing to upgrade to");
+});
+export(main);
 ```
 
-## Semantics
+| Call | Result |
+| --- | --- |
+| `Rc.downgrade(&h)` | a `Weak(T)` to the cell of `h` |
+| `w.upgrade()` | `Option(Rc(T))`: a new handle while the value is alive, else `.None` |
+| `Weak(T).new()` | a `Weak` that names no cell; `upgrade` is always `.None` |
+| `Weak.clone(&w)` | a second `Weak` to the same cell |
+| `w.strong_count()`, `w.weak_count()` | the cell's `Rc` handles and its `Weak` handles; both 0 once the value is gone |
+| `w.ptr_eq(&v)` | whether two `Weak`s name one cell |
 
-- **Two counts.** The cell counts its `Rc` handles (the strong count) and its
-  `Weak` handles (the weak count). `downgrade` and `Weak.clone` raise the weak
-  count; dropping a `Weak` lowers it. A `Weak` never raises the strong count.
-- **The last `Rc` drops the payload.** Its `Drop` runs then, whether or not a
-  `Weak` remains. While it runs the strong count is already 0, so an `upgrade`
-  from inside it is `.None`.
-- **The last handle of either kind frees the cell.** A `Weak` keeps the cell's
-  bytes allocated, never its payload: an `Rc` dropped while a `Weak` remains
-  leaves the allocation for the last `Weak` to free. A cell placed by an
-  explicit allocator (`Rc.new(v, alloc : .Some(a))`) is freed into it either way.
-- **`upgrade`** is `.Some(h)`, a new strong handle, while the payload is alive,
-  and `.None` once the last `Rc` is gone. `Weak.new()` names no cell and always
-  upgrades to `.None`.
-- **The counts read as Rust's.** `strong_count` is 0 once the payload is gone;
-  `weak_count` counts this handle too, and is 0 once the payload is gone.
-- **The weak count saturates** at 32767 handles to one cell. A saturated cell
-  stops counting and is never freed: a leak, never a dangling handle.
-  `weak_count()` reports `usize.MAX` then.
-- **`Rc.try_unwrap`** succeeds with `Weak` handles alive; they upgrade to `.None`
-  afterwards. **`Rc.make_mut`** disassociates them, as Rust's does: when a
-  `Weak` names the only `Rc`'s cell, the payload moves to a fresh cell (no
-  clone), so the `Weak` never sees the write and upgrades to `.None`
-  afterwards.
-
-## What a `Weak` is not
-
-- **No `Deref`.** The payload may be gone, so every read goes through `upgrade`.
-  There is no `Weak(p)` pattern either.
-- **Explicit-copy.** A `Weak` has a `Drop`, so it is move-only: `w2 := w` moves
-  it when `w` is not used again, and any other copy is error E0901.
-  `Weak.clone(&w)` makes a second handle.
-- **Not `Send` or `Sync`.** An `Rc` graph is thread-local, and so is a `Weak`
-  into it.
+Every read goes through `upgrade`, since the value may be gone: there is no `w.*` and no `Weak(p)`
+pattern. A `Weak` is move-only, as an `Rc` is, and like an `Rc` it stays on its thread: it is
+neither `Send` nor `Sync`.
 
 ## A parent pointer
 
-The Rust shape for a tree with parent pointers is a strong child edge and a weak
-parent edge. A write reaches the payload through `RefCell(T)`
-(`std/sync/refcell`), since an `Rc`'s payload is read-only through the handle:
+The child edges are `Rc` and the parent edge is `Weak`. The `RefCell` is there because a node is
+written after it is shared:
 
 ```yo
-{ RefCell } :: import("std/sync/refcell");
+{ assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
 
 Node :: struct(
   value : i32,
-  parent : Weak(RefCell(Node)),
-  children : ArrayList(Rc(RefCell(Node)))
+  parent : Weak(RefCell(Self)),
+  children : ArrayList(Rc(RefCell(Self)))
+);
+impl(
+  Node,
+  new : (fn(value : i32, parent : Weak(RefCell(Self))) -> Rc(RefCell(Self)))(
+    Rc.new(RefCell(Self).new(Self(value : value, parent : parent, children : ArrayList(Rc(RefCell(Self))).new())))
+  )
 );
 
-root := Rc.new(RefCell(Node).new(Node(value : i32(1), parent : Weak(RefCell(Node)).new(), children : ArrayList(Rc(RefCell(Node))).new())));
-leaf := Rc.new(RefCell(Node).new(Node(value : i32(2), parent : Rc.downgrade(&root), children : ArrayList(Rc(RefCell(Node))).new())));
-root.*.with_mut({ kid : Rc.clone(&leaf) }(n) => {
-  n.children.push(kid);
+main :: (fn() -> unit)({
+  root := Node.new(i32(1), Weak(RefCell(Node)).new()); // no parent
+  leaf := Node.new(i32(2), Rc.downgrade(&root));
+  root.*.with_mut({ kid : Rc.clone(&leaf) }(n) => {
+    n.children.push(kid);
+  });
+  up := leaf.*.with(n => match(n.parent.upgrade(), .Some(p) => p.*.with(pn => pn.value), .None => i32(0)));
+  assert(up == i32(1), "the leaf reaches its parent");
+  drop(root); // the only Rc to the root, so the root goes
+  assert(leaf.*.with(n => n.parent.upgrade().is_none()), "and the leaf's parent is gone");
 });
-parent_value := leaf.*.with(n => match(n.parent.upgrade(), .Some(p) => p.*.with(pn => pn.value), .None => i32(0)));
-assert(parent_value == i32(1), "the leaf reaches its parent");
+export(main);
 ```
 
-Dropping `root` drops the tree: the only strong edges point down.
+Had `parent` been an `Rc`, the two nodes would hold each other and neither would ever be freed.
+
+## What keeps what
+
+- **The last `Rc` drops the value**, whether or not a `Weak` remains. While the value's `Drop` runs,
+  `upgrade` is already `.None`.
+- **The last handle of either kind frees the cell.** A `Weak` that outlives the value keeps the
+  cell's bytes allocated, in whichever allocator the cell was placed.
+- **`Rc.try_unwrap`** succeeds while `Weak`s remain, and they then upgrade to `.None`.
+- **`Rc.make_mut`** cuts the `Weak`s off: the value moves to a fresh cell, without a clone when
+  there is one `Rc`, and they upgrade to `.None`.
+- **The weak count stops at 32767.** A cell with more `Weak`s than that is never freed, and
+  `weak_count()` is then `usize.MAX`. That is a leak, never a dangling handle.
 
 ## The `Acyclic` marker
 
-`T <: Acyclic` holds when no cycle of strong edges is reachable from a value of
-`T`. A cycle of values needs a shared cell on it (`Rc` or `Arc`):
-a recursion through a value, a `Box` or a collection (`Option(Box(Self))`, `ArrayList(Self)`) builds a tree, and
-a `Weak` or `ArcWeak` edge is no edge.
-The marker is derived, and std requires it nowhere; a `where(T <: Acyclic)`
-bound is how an API promises that its values cannot hold a leaking cycle.
+`T <: Acyclic` holds when the type `T` cannot form a cycle of owning handles, and so cannot leak
+that way. The compiler derives it from the type's structure. An API that must not leak asks for it
+with `where(T <: Acyclic)`; std asks for it nowhere.
+
+A cycle needs an `Rc` or an `Arc` on it. A type that reaches itself only through a `Box`, a
+collection or an `Option` builds a tree, and a `Weak` is no edge at all:
 
 ```yo
 { RefCell } :: import("std/sync/refcell");
-Tree :: struct(value : i32, first_child : Option(Box(Self)), next_sibling : Option(Box(Self)), parent : Weak(RefCell(Self)));
+
+Tree :: struct(value : i32, first_child : Option(Box(Self)), next_sibling : Option(Box(Self)));
+Watcher :: struct(value : i32, subject : Weak(RefCell(Self)));
 Graph :: struct(value : i32, peer : Option(Rc(RefCell(Self))));
-test("a Weak back edge keeps a type Acyclic", {
-  comptime_assert(Type.impls(Tree, Acyclic), "the only cell edge is a Weak");
-  comptime_assert(!Type.impls(Graph, Acyclic), "an Rc edge can close a cycle");
-});
+
+comptime_assert(Type.impls(Tree, Acyclic), "a Box has one owner");
+comptime_assert(Type.impls(Watcher, Acyclic), "the only edge is a Weak");
+comptime_assert(!Type.impls(Graph, Acyclic), "an Rc edge can close a cycle");
 ```
 
-`Tree` shows the derivation, not a usable tree: its `parent` can only name a
-root held in an `Rc`, because a `Box`-owned child has no cell to downgrade
-from. A tree whose children are `Rc` handles, like the parent-pointer example above,
-is not `Acyclic`: nothing in its type stops a child edge from pointing back
-at an ancestor.
+The marker is about the type, not about one value. `Node` above is not `Acyclic`: nothing in its
+type stops a child edge from pointing at an ancestor.
 
-The marker cannot be declared. `impl(T, Acyclic())` is an error, generic or
-not: the marker is the type's structure, as `Escapable` is. To make a type
-`Acyclic`, put a `Weak` on its back edge. `impl(T, !Acyclic)` opts a type
-out.
-
-## Cycles leak
-
-Yo has no cycle collector: a cycle of strong handles is never freed, and
-its cells' `Drop` never runs ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#reference-cycles-leak)).
-A `Weak` is not an edge of the ownership graph, so a cycle closed through a
-`Weak` is not a cycle, and a `Weak` back edge is what keeps such a structure
-from leaking.
+`impl(T, Acyclic())` is an error. To make a type `Acyclic`, make its back edge a `Weak`.
+`impl(T, !Acyclic)` opts a type out.
 
 ## `ArcWeak(T)`: the thread-safe form
 
-`ArcWeak(T)` is Rust's `sync::Weak<T>`, the same handle for an `Arc(T)` cell:
-`Arc.downgrade(&h)` makes one, and `w.upgrade()` is `.Some(handle)`, a new
-`Arc`, while an `Arc` to the cell is alive on any thread. Its API is `Weak`'s
-(`new`, `upgrade`, `strong_count`, `weak_count`, `ptr_eq`, `Clone`, `Default`).
-The counts are atomic: an `upgrade` takes a strong count only while one is
-left, so it never revives a payload another thread is dropping, and exactly
-one handle frees the cell, whichever thread drops it last. Because `Arc`'s
-payload is `Send` and `Sync`, so is every `ArcWeak(T)`, and it can be moved
-into a spawned thread:
+`Arc.downgrade(&h)` makes an `ArcWeak(T)`, and it has the calls of `Weak(T)`, with `upgrade` giving
+an `Arc(T)`. Its counts are atomic: an `upgrade` never revives a value that another thread is
+dropping. It is `Send` and `Sync`, so it can move into a thread:
 
 ```yo
+{ assert } :: import("std/assert");
 { Thread } :: import("std/thread");
 
-a := Arc.new(i32(7));
-w := Arc.downgrade(&a);
-t := Thread(unit).spawn({ w }(io) => {
-  n := match(w.upgrade(), .Some(h) => h.*, .None => i32(0));
-  assert(n == i32(7), "a is alive while the worker runs");
+main :: (fn() -> unit)({
+  a := Arc.new(i32(7));
+  w := Arc.downgrade(&a);
+  t := Thread(i32).spawn({ w }(io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
+  assert(t.join() == i32(7), "a is alive while the thread runs");
 });
-t.join();
+export(main);
 ```
-
-A cycle of `Arc` handles leaks ([ARC.md](./ARC.md#cycles)); an `ArcWeak` back
-edge (`Arc(Mutex(Node))` with a `peer : ArcWeak(Mutex(Node))` field) does not.
-`Arc.make_mut` disassociates `ArcWeak` handles, as `Rc.make_mut` does `Weak`
-ones.
-
-## Related docs
-
-- [ARC.md](./ARC.md) — `Arc(T)`, the atomically counted handle
-- [MEMORY_SAFETY.md](./MEMORY_SAFETY.md) — reference cycles and the leak oracles
