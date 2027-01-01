@@ -2,6 +2,8 @@
 
 **Severity:** S2: valid programs are refused. v0.2.92 accepts two of the shapes and compiles them to correct C; develop refuses them.
 
+**Status:** FIXED in v0.2.99.
+
 **Found:** 2026-12-23, by lane `array-origins`, writing controls for `v0293/instance-static`.
 
 ## Reproducer
@@ -55,3 +57,9 @@ The refusal is right for a slot that is lent. The lend is the fault.
 ## Related
 
 `issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md` is the same shape at a `&H(T)` slot: there `yo check` accepts and the C does not compile.
+
+## Fixed
+
+The slot `&(T, p)` at `T := &i32` takes `x`, a `& &i32`, as it is. Both call paths ask `argument_of_reference_slot` (`src/evaluator/calls/helper.yo`) now: a name keeps its own type at a slot over a reference, and any other operand is evaluated for the slot's type. The argument is no lend of the slot then, and `_arg_lends_slot` (`src/evaluator/utils.yo`) counts the references of the name's own type.
+
+Test: `tests/reference-type-arguments-nested.test.yo`, "a generic function that passes on its reference parameter".

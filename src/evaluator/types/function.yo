@@ -1016,7 +1016,7 @@ _param_slot :: (fn(ty : &TypeValue, is_param_ref : bool, is_owning : bool, is_co
       // same mode and pointee as the elided form.
       .Some(o) => t_reference_with_origin(ty, is_param_ref, &o.*),
       .None => cond(
-        // `v : T` for a binder `T` (not `Self`): a by-value slot that keeps its
+        // `v : T` for a binder `T`: a by-value slot that keeps its
         // mode when `T` becomes a reference (VERDICTS-23 R3, VERDICTS-54).
         (!is_param_ref && is_owning && _is_binder_declared(ty, type_expr)) => t_binder_slot(ty),
         true => t_slot(ty, is_param_ref, is_owning)
@@ -1024,14 +1024,22 @@ _param_slot :: (fn(ty : &TypeValue, is_param_ref : bool, is_owning : bool, is_co
     )
   )
 );
-/// The declared type is a type BINDER written as an identifier, not `Self`
-/// (whose slot is what `impl(&C, …)` / `impl(generic(T), T, …)` give a
-/// receiver, and stays what it declares at every specialization). An opaque
+/// The declared type is a type BINDER written as an identifier: `T`, or `Self`
+/// in a blanket impl of the binder itself (`impl(generic(T), T, …)`), which is
+/// another name of `T` there. `Self` anywhere else is the type `impl(&C, …)` or
+/// `impl(generic(T), &T, …)` spells, or the trait's own `Self`, and its slot
+/// stays what it declares at every specialization (VERDICTS-54). An opaque
 /// `Impl(Trait)` (the reserved name "Impl") is a type variable too, written as
 /// a call or by an alias (`F :: Impl(Fn(y : i32) -> i32)`): its slot is the
 /// future / closure value it resolves to, never a by-value reference slot.
 _is_binder_declared :: (fn(ty : &TypeValue, type_expr : &Option(AstExpr)) -> bool)(
-  is_some_type(ty) && !match(t_refine_inner(ty), Rc(.SomeT({ name })) => (name.* == "Impl"), _ => false) && match(type_expr, .Some(te) => (ast_expr_is_atom(&te.*) && !ast_expr_is_atom_of(&te.*, "Self")), .None => false)
+  match(
+    t_refine_inner(ty),
+    Rc(.SomeT({ name })) => (
+      (name.* != "Impl") && match(type_expr, .Some(te) => (ast_expr_is_atom(&te.*) && (!ast_expr_is_atom_of(&te.*, "Self") || (name.* != "Self"))), .None => false)
+    ),
+    _ => false
+  )
 );
 /// `&(T, o)` / `&mut(T, o)`: the two-argument (operator-call) form of the
 /// borrow sigils, an origin-qualified reference type in type position
@@ -6280,7 +6288,7 @@ evaluate_function_type :: (
           .Some(ro) => if(is_static_origin(&ro) && !is_return_type_mut_ref, t_value_slot(&t_reference_with_origin(&return_type, false, &ro)), t_reference_with_origin(&return_type, is_return_type_mut_ref, &ro)),
           .None => t_reference(&return_type, is_return_type_mut_ref)
         ),
-        // `-> T` for a binder `T` (not `Self`): a by-value result that stays a
+        // `-> T` for a binder `T`: a by-value result that stays a
         // pointer VALUE when `T` becomes a reference (VERDICTS-23 R3).
         _is_binder_declared(&return_type, &Option(AstExpr).Some(return_type_expr.clone())) => t_binder_slot(&return_type),
         true => return_type
