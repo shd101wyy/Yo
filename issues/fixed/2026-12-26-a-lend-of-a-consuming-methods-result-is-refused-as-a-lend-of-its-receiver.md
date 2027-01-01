@@ -28,3 +28,9 @@ error[E0910]: This argument moves `a`, which an earlier argument of the same cal
 
 Not traced. The place that `&(a.into_b())` lends is read as `a`, the receiver, although the method takes `self` by value and its
 result is a new value; and the argument that moves `a` is compared with itself, since there is no other.
+
+## Fix
+
+Fixed in v0.2.100: the rule was the tree borrow checker's, which is deleted. The loan-facts pass reads the lowered body, where the result of the call is a local of its own.
+
+Test: `tests/local-borrows.test.yo`, "a lend of what a consuming call returns".

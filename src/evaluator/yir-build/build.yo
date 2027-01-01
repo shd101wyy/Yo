@@ -48,7 +48,7 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
-{ variable_slot_type } :: import("../../env.yo");
+{ variable_slot_type, binding_of_type_variable } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution, unsize_reference_mode } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
@@ -58,10 +58,11 @@
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type, type_has_no_open_some } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext, current_forcing_def, in_ghost_context, in_def_time_trial } :: import("../context.yo");
+{ EvalContext, current_forcing_def, in_ghost_context, in_def_time_trial, trait_of_default_in_progress } :: import("../context.yo");
+{ set_lowered_default } :: import("../values/type-trait-methods.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, for_printing, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, measures_an_open_type, for_printing, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
@@ -846,7 +847,7 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
   mut(types) := ArrayList(TypeValue).new();
   (mut(b) : usize) = usize(0);
   while(b < binders.len(), b = (b + usize(1)), {
-    known := match(scope_variables(ast_expr_id(root), &info.env(), &binders(b)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None);
+    known := match(binding_of_type_variable(&scope_variables(ast_expr_id(root), &info.env(), &binders(b))), .Some(v) => v.*.value().get(usize(0)), .None => .None);
     match(
       &known,
       .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(ty)), {
@@ -982,7 +983,7 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
   name := match(variable, Rc(.SomeT({ name })) => name.clone(), _ => return(.None));
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
   match(
-    scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
+    binding_of_type_variable(&scope_variables(ast_expr_id(root), &info.env(), &name)).and_then(v => v.*.value().get(usize(0))),
     // A function bound to it may have the future of an `async` body as its
     // result: codegen knows that one (`_closed_over_futures`).
     .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)) || (g_emits && is_function_type(&ty) && _open_ends(&ty).iter().all(end => is_future_value_type(end))), .Some(Rc.clone(ty)), .None),
@@ -1494,8 +1495,8 @@ _has_an_open_parameter :: (fn(body : &Body, ensures(!open || !body.locals.is_emp
   body.locals.iter().any(l => ((l.kind == LocalKind.Param) && _names_type_variable_or_impl(&l.ty)))
 );
 /// Under what a built body whose locals are not closed is counted:
-/// "skipped: abstract trial" when a local's type names an open type
-/// variable, a binder bound to nothing; "skipped: Impl parameter" when none does and a
+/// "skipped: abstract trial" when it measures an open type or a local's type names an
+/// open type variable, a binder bound to nothing; "skipped: Impl parameter" when none does and a
 /// parameter's type names an `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
 /// every open variable is an `Impl(...)` in a local that is no parameter
 /// and whose hidden type is not known yet (listed by the survey).
@@ -1504,6 +1505,7 @@ _has_an_open_parameter :: (fn(body : &Body, ensures(!open || !body.locals.is_emp
 /// types the local before its own hidden type is known. The walk is
 /// `body_is_closed`'s: a hidden type is read for the variables it names.
 _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason : String))({
+  if(body.consts.iter().any({ body }(row) => measures_an_open_type(&row.kind, &body.future_instances)), return(String.from("skipped: abstract trial")));
   // The types to read, and the local each is found in.
   mut(work) := ArrayList(TypeValue).new();
   mut(from) := ArrayList(usize).new();
@@ -1745,7 +1747,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
             eprintln(`[yir] open by its signature or a fault: body ${_key_text(&spec.root)}`);
           });
           _count_none(spec, String.from("skipped: abstract trial"));
-          if(!abstract && !by_signature, _no_verdict(spec, &String.from("a constant or a type variable in it has no value"), waits : true));
+          if(!abstract && !by_signature, _no_verdict(spec, &String.from("a constant or a type variable in it has no value"), .None, true));
           return(.None);
         }
       );
@@ -2147,7 +2149,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     _count_none(&spec, String.from("skipped: mistyped body"));
     return(());
   });
+  before := set_lowered_default(trait_of_default_in_progress(ctx));
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, _is_abstract(ctx));
+  _mine := set_lowered_default(before);
 });
 export(YirMode, CountRow, yir_on, yir_emit_c, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

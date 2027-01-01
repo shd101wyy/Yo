@@ -4,7 +4,7 @@
 one of the two to a name) is one line.
 
 - Filed: 2026-12-25, met in `src/evaluator/calls/function.yo` while adding an argument.
-- Affects: the seed v0.2.93 (run). Status: open.
+- Affects: the seed v0.2.93 (run). Status: fixed in v0.2.100.
 
 ## Reproducer
 
@@ -28,8 +28,14 @@ error[E0910]: This argument lends `&mut` `ArrayList`, which an earlier argument 
 
 Not traced to a line. The overlap test of a call's lends takes the root of `ArrayList(bool).new()` to be the name
 `ArrayList`, which is a type: the call builds a new value, so the lend has a root of its own. A lend of a consuming call's
-result has the same shape (`issues/2026-12-23-the-address-of-a-consuming-calls-result-is-a-false-e0910.md`).
+result has the same shape (`issues/fixed/2026-12-23-the-address-of-a-consuming-calls-result-is-a-false-e0910.md`).
 
 ## Fix shape
 
 A lent operand whose root names a type, or that is a call returning a value, is a temporary: no other argument can reach it.
+
+## Fix
+
+Fixed in v0.2.100: the rule was the tree borrow checker's, which is deleted. The loan-facts pass reads the lowered body, where each temporary is a local of its own.
+
+Test: `tests/local-borrows.test.yo`, "two temporaries of one generic type in one call".

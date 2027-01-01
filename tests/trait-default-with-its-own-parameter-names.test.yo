@@ -1,0 +1,22 @@
+//! A default member of a trait may name its parameters as it likes: the first one
+//! is the first argument, whatever the member's type calls it.
+{ assert } :: import("std/assert");
+Between :: trait(
+  (between : (fn(self : &Self, by : i32, to : i32) -> i32)) ?= ((self, to, by) -> ((to * i32(10)) + by)),
+  (after : (fn(self : &Self, by : i32) -> i32)) ?= ((_, n) -> (n + i32(1))),
+  (doubled : (fn(self : &Self, by : i32) -> i32)) ?= ((me, n) -> (n * i32(2)))
+);
+Point :: struct(x : i32);
+impl(Point, Between());
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(item : T));
+impl(generic(T : Type), Held(T), Between());
+test("the names of the member's type in another order", {
+  assert(Point(x : i32(1)).between(i32(4), i32(1)) == i32(41), "by position");
+  assert(Held(u8)(item : u8(1)).between(i32(4), i32(1)) == i32(41), "by position, of a generic impl");
+});
+test("names that the member's type does not have", {
+  p := Point(x : i32(1));
+  assert(p.after(i32(4)) == i32(5), "a parameter without a name");
+  assert(p.doubled(i32(4)) == i32(8), "the receiver under another name");
+  assert(Held(u8)(item : u8(1)).doubled(i32(4)) == i32(8), "of a generic impl");
+});

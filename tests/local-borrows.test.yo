@@ -1761,3 +1761,58 @@ comptime_expect_error(
   }),
   "`ns` is a read-only borrow"
 );
+// ---------------------------------------------------------------------------
+// What a call builds is a place of its own: a lend of it lends nothing of the
+// receiver that the call took, nor of the type that the call names
+// (issues/fixed/2026-12-23-the-address-of-a-consuming-calls-result-is-a-false-e0910.md,
+// 2026-12-25-two-temporaries-of-one-generic-type-in-one-call-are-a-false-e0910.md and
+// 2026-12-26-a-lend-of-a-consuming-methods-result-is-refused-as-a-lend-of-its-receiver.md).
+// ---------------------------------------------------------------------------
+_len_and :: (fn(s : &String, n : usize) -> usize)(s.len() + n);
+_fill_and_count :: (fn(a : &ArrayList(i32), b : &mut ArrayList(bool)) -> usize)({
+  b.push(true);
+  a.len() + b.len()
+});
+_Taken :: struct(name : String);
+impl(
+  _Taken,
+  into_name : (fn(self : Self) -> String)({
+    { name } := self;
+    name
+  })
+);
+test("a lend of what a consuming call returns", {
+  some := Option(String).Some(String.from("abc"));
+  other := String.from("x");
+  assert(_len_and(&some.unwrap_or(String.new()), other.len()) == usize(4), "unwrap_or takes `some`");
+  taken := _Taken(name : String.from("four"));
+  assert(_len_and(&taken.into_name(), usize(0)) == usize(4), "a method that takes its receiver");
+  comptime_expect_error({
+    again := Option(String).Some(String.from("abc"));
+    _n := _len_and(&again.unwrap_or(String.new()), again.unwrap_or(String.new()).len());
+  }, "moved");
+});
+test("two temporaries of one generic type in one call", {
+  assert(_fill_and_count(&ArrayList(i32).new(), &mut ArrayList(bool).new()) == usize(1), "each is a list of its own");
+});
+// issues/fixed/2027-01-01-a-copy-written-through-a-rebound-reference-in-a-loop-is-e0911.md: the
+// `u32` that is stored holds no borrow of the place it was read from.
+_store_through_rebound :: (fn(x : &mut u32, n : u32) -> u32)({
+  (mut(a) : u32) = u32(1);
+  (mut(b) : u32) = u32(2);
+  (mut(q) : &mut u32) = &mut a;
+  (mut(i) : u32) = u32(0);
+  while(i < n, i = (i + u32(1)), {
+    if(i == u32(1), {
+      q = &mut b;
+    });
+    x.* = i;
+    q.* = x.*;
+  });
+  b
+});
+test("a copy written through a rebound reference in a loop", {
+  mut(x) := u32(0);
+  assert(_store_through_rebound(&mut x, u32(4)) == u32(3), "the last value of the loop");
+  assert(_store_through_rebound(&mut x, u32(1)) == u32(2), "`b` is not written in the first turn");
+});
