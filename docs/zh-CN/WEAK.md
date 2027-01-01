@@ -1,7 +1,7 @@
 # `Weak(T)`：不拥有值的句柄
 
-`Weak(T)` 指向某个 [`Rc(T)`](./SHARED_OWNERSHIP.md) 的单元，但不维持其中的值存活。数据结构用它指回自己的所有者：
-父节点通过 `Rc` 持有子节点，每个子节点通过 `Weak` 指向父节点，两者就不会永远互相维持存活。`ArcWeak(T)` 对
+`Weak(T)` 指向某个 [`Rc(T)`](./SHARED_OWNERSHIP.md) 的单元，但不会让其中的值保持存活。数据结构用它指回自己的所有者：
+父节点通过 `Rc` 持有子节点，每个子节点通过 `Weak` 指向父节点，两者就不会永远互相让对方存活。`ArcWeak(T)` 对
 [`Arc(T)`](./ARC.md) 起同样的作用。两者都在 prelude 中。
 
 ## 使用方法
@@ -19,7 +19,7 @@ main :: (fn() -> unit)({
     .Some(b) => assert(b.* == i32(7), "b is a new Rc to the same cell"),
     .None => assert(false, "a is alive")
   );
-  drop(a); // 最后一个 Rc：值被 drop
+  drop(a); // 最后一个 Rc：值被丢弃
   assert(w.upgrade().is_none(), "nothing to upgrade to");
 });
 export(main);
@@ -74,9 +74,9 @@ export(main);
 
 如果 `parent` 是 `Rc`，两个节点就会互相持有，谁也不会被释放。
 
-## 谁维持谁存活
+## 谁让谁保持存活
 
-- **最后一个 `Rc` 使值被 drop**，不论是否还有 `Weak`。值的 `Drop` 运行期间，`upgrade` 已经是 `.None`。
+- **最后一个 `Rc` 消失时值被丢弃**，不论是否还有 `Weak`。值的 `Drop` 运行期间，`upgrade` 已经是 `.None`。
 - **任一种类的最后一个句柄释放单元。** 比值活得更久的 `Weak` 使单元的字节保持分配，不论单元放在哪个分配器中。
 - **`Rc.try_unwrap`** 在还有 `Weak` 时也会成功，之后这些 `Weak` 升级得到 `.None`。
 - **`Rc.make_mut`** 会切断这些 `Weak`：值移到一个新单元（只有一个 `Rc` 时不需要克隆），它们之后升级得到 `.None`。
@@ -109,7 +109,7 @@ comptime_assert(!Type.impls(Graph, Acyclic), "an Rc edge can close a cycle");
 ## `ArcWeak(T)`：线程安全的形式
 
 `Arc.downgrade(&h)` 创建 `ArcWeak(T)`。它的调用与 `Weak(T)` 相同，`upgrade` 得到的是 `Arc(T)`。它的计数是原子的：
-`upgrade` 绝不会复活另一个线程正在 drop 的值。它是 `Send` 和 `Sync`，所以可以移入线程：
+`upgrade` 绝不会复活另一个线程正在丢弃的值。它是 `Send` 和 `Sync`，所以可以移入线程：
 
 ```yo
 { assert } :: import("std/assert");
