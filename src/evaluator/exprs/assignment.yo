@@ -81,7 +81,7 @@
 { type_to_string, type_display_name } :: import("../../types/string.yo");
 { judge_function_argument_markers, function_value_slot_mismatch, is_slot_typed_literal, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { flag_flow_violation, raise_flow_violation } :: import("../../types/flowability.yo");
-{ is_opaque_impl_type, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, join_static_bit, type_holds_scoped_handle, is_future_value_type } :: import("../../types/utils.yo");
+{ is_opaque_impl_type, type_needs_drop, type_contains_rc_cell_or_move_only, dyn_upcast_note, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, join_static_bit, type_holds_scoped_handle, is_future_value_type } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_RC_PAYLOAD_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
@@ -2316,14 +2316,14 @@ evaluate_assignment :: (
         )
       );
     });
-    if(type_needs_drop(&variable_value_type(&tl_var)), {
+    if(type_contains_rc_cell_or_move_only(&variable_value_type(&tl_var)), {
       return(
         .Err(
           dyn(
             Box.new(
               format_error_message(
                 &tl_tok,
-                `A thread-local cannot hold a reference-counted type, and "${variable_name}" has type ${type_to_string(&variable_value_type(&tl_var))}. A thread's instance is released when the thread exits, and the C11 thread-local storage a thread-local lowers to has no hook to run that release — so the value would leak once per thread. Use a reference-counted value owned by the caller and passed in, or a plain (non-RC) type here.`
+                `A thread-local cannot hold a value that has to be dropped, and "${variable_name}" has type ${type_to_string(&variable_value_type(&tl_var))}. A thread's instance ends with the thread, and the C11 thread-local storage a thread-local lowers to has no hook for that, so the value would leak once per thread. Use plain data here, or a value that the caller owns and passes in.`
               )
             )
           )

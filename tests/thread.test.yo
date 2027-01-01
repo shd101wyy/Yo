@@ -332,10 +332,23 @@ thread_local(mut(_tl_inferred)) := i32(0);
 // already did for the same reason.
 _tl_seed_value :: (fn() -> i32)(i32(20) + i32(2));
 thread_local(mut(_tl_from_call)) := _tl_seed_value();
-// A thread-local cannot hold a reference-counted value: the C11 thread-local
+// A thread-local cannot hold a value that has to be dropped: the C11 thread-local
 // storage it lowers to has no destructor hook, so each thread's instance would
 // leak. The declaration is refused rather than silently leaked.
-comptime_expect_error((thread_local(_tl_rc) : String) = String.from("x"));
+comptime_expect_error((thread_local(_tl_rc) : String) = String.from("x"), "cannot hold a value that has to be dropped");
+_TlHolder :: struct(n : i32, name : String);
+comptime_expect_error(thread_local(_tl_holder) := _TlHolder(n : i32(0), name : String.from("x")), "cannot hold a value that has to be dropped");
+// Plain data without `Copy` has nothing to drop.
+_TlPlain :: struct(n : i32, at : Tuple(i32, bool));
+thread_local(mut(_tl_plain)) := _TlPlain(n : i32(1), at : (i32(2), true));
+(thread_local(mut(_tl_plain_typed)) : _TlPlain) = _TlPlain(n : i32(7), at : (i32(8), false));
+test("A thread-local holds a struct of plain data that is not `Copy`", {
+  _tl_plain.n = i32(5);
+  _tl_plain_typed = _TlPlain(n : i32(9), at : (i32(10), true));
+  seen := Thread(i32).spawn(io => ((_tl_plain.n * i32(100)) + _tl_plain_typed.n)).join();
+  assert(seen == i32(107), "a new thread starts from the initializers");
+  assert((_tl_plain.n == i32(5)) && (_tl_plain.at.0 == i32(2)) && (_tl_plain_typed.n == i32(9)) && _tl_plain_typed.at.1, "this thread keeps its own");
+});
 test("Test a thread-local gives each thread its own instance", {
   // First touch on the main thread runs the initializer.
   assert(_tl_counter == i32(0), "the main thread's instance starts at the initializer");
