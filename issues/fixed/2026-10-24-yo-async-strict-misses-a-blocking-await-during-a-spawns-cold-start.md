@@ -2,7 +2,7 @@
 
 **Severity:** S2 — the guard that exists to name the nested-event-loop deadlock stays silent for the one shape that deadlocks most simply (a spawned task whose first await is a blocking one in a callee), so the program hangs with no diagnostic even under `yo test`, which sets `YO_ASYNC_STRICT=1` for every test child.
 
-**Status:** open. Found 2026-10-24 while probing the `for_await` deletion
+**Status:** fixed in v0.2.99: `__yo_io_spawn_task` counts the inline part of a spawned task as task depth. A future that a synchronous `io.await` starts is not counted: its caller waits for that very future. Found 2026-10-24 while probing the `for_await` deletion
 (`plans/reference/ASYNC_ITERATION_STREAM.md`, "A `for`-equivalent"): an
 `Iterator.next` that awaits, driven by a plain `for` inside a spawned task,
 compiles silently and deadlocks, and the strict guard does not fire. Not
