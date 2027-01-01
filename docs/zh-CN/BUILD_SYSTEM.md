@@ -500,6 +500,7 @@ mod.link(shell);
 - **Objective-C 要求目标是 macOS，并且需要 Apple 的 SDK**，它随 Xcode 以及 Apple 的 Command Line Tools 提供。缺少其中之一时，构建以 E1513 停止。
 - **C 像程序一样交叉编译**，使用目标的 C 编译器和 C 库（见[交叉编译](#交叉编译)）。
 - 程序的检测器不会作用于该库；在它的 `c_flags` 中写 `-fsanitize=address` 则会。
+- **本机的 OpenSSL 可供调用它的 C 代码使用**（前提是 `pkg-config` 或 Homebrew 能找到它），只有确实有代码使用时，程序才会记录对这些库的依赖。在 macOS 上使用 `--cc zig` 时，程序总会记录它们。
 
 `build.framework("AppKit")` 是 macOS 的 framework。把它链接到 C 库或模块时，它会随它们一起到达链接它们的一切。目标不是 macOS 的程序链接 framework 是错误（E1514），因此构建文件要像上面那样先询问平台。
 

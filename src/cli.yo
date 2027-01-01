@@ -4614,6 +4614,23 @@ _target_flags :: (fn(cc : &String, bundled : &Option(BundledCc), target_triple :
 _openssl_is_there :: (fn(target : &TargetInfo, bundled : &Option(BundledCc), io : Io, ensures(!r || !is_target_windows(target))) -> (r : bool))(
   !is_target_windows(target) && !is_target_wasm(target) && (bundled.is_none() || bundled_links_openssl(target)) && _probe_openssl(io)
 );
+/// The words that link OpenSSL to a program that does not call std's TLS
+/// runtime and has C of its own, which may use OpenSSL. The program then names
+/// the libraries it uses, so one that uses neither starts on a machine without
+/// them (issues/fixed/2027-01-01-a-program-with-any-c-of-its-own-is-linked-with-openssl.md).
+/// They come after the program's own libraries: GNU ld leaves out what
+/// nothing before it on the line uses. `--push-state` is not for every linker,
+/// `zig cc` refuses it. On macOS an object asks for the two libraries
+/// (`std/crypto/openssl-if-used.s`). `zig cc` does not read that from an
+/// object, so there the program names both, used or not.
+_openssl_if_used_words :: (fn(target : &TargetInfo, cc_program : &String, std_root : &String, ensures(!r.is_empty())) -> (r : ArrayList(String)))({
+  asks := `${std_root}/crypto/openssl-if-used.s`;
+  cond(
+    !is_target_macos(target) => ArrayList(String).from([String.from("-Wl,--as-needed"), String.from("-lssl"), String.from("-lcrypto"), String.from("-Wl,--no-as-needed")]),
+    ((cc_program.* != "zig") && file_exists_sync(&asks)) => ArrayList(String).from([asks.clone(),]),
+    true => ArrayList(String).from([String.from("-lssl"), String.from("-lcrypto")])
+  )
+});
 /// The flags the C of a program finds OpenSSL's headers with.
 _openssl_include_flags :: (fn(target : &TargetInfo, bundled : &Option(BundledCc), io : Io, ensures(r.is_empty() || !is_target_windows(target))) -> (r : ArrayList(String)))(
   if(_openssl_is_there(target, bundled, io), g_openssl_includes.with(dirs => dirs.iter().map(d => `-I${d}`).collect(ArrayList(String))), ArrayList(String).new())
@@ -8618,6 +8635,8 @@ run_compile :: (
   // and -lssl -lcrypto are added so a program importing the tls module
   // compiles and links; when absent, only tls users fail, at their own
   // build, with the linker naming the missing library.
+  // A program that does not call that runtime gets them below, after its own
+  // libraries and only if it uses them.
   if(openssl_ok, {
     (ol : usize) = usize(0);
     while(ol < g_openssl_libdirs.with(_c_len_1), {
@@ -8625,8 +8644,10 @@ run_compile :: (
       _arg_c := cmd.arg(`-L${olib}`.as_str());
       ol = (ol + usize(1));
     });
-    cmd.arg("-lssl");
-    cmd.arg("-lcrypto");
+    if(get_uses_tls(), {
+      cmd.arg("-lssl");
+      cmd.arg("-lcrypto");
+    });
   });
   (xi : usize) = usize(0);
   while(xi < libraries.len(), {
@@ -8639,6 +8660,7 @@ run_compile :: (
     );
     xi = (xi + usize(1));
   });
+  if(openssl_ok && !get_uses_tls(), for(&_openssl_if_used_words(&target, &cc_program, &std_root), word => cmd.arg(word.as_str())));
   if(is_target_windows(&target), {
     cmd.arg("-lws2_32");
     cmd.arg("-lbcrypt");
