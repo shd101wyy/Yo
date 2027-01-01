@@ -13,7 +13,7 @@ main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { println } :: import("std/fmt");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { TypeValue, t_reference } :: import("../../src/types/definitions.yo");
-{ t_usize, t_unit } :: import("../../src/types/creators.yo");
+{ t_usize, t_unit, t_ptr } :: import("../../src/types/creators.yo");
 { YoError } :: import("../../src/error.yo");
 { BodyKey, BodyKind, BodyBuilder, LocalId, LocalKind, OriginKind, PlaceId, Step, Operand, Rvalue, Stmt, prov }
 :: import("../../src/yir/body.yo");
@@ -193,4 +193,48 @@ test("loans explain: an accepted body has no error", {
   w.zero(x);
   text := w.errors();
   _is(&text, "", "the borrow ends before the write");
+});
+/// `x := 0; p := &x` or `p := &mut x`, then a write of what `p` points at: the
+/// store of a constant, or a `&mut` of it in `q`.
+_write_through :: (fn(is_mut : bool, lends : bool) -> String)({
+  mut(w) := _W.new(&t_unit());
+  x := w.local("x", &t_usize());
+  w.zero(x);
+  p := w.local("p", &if(is_mut, _mut_ref(), _ref()));
+  px := w.whole(x);
+  w.lend(p, is_mut, px);
+  behind := w.through(p, is_mut);
+  if(lends, {
+    q := w.local("q", &_mut_ref());
+    w.lend(q, true, behind);
+  }, {
+    at := w.next();
+    k := w.b.add_const(usize(w.row), &t_usize(), String.from("0"));
+    _s := w.b.assign(behind, Rvalue.Use(operand : Operand.Const(id : k)), prov(usize(w.row), &at));
+  });
+  w.errors()
+});
+// A program that reaches this rule: tests/origins/unsound/mut-result-through-a-destructured-holder.yo.
+test("loans explain: a write through a `&` reference is refused, whatever form it has", {
+  refused := "E0908@4 Cannot write `p.*` or lend it with `&mut`: it is reached through a `&` reference, which is read-only.\n? take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)\n";
+  _is(&_write_through(false, true), refused, "a `&mut` of it");
+  _is(&_write_through(false, false), refused, "a store");
+  _is(&_write_through(true, true), "", "a `&mut` through a `&mut`");
+  _is(&_write_through(true, false), "", "a store through a `&mut`");
+});
+/// `p : &&mut usize` and `p.*.*` written, or `p.*` a raw pointer and its place written.
+_write_past :: (fn(raw : bool) -> String)({
+  mut(w) := _W.new(&t_unit());
+  inner := if(raw, t_ptr(&t_usize()), _mut_ref());
+  p := w.local("p", &t_reference(&inner, false));
+  first := w.through(p, false);
+  behind := w.b.project(first, if(raw, Step.DerefRaw, Step.DerefRef(is_mut : true)));
+  at := w.next();
+  k := w.b.add_const(usize(w.row), &t_usize(), String.from("0"));
+  _s := w.b.assign(behind, Rvalue.Use(operand : Operand.Const(id : k)), prov(usize(w.row), &at));
+  w.errors()
+});
+test("loans explain: a `&mut` behind a `&` is read-only, and a raw pointer behind one is not", {
+  _is(&_write_past(false), "E0908@2 Cannot write `p.*.*` or lend it with `&mut`: it is reached through a `&` reference, which is read-only.\n? take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)\n", "a `&mut` behind a `&`");
+  _is(&_write_past(true), "", "a raw pointer behind a `&`");
 });
