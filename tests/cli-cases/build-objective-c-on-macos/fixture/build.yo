@@ -1,0 +1,21 @@
+build :: import("std/build");
+{ Platform } :: import("std/process");
+
+macos :: (build.platform_of(build.target) == Platform.Macos);
+
+shell :: build.c_library(.{
+  name : "shell",
+  sources : cond(macos => comptime_list("native/shell_mac.m"), true => comptime_list("native/shell_other.c")),
+  include_dirs : comptime_list("native"),
+  c_flags : cond(macos => "-fobjc-arc", true => "")
+});
+cond(macos => shell.link(build.framework("AppKit")), true => ());
+mod :: build.module(.{ name : "default" });
+mod.link(shell);
+
+app :: build.executable(.{ name : "viewer", root : "./src/main.yo" });
+run_step :: build.step("run", "Run the program");
+run_step.depend_on(build.run(app));
+tests :: build.test(.{ name : "tests", root : "./tests/" });
+test_step :: build.step("test", "Run the tests");
+test_step.depend_on(tests);
