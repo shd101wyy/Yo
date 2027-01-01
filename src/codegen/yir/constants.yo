@@ -9,7 +9,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { TypeValue, get_struct_field_comptime_flags } :: import("../../types/definitions.yo");
-{ is_f32_type, is_float_type, is_long_double_type } :: import("../../types/guards.yo");
+{ get_adopted_extern_c_type, is_array_type, is_f32_type, is_float_type, is_long_double_type } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { parse_raw_int } :: import("../../utils.yo");
@@ -293,6 +293,31 @@ _static_address :: (fn(n : &mut Dyn(CNames), body : &Body, s : StaticId, path : 
     _ => .Err(_form(`the part of ${held.id} has no length`))
   )
 });
+/// The known array `id` as the initializer of C's own array, `{ 1, 2 }`: a
+/// field of a header's struct is no struct around its elements.
+_c_array :: (fn(n : &mut Dyn(CNames), body : &Body, id : DataId, deep : usize, ensures(match(&r, .Ok(init) => init.starts_with("{"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  if(usize(id) >= body.data.len(), {
+    return(.Err(_form(`there is no known value ${id}`)));
+  });
+  row := body.data.index(usize(id));
+  match(
+    &row.kind,
+    .Parts(.Array, list) => {
+      mut(init) := String.from("{");
+      for(list.first .. (list.first + list.count), i => {
+        part := body.data_items(usize(i));
+        inner := match(body.data.get(usize(part)), .Some(held) => is_array_type(&step_base(&held.ty)), .None => false);
+        code := try(if(inner, recur(n, body, part, deep + usize(1)), _datum(n, body, part, deep + usize(1))));
+        init.push_str(if(i == list.first, " ", ", "));
+        init.push_str(code.as_str());
+      });
+      init.push_str(" }");
+      .Ok(init)
+    },
+    .Zeroed => .Ok(String.from("{0}")),
+    _ => .Err(_form(`a known ${type_to_string_for_message(&row.ty)} that is no list of its elements`))
+  )
+});
 /// The known value `id` of `body`, as an initializer.
 _datum :: (fn(n : &mut Dyn(CNames), body : &Body, id : DataId, deep : usize, ensures(match(&r, .Ok(init) => (init.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
   if(deep > _DEEPEST, {
@@ -312,10 +337,18 @@ _datum :: (fn(n : &mut Dyn(CNames), body : &Body, id : DataId, deep : usize, ens
     .Parts(kind, list) => {
       mut(parts) := ArrayList(Option(String)).new();
       base := step_base(&row.ty);
+      of_header := get_adopted_extern_c_type(&base).is_some();
       for(list.first .. (list.first + list.count), i => {
         part := body.data_items(usize(i));
         erased := (is_compile_time_field(&base, usize(i - list.first)) || match(body.data.get(usize(part)), .Some(held) => has_no_bytes(&held.ty), .None => false));
-        parts.push(if(erased, Option(String).None, Option(String).Some(try(recur(n, body, part, deep + usize(1))))));
+        its_array := (of_header && match(body.data.get(usize(part)), .Some(held) => is_array_type(&step_base(&held.ty)), .None => false));
+        parts.push(
+          cond(
+            erased => Option(String).None,
+            its_array => .Some(try(_c_array(n, body, part, deep + usize(1)))),
+            true => .Some(try(recur(n, body, part, deep + usize(1))))
+          )
+        );
       });
       aggregate_init(n, kind.*, &row.ty, &parts)
     }

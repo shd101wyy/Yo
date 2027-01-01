@@ -1454,7 +1454,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0916 | a `mut(G)` module-level binding, or a place under it, lent to a call |
 | E0917 | a write to a binding declared without `mut` |
 | E0918 | a run-time write to a `::` constant |
-| E0919 | a write through an `Rc` handle |
+| E0919 | a write through an `Rc` or `Arc` handle |
 | E0923 | a reference outside its declared origin |
 | E0924 | a type or binding that names itself as an origin |
 | E0926 | a reference read or written as a whole value without `.*`, or a call that returns one written bare in a literal with no declared type or for a type parameter nothing has fixed |

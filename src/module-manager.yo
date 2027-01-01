@@ -25,6 +25,7 @@
 { current_exe, current_dir : process_current_dir } :: import("std/env");
 env_mod :: import("std/env");
 { record_input_file, input_hashing_enabled, set_input_hashing, module_load_begin, module_load_end, module_cache_hit, module_cycle_hit } :: import("./input-record.yo");
+{ get_build_target, host_target } :: import("./target.yo");
 { std_image_modules, note_image_size, write_std_image, use_std_image, std_image_to_write, std_image_to_use, std_image_files } :: import("./std-image.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { Instant } :: import("std/time/instant");
@@ -3512,8 +3513,10 @@ mm_std_image_files :: (fn(std_path : &String, ensures(files.is_empty() || std_im
 /// (`src/std-image.yo`), ahead of `mm_preload_prelude`, which evaluates the
 /// prelude when there is none or it does not fit. A command that proves a module
 /// of std takes none: a module registers its functions while it is evaluated.
+/// Neither does `yo build --target` for another machine: `build.target` is a value of `std/build`, and the image holds
+/// this machine's.
 mm_take_std_image :: (fn(std_path : &String, verbose : bool, ensures(!taken || mm_has_prelude_env())) -> (taken : bool))({
-  if(mm_has_prelude_env(), {
+  if(mm_has_prelude_env() || (get_build_target() != host_target().triple), {
     return(false);
   });
   image := match(std_image_to_use(std_path), .Some(path) => path, .None => return(false));
