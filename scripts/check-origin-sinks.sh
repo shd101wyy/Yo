@@ -164,7 +164,9 @@ return and body tail|$EV/exprs/begin.yo|return_check\(
 closure literal capture stores|$EV/values/anonymous-function.yo|apply_capture_store_joins\(
 io.async captures (R-ASYNC)|$EV/calls/function.yo|note_future_roots\(
 temporaries (R-TEMP)|$EV/utils.yo|origin_temporary_entry\(
-projection bodies (decision 24)|$EV/calls/helper.yo|projection_body_mismatch_message\(
+projection bodies (decision 24)|$EV/utils.yo|projection_body_mismatch_message\(
+bodies of generic functions|$EV/calls/helper.yo|check_specialized_result\(
+bodies of a trait's defaults|$EV/values/impl.yo|check_specialized_result\(
 "
 while IFS='|' read -r what file pat; do
   [ -z "$what" ] && continue
