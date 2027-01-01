@@ -1,6 +1,6 @@
 # The loan-facts pass: its facts, the lowering, the solver and the two ledgers
 
-**Status: the pass decides alone (v0.2.99; §8.5), and the tree checker's rejections, joins, accesses, live ranges and
+**Status: the pass decides alone (v0.2.100; §8.5), and the tree checker's rejections, joins, accesses, live ranges and
 loop replay are deleted. A body without a verdict is an internal compiler error. Open: `origin_of` and the places of a
 local borrow, which the stamp of a future's origin, the mode rule of a `&mut` projection and the step pin still read
 (§8.5, items 3 and 6).** The text below is the design of 2026-12-23, step B0 of
@@ -1265,7 +1265,7 @@ The switch and the deletion are separate commits, so the switch can be reverted 
 1. **What an opaque result holds comes from the callee's body** (§4.6; before the switch, ruled 2026-12-25). Without it
    the switch refuses three bodies of our own source that lend a local to a callee which copies it. No verdict of
    the tree checker changes.
-2. **The switch** (v0.2.99). The pass's errors (`loans/decide.yo`, `loans/explain.yo`) end a body, and nothing else
+2. **The switch** (v0.2.100). The pass's errors (`loans/decide.yo`, `loans/explain.yo`) end a body, and nothing else
    raises the five codes but the rules about signatures (§6.6).
    - **A body on which the pass has no verdict is an internal compiler error** that names the function (`_no_verdict` in
      `yir-build/build.yo`, `loans/verdicts.yo`): a form with no lowering, a fault of the builder, or a body that looks like a

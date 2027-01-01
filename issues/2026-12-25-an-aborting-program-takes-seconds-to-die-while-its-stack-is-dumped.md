@@ -35,5 +35,6 @@ core holds that mapping.
 
 ## Fix
 
-Not decided. Leaving the unused part of the stack out of the core (`madvise(MADV_DONTDUMP)`) keeps a
+Decided on 2027-01-01 for programs (VERDICTS-142 §A2, step MT, v0.3.1): `main` runs on the process's main thread with 64 MiB, and only a root that declares
+`main_stack_size`, as the compiler's does, has a large mapping. For that one: leaving the unused part of the stack out of the core (`madvise(MADV_DONTDUMP)`) keeps a
 usable backtrace only if the used part stays in it.

@@ -277,6 +277,18 @@ nothing to IR). So:
 
 Everything in §3.7 becomes such a row when its time comes.
 
+**What C refused, and IR does not.** `-Werror=incompatible-pointer-types` stopped the build when the evaluator gave a
+call the instance of another type: one struct's address where another's belongs. In IR every pointer is `ptr`, so the
+same fault is a program that runs and is wrong (`101 101` for `101 102` with v0.2.98 and `--backend llvm`). And C
+never refused a number of another type: it converts, on both routes. `src/codegen/yir/agree.yo` gives the check back,
+stricter. It asks once for each lowered body, before either printer writes it, that each value and the place it goes to
+have one type: a store, a field, an argument, a result, a new reference, a function taken as a value, the data of a
+constant, the parameters of the body itself. Types are compared by their names in C, so by what the program is made of
+and not by shape, through pointers, the length of an array and the signature of a function; a call against the
+signature of the function that it really calls. A dropped `const` is a difference; `void*` is none; a slot that hides
+its type (`Impl(...)`, a closure trait, a future) is let pass. The end is E1511 at the line of the program. The check of
+the check is clang: each program that it refuses for its types through C has to be refused here first.
+
 **Unwind tables.** A function with `nounwind` and without `uwtable` gets none (M: clang 21.1.8 for x86_64 Linux writes
 no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C). The writer adds the
 attribute on Windows, with debug information and under a sanitizer. Whoever needs a backtrace in another build adds it.
@@ -577,6 +589,7 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
 | OL6 | **The fixpoint through LLVM**: stages 2 and 3 print identical IR | v0.2.97 |
 | OL7 | **Generated programs** under both backends with ASan: the same output and exit code | v0.2.97 |
 | OL8 | **The switch.** Under `auto` a fallback is counted by reason; under `llvm` it is an error | v0.2.96 |
+| OL9 | **One value, one type.** What clang refuses for its types through C, `agree.yo` has refused before (§3.6). `YO_BODY_TYPES=report` lets such a program go on to clang | before the flip |
 
 ### 7.2 The gate of the flip, per platform (G-L)
 

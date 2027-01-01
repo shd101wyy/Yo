@@ -47,7 +47,6 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
-{ Backend, backend_asked } :: import("../../backend.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution, unsize_reference_mode } :: import("../../expr-info.yo");
@@ -72,6 +71,7 @@
 { Given } :: import("../loans/derive.yo");
 { report_body } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
+{ Token } :: import("../../token.yo");
 { pass_reports, loan_errors_add, loan_errors_kept, loan_errors_past, loan_errors_are_swallowed, note_no_verdict, note_verdict } :: import("../loans/verdicts.yo");
 { ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
 { YoError, error_message_text } :: import("../../error.yo");
@@ -102,24 +102,14 @@ derive(YirMode, Copy, Clone, Eq(YirMode));
 /// The level `YO_YIR` asks for: 1 for `Loans`
 /// (`YO_YIR=loans`, or no knob: what the loans pass judges), 2 for `All`
 /// (`dump`, `dump:<name>`, `all` and any other value of `YO_YIR`, so that a
-/// typing mistake does not pass for a clean run). A program printed from its
-/// lowered bodies needs all of them, whatever the knob says.
+/// typing mistake does not pass for a clean run). A command that writes code
+/// needs all of them, whatever the knob says (`yir_emit_c`).
 _level_at_start :: (fn(ensures((level == u8(1)) || (level == u8(2)))) -> (level : u8))(
-  if(
-    _other_backend(),
-    u8(2),
-    match(
-      debug_knob(`YO_YIR`),
-      .Some(v) => if(v == "loans", u8(1), u8(2)),
-      .None => u8(1)
-    )
+  match(
+    debug_knob(`YO_YIR`),
+    .Some(v) => if(v == "loans", u8(1), u8(2)),
+    .None => u8(1)
   )
-);
-/// Whether the backend that was asked for (`--backend`, else `YO_BACKEND`) is
-/// another than C's: it reads lowered bodies. A command that writes code asks
-/// for them without it (`yir_emit_c`).
-_other_backend :: (fn(ensures(on == (backend_asked() != Backend.C))) -> (on : bool))(
-  backend_asked() != Backend.C
 );
 /// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
@@ -159,7 +149,7 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// for the lines that name a fault or a body without a verdict.
 (g_counts_asked : bool) = _counts_asked_at_start();
 /// Whether what became of each body is kept for `yir_take_kept`.
-(mut(g_keep) : bool) = _other_backend();
+(mut(g_keep) : bool) = false;
 /// Whether a reader asked for the bodies (`yir_keep_bodies`,
 /// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
 /// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
@@ -168,7 +158,7 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// `Impl(...)` parameter where it is defined (`_lower_and_count`).
 (mut(g_per_call) : bool) = false;
 /// Whether codegen prints functions from what is kept.
-(mut(g_emits) : bool) = _other_backend();
+(mut(g_emits) : bool) = false;
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -1479,16 +1469,17 @@ _give_line :: (fn(root : &AstExpr, text : &String, rejects : bool, detail : &Opt
 });
 /// The pass has no verdict on the body `spec`, for the reason `why`, which is a
 /// fault of the compiler (`note_no_verdict`). A line on stderr names the body
-/// when a knob asks for the counts (`g_counts_asked`). `waits`: a later evaluation
-/// of the body may still give one.
-_no_verdict :: (fn(spec : &BodySpec, why : &String, (waits : bool) ?= false, ensures(g_counted > old(g_counted))) -> unit)(
+/// when a knob asks for the counts (`g_counts_asked`). The error stands at `at`, else
+/// at the body. `waits`: a later evaluation of the body may still give one.
+_no_verdict :: (fn(spec : &BodySpec, why : &String, (at : Option(Token)) ?= .None, (waits : bool) ?= false, ensures(g_counted > old(g_counted))) -> unit)(
   if(pass_reports(), _give_line(&spec.root, &`pass=skip:${why}`, false, &Option(String).None), {
     _count(String.from("pass: no verdict"));
     if(g_counts_asked, {
       eprintln(`[loan-facts] no verdict on ${_key_text(&spec.root)}: ${why}`);
     });
+    stopped_at := at.unwrap_or(ast_expr_token(&spec.root));
     // A name that is a position says nothing beside the error's own.
-    note_no_verdict(&spec.root, &if(spec.name == token_position(&site_token(&spec.root)), String.new(), spec.name.clone()), why, waits);
+    note_no_verdict(ast_expr_id(&spec.root), &stopped_at, &if(spec.name == token_position(&site_token(&spec.root)), String.new(), spec.name.clone()), why, waits);
   })
 );
 /// The line of the survey for the local `l` that keeps `body` open.
@@ -1607,8 +1598,8 @@ _judge_loans :: (fn(spec : &BodySpec, body : &Body, literals : &ArrayList(Litera
       loan_errors_add(errors);
       stores
     }),
-    .Err(why) => {
-      _no_verdict(spec, &why);
+    .Err(stopped) => {
+      _no_verdict(spec, &stopped.why, at : .Some(Rc.clone(stopped.at)));
       .None
     }
   )
@@ -1653,11 +1644,12 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
       match(
         decide(&built.body, &_given(spec, &literals)),
         .Ok(decision) => loan_errors_add(decision.errors.clone()),
-        .Err(why) => _no_verdict(spec, &why)
+        .Err(stopped) => _no_verdict(spec, &stopped.why, at : .Some(Rc.clone(stopped.at)))
       );
     },
     .Ok(_) => _no_verdict(spec, &String.from("open with the argument of a comptime_expect_error")),
-    .Err(stop) => _no_verdict(spec, &match(stop, .Unlowered(head) => `unlowered with the argument of a comptime_expect_error: ${head}`, .Fault(rule, what, _) => `fault with the argument of a comptime_expect_error: ${rule}, ${what}`))
+    .Err(.Unlowered(head)) => _no_verdict(spec, &`unlowered with the argument of a comptime_expect_error: ${head}`),
+    .Err(.Fault(rule, what, at)) => _no_verdict(spec, &`fault with the argument of a comptime_expect_error: ${rule}, ${what}`, at : .Some(at))
   );
   g_keep = keeps;
   mut(texts) := ArrayList(String).new();
@@ -1880,7 +1872,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
       .Fault(rule, what, at) => {
         _fault(&rule, &spec.root, &what, &token_position(&at));
         _count_none(spec, String.from("refused"));
-        _no_verdict(spec, &`refused: ${rule}, ${what}`);
+        _no_verdict(spec, &`refused: ${rule}, ${what}`, at : .Some(at));
       }
     )
   );

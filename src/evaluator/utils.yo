@@ -39,7 +39,7 @@
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_WRITE_THROUGH_BORROW, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
+{ suggest_name, Span, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_WRITE_THROUGH_BORROW, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors, E_RUNTIME_CONSTANT, E_IMPL_HOLDS_ITSELF } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path, module_text }
 :: import("../utils.yo");
@@ -53,6 +53,7 @@
 { type_to_string, type_to_string_for_message } :: import("../types/string.yo");
 { pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, capture_struct_is_fnmut, future_unreturnable_borrow, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell, opaque_types_text } :: import("../types/utils.yo");
 { t_ptr } :: import("../types/creators.yo");
+{ is_open_impl_type, held_open_impl, some_type_id, resolution_chain_end } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, self_lend_operand_mode } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -1994,6 +1995,19 @@ gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx :
   message := `\`${t}\` is checked against its bounds, and this call passes it to the callee's \`duck(${label.*})\` binder, whose uses are checked only at each instantiation`;
   help := `add \`duck(${t})\` to the signature that declares \`${t}\`: \`duck\` is contagious`;
   _gbc_error(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
+});
+/// E1111: `expr`, of type `ty`, is the value of the constant `name` of a type or
+/// a trait, and is known only when the program runs.
+runtime_constant_error :: (fn(name : &String, ty : &TypeValue, expr : &AstExpr, ensures((r.diagnostics.len() > usize(0)) && r.diagnostics(usize(0)).help.is_some())) -> (r : YoError))({
+  text := ast_expr_to_string(expr);
+  with_code(
+    format_error_message_with_help(
+      ast_expr_token(expr),
+      &`\`${name.*}\` is a compile-time constant, and \`${text}\` is known only when the program runs.`,
+      .Some(`write a function in an \`impl\` that returns it, \`${name.*} : (fn() -> ${type_to_string(ty)})(${text})\`, and call that`)
+    ),
+    E_RUNTIME_CONSTANT
+  )
 });
 export(trait_written_text, dyn_written_text);
 export(generic_bounds_check_on, set_generic_bounds_check, GbcMark, gbc_mark, gbc_rollback_to, gbc_raised_since, gbc_set_trial_where, gbc_errors_raised, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_recording, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
@@ -6599,6 +6613,95 @@ _arm_closure_capture_struct :: (fn(info : &ExprInfo) -> Option(TypeValue))(
     )
   )
 );
+/// The ids of the open `Impl(...)` results (`is_open_impl_type`) of the functions
+/// whose bodies are being evaluated, the innermost last; "" for a function without
+/// one.
+(g_open_results : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The body of a function that declares the result `result` is evaluated from here
+/// to `leave_result`.
+enter_result :: (fn(result : &TypeValue, ensures(g_open_results.with(ids => ids.len()) == (old(g_open_results.with(ids => ids.len())) + usize(1)))) -> unit)({
+  id := if(is_open_impl_type(result), some_type_id(result), String.new());
+  g_open_results.with_mut({ id }(ids) => ids.push(id));
+});
+leave_result :: (fn(ensures(g_open_results.with(ids => ids.len()) <= old(g_open_results.with(ids => ids.len())))) -> unit)({
+  _innermost := g_open_results.with_mut(ids => ids.pop());
+});
+/// What to write instead of the result `result`, an `Impl(...)` that its own body
+/// needs to know.
+_boxed_result_help :: (fn(result : &TypeValue, ensures(help.contains("Rc(Dyn("))) -> (help : String))({
+  shown := type_to_string(result);
+  // `Impl(Fn(x : i64) -> i64)` without its `Impl(` and `)`.
+  bound := if(shown.starts_with("Impl("), shown.substring(usize(5), shown.len() - usize(1)), shown.clone());
+  boxed := `Rc(Dyn(${bound}))`;
+  `return a boxed value, whose type is the same at every level: declare the result \`${boxed}\` and build it with \`dyn(Rc.new(...))\`. A function that takes or combines such values takes \`${boxed}\` too.`
+});
+/// E0648: an argument of the call of the generic `callee` at `tok`, of type
+/// `arg_ty`, holds what a function returns as `Impl(...)` whose body is still being
+/// evaluated, since it holds this call. The function is compiled once for each
+/// type it is called with, and this one is not known yet.
+reject_argument_of_open_result :: (fn(arg_ty : &TypeValue, callee : &String, tok : &Token, ensures(r.is_ok() || g_open_results.with(ids => (ids.len() > usize(0))))) -> (r : Result(unit, AnyError)))({
+  if(g_open_results.with(ids => ids.is_empty()), {
+    return(.Ok(()));
+  });
+  open := g_open_results.with(ids => ids.clone());
+  match(
+    held_open_impl(arg_ty, &open),
+    .None => .Ok(()),
+    .Some(held) => .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(
+              tok,
+              &`\`${callee}\` is compiled for the types of its arguments, and one of them is not known here: \`${type_to_string(&held)}\` is the result of a function whose body holds this call, and only the whole body says which type that is.`,
+              Option(String).Some(_boxed_result_help(&held))
+            ),
+            E_IMPL_HOLDS_ITSELF
+          )
+        )
+      )
+    )
+  )
+});
+/// E0648: `result`, the `Impl(...)` that a function declares and only its body
+/// resolves, is the one type of what the body returns, `body_ty`. A body whose type
+/// holds a value of `result` (a closure that captures what the function returns)
+/// asks for a type that contains itself, and a body that returns nothing but what
+/// the function returns names no type. The same holds for the result of another
+/// function whose body is still being evaluated, since it called this one. Asked
+/// after `leave_result`.
+reject_result_that_holds_itself :: (fn(result : &TypeValue, body_ty : &TypeValue, tok : &Token, ensures(r.is_ok() || is_open_impl_type(result))) -> (r : Result(unit, AnyError)))({
+  if(!is_open_impl_type(result), {
+    return(.Ok(()));
+  });
+  own := some_type_id(result);
+  open := g_open_results.with(ids => ids.clone());
+  open.push(own.clone());
+  held := match(held_open_impl(body_ty, &open), .Some(t) => some_type_id(&t), .None => return(.Ok(())));
+  is_own := (held == own);
+  is_all := (some_type_id(&resolution_chain_end(body_ty)) == held);
+  shown := type_to_string(result);
+  why := cond(
+    (is_own && is_all) => String.from("this body returns nothing but the function's own result, which names no type"),
+    is_own => `the type of this body's value, \`${type_to_string(body_ty)}\`, holds a value of the function's own result, so it would contain itself`,
+    is_all => String.from("this body returns the result of a function that calls this one, whose type waits for the type of this one"),
+    true => `the type of this body's value, \`${type_to_string(body_ty)}\`, holds the result of a function that calls this one, whose type waits for the type of this one`
+  );
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            &`The result \`${shown}\` is one type, that of the value the body returns, and ${why}.`,
+            Option(String).Some(_boxed_result_help(result))
+          ),
+          E_IMPL_HOLDS_ITSELF
+        )
+      )
+    )
+  )
+});
 /// Impl(...) RESULT rule for a `cond`/`match` join: arms yielding DIFFERENT
 /// closures cannot unify into one value (static dispatch —
 /// `(c : Impl(Fn...)) = cond(a => closureA, b => closureB)` is rejected, and so
@@ -8013,7 +8116,7 @@ export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
 export(in_compile_time_fn_body, is_run_time_constant_address);
 export(first_param_default, param_default_in_type_expr, unusable_param_default_error);
-export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after, typed_binding_error, marked_constant_error);
+export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after, typed_binding_error, marked_constant_error, runtime_constant_error);
 export(throw_expr_is_implicit_variable_error);
 export(require_expr_not_consumed);
 export(move_only_help, move_only_type_help, use_of_moved_value_error, moved_value_type, move_captured_explicit_copy_variable, consume_called_fnonce_closure, is_own_fnonce_capture, _owning_param_binding_for_capture_move, transfer_explicit_copy_value);
@@ -8027,7 +8130,7 @@ export(set_closure_writes_captures, reject_implicit_capture_write, reject_write_
 export(local_borrow_root_variable);
 export(doc_comment_lookup_key_from_token);
 export(_last_token_of);
-export(consume_case_body_temp_var, merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, snapshot_loop_flow, split_compile_time_values, check_loop_flow, reject_guard_moves, drop_moves_of_skippable_operand, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms);
+export(consume_case_body_temp_var, merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, snapshot_loop_flow, split_compile_time_values, check_loop_flow, reject_guard_moves, drop_moves_of_skippable_operand, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms, enter_result, leave_result, reject_result_that_holds_itself, reject_argument_of_open_result);
 export(are_values_equal, check_specialized_result);
 /// Render an f64 with ROUND-TRIP precision (`%.17g`) for a FloatLit raw.
 /// The naive `v.to_string()` is C `%g` — SIX significant digits — and
@@ -9848,7 +9951,7 @@ ProjectionRootArg :: struct(
 );
 derive(ProjectionRootArg, Clone);
 /// How many references `t` nests: 2 for `&(&Foo)`.
-_reference_depth :: (
+reference_depth :: (
   fn(
     t : &TypeValue,
     ensures((r > usize(0)) == match(t_refine_inner(t), Rc(.Reference(..)) => true, _ => false))
@@ -9887,15 +9990,25 @@ _arg_lends_slot :: (
   if(is_lent_slot_place(arg, ctx), {
     return(true);
   });
-  slot_depth := _reference_depth(slot);
+  slot_depth := reference_depth(slot);
   if(slot_depth < usize(2), {
     return(false);
   });
   s := ast_rewritten_node(&_strip_lend(arg));
   arg_depth := match(
     if(projection_call_mode_of(&s, ctx).is_some(), projection_call_callee_type(&s, ctx), Option(TypeValue).None),
-    .Some(cft) => _reference_depth(&fn_result_slot(&cft)),
-    .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&s)), .Some(ai) => _reference_depth(&ai.ty()), .None => usize(0))
+    .Some(cft) => reference_depth(&fn_result_slot(&cft)),
+    .None => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&s)),
+      // A reference binding passed on (`id(x)`, `x : &(T, p)`) is read as the
+      // place it refers to, one level under the reference the call passes.
+      .Some(ai) => match(
+        ai.source_variable(),
+        .Some(v) => if(ast_expr_is_atom(&s) && variable_is_reference_binding(&v) && !is_reference_deref_site(&ast_expr_token(&s)), reference_depth(&variable_slot_type(&v)), reference_depth(&ai.ty())),
+        .None => reference_depth(&ai.ty())
+      ),
+      .None => usize(0)
+    )
   );
   (arg_depth > usize(0)) && (arg_depth < slot_depth)
 });
@@ -15272,7 +15385,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_reference_assign_not_taken, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, ORIGIN_TEMPORARY_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, rigid_param_slot, is_rigid_origin_name, BorrowCaptureOuter, note_borrow_capture_outer, holder_future_roots, bind, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, _static_slot_param, _static_offending_root, _static_offending_root_of, _static_value_offense, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, CallParams, call_params, fn_params, method_call_receiver, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance, param_is_static_reference);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_reference_assign_not_taken, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, ORIGIN_TEMPORARY_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, rigid_param_slot, is_rigid_origin_name, BorrowCaptureOuter, note_borrow_capture_outer, holder_future_roots, bind, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, _static_slot_param, _static_offending_root, _static_offending_root_of, _static_value_offense, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, CallParams, call_params, fn_params, method_call_receiver, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance, param_is_static_reference, reference_depth);
 export(with_declared_origins, method_call_fn_type, type_argument_is_invariant, _unlabeled_value);
 export(reference_crossed_at, place_is_behind_reference);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);

@@ -1639,15 +1639,12 @@ jobs:
         run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh target | tail -1
 
   yir-ledgers:
-    # The ledgers of the lowered IR (plans/backlog/LOWERED_IR.md §14.4, CK1;
-    # tests/origins/facts/README.md). `tools` checks that the scripts
-    # parse and always runs. The other leg runs the tree binary under the
-    # knobs and is OFF until the repository variable
-    # YO_CI_YIR_LEDGERS is 1. It is a report (`continue-on-error`) until its
-    # gate is reached, and then loses that line: `lower` at CK1's first item.
+    # The ledger of the lowered IR (plans/backlog/LOWERED_IR.md §14.4, CK1;
+    # tests/origins/facts/README.md). Both legs are gates.
+    #   tools  the scripts parse
     #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
     #          or is counted under a reason of LOAN_FACTS_PASS §2
-    name: YIR ledgers (${{ matrix.part }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
+    name: YIR ledgers (${{ matrix.part }})
     needs: [changes, tree-hygiene, stage1]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -1670,24 +1667,23 @@ jobs:
           bash -n scripts/check-programs.sh
           bash -n scripts/yir-lower-all.sh
       - name: Download stage 1
-        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower'
         uses: actions/download-artifact@v8
         with:
           name: yo-stage1
       - name: Install the stage-1 binary
-        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower'
         run: |
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
       # `check ./src` reads src/doc/render-html.yo, which imports a dependency.
       - name: Fetch the project's Yo dependencies
-        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower'
         uses: ./.github/actions/install-deps
         with:
           yo: /tmp/yo-stage1
       - name: Every body of ./std and ./src lowers or is counted (CK1 item 1)
-        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
-        continue-on-error: true
+        if: matrix.part == 'lower'
         run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --only std --only src
 
   kernel-arena:

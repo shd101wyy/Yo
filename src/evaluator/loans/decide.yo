@@ -13,25 +13,29 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { YoError } :: import("../../error.yo");
+{ Token } :: import("../../token.yo");
 { Body, Phase } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
 { StoresAsked } :: import("./relate.yo");
 { Given, derive_error_text, derive_facts } :: import("./derive.yo");
 { stores_asked } :: import("./report.yo");
 { Switches, solve } :: import("./solve.yo");
-{ explain } :: import("./explain.yo");
+{ explain, place_of } :: import("./explain.yo");
 /// What the pass decides on a body: its errors, and, for a literal's body, what
 /// it asks of its literal (`stores_asked`).
 Decision :: struct(errors : ArrayList(YoError), stores : Option(StoresAsked));
+/// Why the pass has no verdict on a body, and the place in the program that it
+/// stopped at.
+NoVerdict :: struct(why : String, at : Token);
 /// The errors of `body`, none when the pass accepts it, or why the pass has
 /// no verdict on it. The body is in phase `built`. It may be open where the
 /// hidden type of an `Impl(...)` is not known, which no rule reads.
-decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(_) => true, .Err(why) => (why.len() > usize(0))))) -> (r : Result(Decision, String)))({
+decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(_) => true, .Err(stopped) => (stopped.why.len() > usize(0))))) -> (r : Result(Decision, NoVerdict)))({
   facts := match(
     derive_facts(body, given),
     .Ok(found) => found,
     .Err(e) => {
-      return(.Err(derive_error_text(&e)));
+      return(.Err(NoVerdict(why : derive_error_text(&e), at : place_of(body, e.stmt))));
     }
   );
   graph := build_graph(body);
@@ -39,7 +43,7 @@ decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built),
     solve(body, &graph, &facts, Switches.all()),
     .Ok(found) => found,
     .Err(why) => {
-      return(.Err(why));
+      return(.Err(NoVerdict(why : why, at : place_of(body, .None))));
     }
   );
   mut(errors) := ArrayList(YoError).new();
@@ -51,4 +55,4 @@ decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built),
   });
   .Ok(Decision(errors : errors, stores : stores_asked(body, given.origin_params, &verdict.asked)))
 });
-export(Decision, decide);
+export(Decision, NoVerdict, decide);

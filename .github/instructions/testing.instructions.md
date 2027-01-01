@@ -679,10 +679,9 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   instead). Every divergence is a `tests/origins/rust/DIVERGENCES.tsv` row (`design`, `parity`,
   `polonius` or `hole`); an unexplained one, or a listed one that no longer diverges, fails. A new corpus
   row with a Rust analogue gets its twin in the same PR. CI: `origins-rustc-diff.yml`.
-- The ledgers of the lowered IR (`tests/origins/facts/README.md`; CI job `yir-ledgers`, whose legs past `tools`
-  run only while the repository variable `YO_CI_YIR_LEDGERS` is 1). `scripts/yir-lower-all.sh` adds up the
-  builder's `[yir]` counts over `./src`, `./std` and the tests, and keeps its logs under `OUT=<dir>`.
-  `scripts/yir-facts-ablation.sh` says which rules of the loan-facts pass the programs of `tests/origins/` need; nothing runs it in CI.
+- The ledgers of the lowered IR (`tests/origins/facts/README.md`; CI job `yir-ledgers`). `scripts/yir-lower-all.sh` adds
+  up the builder's `[yir]` counts over `./src`, `./std` and the tests, and keeps its logs under `OUT=<dir>`; its leg in CI
+  is a gate. `scripts/yir-facts-ablation.sh` says which rules of the loan-facts pass the programs of `tests/origins/` need; nothing runs it in CI.
 
 ### Platform branches of std
 

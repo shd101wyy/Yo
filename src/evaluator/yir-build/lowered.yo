@@ -27,6 +27,8 @@
 //! src/evaluator/calls/pointer-type.yo try_to_convert_to_pointer_type Cast
 //! src/evaluator/exprs/assignment.yo evaluate_assignment DerefWrite
 //! src/evaluator/exprs/assignment.yo lower_unreached_contract_exit UnreachedExit
+//! src/evaluator/exprs/dispatch.yo _lower_to_unit (wrapper)
+//! src/evaluator/exprs/dispatch.yo _evaluate_assert_ghost_args UnrunAssert
 //! src/evaluator/exprs/initialization-assignment.yo evaluate_reference_repoint_by_move Repoint
 //! src/evaluator/exprs/initialization-assignment.yo evaluate_reference_assign ReferenceAssign
 //! src/evaluator/exprs/initialization-assignment.yo evaluate_annotated_reference_binding AnnotatedBinding
@@ -68,7 +70,8 @@
   BK_BEGIN,
   BK_COLON,
   BK_COND,
-  BK_INIT_ASSIGN
+  BK_INIT_ASSIGN,
+  BK_TUPLE
 } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
 { is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
@@ -98,6 +101,8 @@ RecordKind :: enum(
   /// the scope the clause was declared in. `__yo_loop_check(p)` is the guard
   /// of `p` as a block of its own, or `{ () }` when `p` cannot run.
   ClauseScope,
+  /// `assert(p, m)` that cannot run: `()`.
+  UnrunAssert,
   /// A reference result written as a call that calls no projection: the call.
   ResultCall,
   /// `recv.clone()` of an anonymous record, or of a receiver that is no
@@ -177,6 +182,7 @@ _record_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(kind.is_none(
     (ast_expr_is_fn_call_of(written, BF_TRY, one) || ast_expr_is_fn_call_of(written, BF_TRY_MATCH, one)) => .Some(RecordKind.Try),
     ast_expr_is_fn_call_of(written, BF_SOURCE_LOCATION, Option(usize).Some(usize(0))) => .Some(RecordKind.SourceLocation),
     (ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) || is_loop_check(written)) => .Some(RecordKind.ClauseScope),
+    ast_expr_is_fn_call_of(became, BK_TUPLE, Option(usize).Some(usize(0))) => .Some(RecordKind.UnrunAssert),
     projection_call_tail_mode(written).is_some() => .Some(RecordKind.ResultCall),
     (ast_expr_is_fn_call_of(written, BK_ASSIGN, two) || ast_expr_is_fn_call_of(written, BK_INIT_ASSIGN, two)) => _assignment_kind(written, became),
     ast_expr_is_fn_call_of(became, BF_YO_AS, two) => .Some(RecordKind.Cast),
@@ -199,6 +205,7 @@ _reason_of :: (fn(kind : RecordKind, ensures((kind != RecordKind.Cast) || reason
     .Try => .Some(Reason.Try),
     .Clone => .Some(Reason.CloneExpansion),
     .ClauseScope => .Some(Reason.Contract),
+    .UnrunAssert => .Some(Reason.Contract),
     .SourceLocation => .None,
     .ShapeForm => .None,
     .ResultCall => .None,

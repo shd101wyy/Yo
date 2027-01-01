@@ -132,7 +132,22 @@ help: prefix the name with `_` to silence this warning
 
 读取变量即视为使用；仅赋值不算（`x := 1; x = 2;` 仍会警告 —— 该值从未影响任何东西）。名称加 `_` 前缀可消除警告；参数与模块级绑定从不警告；警告绝不改变退出码。在 `json` 渲染中它们以 `"severity":"warning"` 的 JSON Lines 出现，`short` 中则是 `warning:` 行。
 
-第二个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
+第二个家族是**未使用的导入**：顶层 `{ … } :: import("…")` 绑定了一个名称，而文件中再也没有写到它：
+
+```text
+warning: unused import `B`
+ --> main.yo:1:6
+  |
+1 | { A, B } :: import("./lib.yo");
+  |      ^
+help: `yo fix main.yo --unused-imports` removes it, or rename it `B : _B` to keep it
+```
+
+判断依据是文件的文本，因此模板字符串、契约子句、`test(...)` 体或针对其他目标平台的分支中的使用都算数。只出现在 `.` 之后（成员、变体）的名称视为未使用。以 `_` 开头的绑定名称不提示，单独的 `import("…");` 也不提示。命令指定的文件会被警告，它们导入的、属于同一项目（在其 `yo.toml` 之下）的模块同样会被警告。
+
+`yo fix <path> --unused-imports` 删除这些名称；不带选项的 `yo fix` 对能通过检查的文件也会这样做。删到一个名称都不剩的列表会变为 `import("…");`，因为加载模块会注册它的 `impl` 并运行它的初始化代码。花括号内带注释的列表只会指出，保持原样。
+
+第三个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
 
 ```text
 warning: module file name `string_util.yo` is not kebab-case
@@ -146,7 +161,7 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 
 属于已知家族的错误会在头部携带稳定的 `EXXXX` 错误码，并在 `help:` 尾行指向解释器。错误码属于错误本身，而不属于措辞：报告错误的位置会指明它的家族，因此同一个底层错误无论由哪个阶段报告都得到相同的错误码（类型不对的实参无论是函数实参还是变体载荷都是 E0601），改写消息也不会改变它的错误码。没有家族的错误不带错误码。
 
-错误码按波段分配：E00xx–E02xx 语法，E03xx–E05xx 名称/作用域/模块解析，E06xx–E08xx 类型与 trait，E09xx–E10xx 所有权与异步，E11xx–E12xx 编译期，E13xx 编译器内部错误，E15xx CLI/构建/依赖工具链。其中两个波段命中的失败没有源码区间。`E1301` 是编译器内部错误（ICE）—— 那是编译器的缺陷，应当报告而不是在你的程序里找原因；当借用检查器无法对某个函数体给出结论时，它会指出该函数。E15xx 家族则来自 `yo install` / `yo add` / `yo update` —— 智能体在全新克隆上最先撞到的获取、清单与锁的失败：
+错误码按波段分配：E00xx–E02xx 语法，E03xx–E05xx 名称/作用域/模块解析，E06xx–E08xx 类型与 trait，E09xx–E10xx 所有权与异步，E11xx–E12xx 编译期，E13xx 内部代码生成，E15xx CLI/构建/依赖工具链。其中两个波段命中的失败没有源码区间。`E1301` 是编译器内部错误（ICE）的包裹层 —— 那是编译器的缺陷，应当报告而不是在你的程序里找原因。E15xx 家族则来自 `yo install` / `yo add` / `yo update` —— 智能体在全新克隆上最先撞到的获取、清单与锁的失败：
 
 | 错误码 | 失败 |
 | --- | --- |

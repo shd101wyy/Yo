@@ -99,7 +99,7 @@
   begin_local_fn_def,
   end_local_fn_def
 } :: import("../context.yo");
-{ EvalValue, EvalValueNode, ValueCell, create_unknown_val, is_runtime_only_unknown_val, is_type_value, is_module_val, create_runtime_unknown_val_with_name } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, ValueCell, create_unknown_val, value_holds_run_time_part, is_type_value, is_module_val, create_runtime_unknown_val_with_name } :: import("../../value.yo");
 { TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_origin_names, fn_result_slot, fn_param_slots, fn_param_in_result_origin } :: import("../../types/definitions.yo");
 { t_unit, type_value_tag, register_type_binding_name } :: import("../../types/creators.yo");
 { TypeTag } :: import("../../types/tags.yo");
@@ -125,7 +125,7 @@
 { is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, format_error_messages, _span_of_token, TokenAndError, with_code } :: import("../../error.yo");
-{ E_COMPTIME_RUNTIME_BINDING, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
+{ E_COMPTIME_RUNTIME_BINDING, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT, E_RUNTIME_CONSTANT } :: import("../../diagnostics.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { canonical_module_path, display_module_path } :: import("../../utils.yo");
 { typed_binding_error, marked_constant_error } :: import("../utils.yo");
@@ -3166,10 +3166,14 @@ ${expr_str}`
     // comptime_expect_error never saw an error and hollowed the batch).
     rhs_has_no_ct_value := match(
       rhs_value_opt.clone(),
-      .Some(_rv) => is_runtime_only_unknown_val(&_rv),
+      .Some(_rv) => value_holds_run_time_part(&_rv),
       .None => true
     );
-    if(rhs_has_no_ct_value && effective_is_compile_time_only, {
+    // The root module's `global_allocator :: <value>;`
+    // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1). Its value is asked below
+    // what the heap needs of it, which a run-time part fails too (E0961).
+    declares_heap := (is_const && (ast_expr_token(&actual_lhs).*.value.* == "global_allocator") && !ctx.is_evaluating_function_body_or_async_block.is_some() && !ctx.is_inside_impl_block && !in_compile_time_fn_body(ctx));
+    if(rhs_has_no_ct_value && effective_is_compile_time_only && !(declares_heap && rhs_value_opt.is_some()), {
       lhs_tok_val := ast_expr_token(&actual_lhs).*.value.*.clone();
       rhs_str := ast_expr_to_string(&rhs);
       got_runtime := `Expected compile-time value for "${lhs_tok_val}".
@@ -3179,16 +3183,19 @@ ${rhs_str}`;
         .Err(
           dyn(
             Box.new(
-              cond(
-                is_const => format_error_message_with_repair_at(
-                  ast_expr_token(&actual_lhs),
-                  &got_runtime,
-                  Option(String).None,
-                  &_span_of_token(&ast_expr_token(expr)),
-                  String.from(":="),
-                  String.from("bind it when the program runs, with `:=`")
+              with_code(
+                cond(
+                  is_const => format_error_message_with_repair_at(
+                    ast_expr_token(&actual_lhs),
+                    &got_runtime,
+                    Option(String).None,
+                    &_span_of_token(&ast_expr_token(expr)),
+                    String.from(":="),
+                    String.from("bind it when the program runs, with `:=`")
+                  ),
+                  true => format_error_message(ast_expr_token(&actual_lhs), &got_runtime)
                 ),
-                true => format_error_message(ast_expr_token(&actual_lhs), &got_runtime)
+                E_RUNTIME_CONSTANT
               )
             )
           )
@@ -3595,9 +3602,7 @@ Use \`::\` for compile-time definitions inside impl.`
       lhs_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&lhs), &lhs_info);
     });
-    // The root module's `global_allocator :: <value>;`
-    // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1).
-    if(is_const && (var_name == "global_allocator") && !ctx.is_evaluating_function_body_or_async_block.is_some() && !ctx.is_inside_impl_block && !in_compile_time_fn_body(ctx), {
+    if(declares_heap, {
       try(_declare_global_allocator(&actual_lhs_tok, &env, ctx));
     });
     // Set ExprInfo on the whole :: / := expression.

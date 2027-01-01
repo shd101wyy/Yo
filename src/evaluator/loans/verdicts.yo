@@ -14,7 +14,8 @@
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 { env } :: import("std/env");
-{ AstExpr, ExprId, ast_expr_token, ast_expr_id } :: import("../../expr.yo");
+{ ExprId } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
 { YoError, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_INTERNAL_COMPILER_ERROR } :: import("../../diagnostics.yo");
 // Read once, at module init: every body asks.
@@ -67,18 +68,18 @@ _Unjudged :: struct(root : ExprId, waits : bool, fault : YoError, judged : bool)
 // The bodies without a verdict, in the order they were evaluated.
 (g_without_verdict : RefCell(ArrayList(_Unjudged))) = RefCell(ArrayList(_Unjudged)).new(ArrayList(_Unjudged).new());
 /// The pass has no verdict on the body rooted at `root` of the function `name`,
-/// empty when it has none, for the reason `why`; `waits` as in `_Unjudged`.
-note_no_verdict :: (fn(root : &AstExpr, name : &String, why : &String, waits : bool, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
+/// empty when it has none, for the reason `why` met at `at`; `waits` as in `_Unjudged`.
+note_no_verdict :: (fn(root : ExprId, at : &Token, name : &String, why : &String, waits : bool, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
   of := if(name.is_empty(), String.from("this function"), `\`${name.*}\``);
   fault := with_code(
     format_error_message_with_help(
-      ast_expr_token(root),
+      at,
       &`internal compiler error: the borrow checker has no verdict on ${of} (${why.*})`,
       &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
     ),
     E_INTERNAL_COMPILER_ERROR
   );
-  body := _Unjudged(root : ast_expr_id(root), waits : waits, fault : fault, judged : false);
+  body := _Unjudged(root : root, waits : waits, fault : fault, judged : false);
   g_without_verdict.with_mut({ body }(xs) => xs.push(body));
 });
 /// The body rooted at `root` was judged: one that waited for it has its verdict.
