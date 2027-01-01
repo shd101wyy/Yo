@@ -163,15 +163,19 @@ are the same:
   `ssize_t`) and a floating type for an integer parameter are refused.
 - Pointers must point to compatible types; `const` and the other qualifiers of
   the pointee are ignored, so `*char` passes for `const char *`. A function
-  pointer must match in full, and a C callback that takes a `const` pointer
-  (`qsort`'s) has no Yo spelling: bind a wrapper from a header of your own,
-  whose callback takes `void *`.
+  pointer must match in full: a C callback that takes a `const` pointer is
+  written with a `c_type` that says so ([below](#a-callback-with-const-parameters)).
 - A bit-field of an adopted struct is read (`f.high`), written (`f.high = v`),
   and lent with `&f.high` to a call that keeps no reference, which gets a copy.
   It has no address, so `&mut f.high` and a `&f.high` that is kept are error
   E0968: change a variable of your own and write it back. gcc refuses to compile
   a struct with a bit-field that is narrower than its Yo type (E0638); clang
-  accepts it.
+  accepts it. A `bool` field over an `int` has the same rules: it reads as the
+  truth of the integer, and it has no address as a `bool`.
+- A value has the declared type wherever it stands. With `flags : u64` over a C
+  `unsigned`, `flags << u64(32)` shifts 64 bits; with `mode : bool` over an `int`
+  that holds 2, `mode == true` holds. A macro is one value, whatever operators
+  its text has: `TOTAL % i32(10)` is 9 for `#define TOTAL 200 - 1`.
 - A parameter that the header needs as a constant, such as the immediate operand
   of an intrinsic, is written `comptime(name) : T`:
 
@@ -182,6 +186,28 @@ are the same:
     _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
   );
   ```
+
+### A callback with `const` parameters
+
+C takes `int (*)(const void *, const void *)` and `int (*)(void *, void *)` for two types. Name the
+`const` type with `c_type`, and point to that:
+
+```yo
+{ const_void, qsort } :: c_include(
+  "<stdlib.h>",
+  const_void : c_type("const void"),
+  qsort : (fn(base : *void, n : usize, size : usize, compare : (fn(a : *const_void, b : *const_void) -> i32)) -> unit)
+);
+
+ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
+  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  x := unsafe((*i32)(a).*);
+  y := unsafe((*i32)(b).*);
+  cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
+});
+```
+
+`c_type("const uint8_t")` is the element of a `const uint8_t *` in the same way.
 
 The check runs where the C compiler does, in `yo compile`, `yo build` and
 `yo test`; `yo check` never opens the header. An unused declaration is not
@@ -208,6 +234,15 @@ An integer in a C variadic slot is passed as its Yo type's C type: a `usize` is 
   own; the header's definition is the layout. Such a field is the existing
   type itself, so the glob leaves the existing `Point` binding in place rather
   than re-binding it (which the no-shadowing rule would reject).
+- The Yo struct may name a part of C's fields. One that it does not name is zero
+  in a value that Yo builds. `size_of(Point)` and `align_of(Point)` are C's own,
+  so a collection or a `Box` of them has the room that C needs. They are known to
+  the C compiler alone, as `size_of(int)` is: the length of an array type, or
+  another compile-time value, cannot be made from one. Write the `c_include` above
+  the first function that needs the size; below it, the adoption is error E0638.
+- An enum is adopted in the same way, `Heat :: enum(Cold = 1, Warm = 7)`. The
+  variants may have other names than C's constants, so give each one the number
+  that the header gives its constant: nothing compares them.
 
 ## Pointers
 

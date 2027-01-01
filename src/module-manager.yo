@@ -57,6 +57,7 @@ env_mod :: import("std/env");
   stored_stmt_hash,
   stored_def_count,
   classify_pending_def,
+  module_statements,
   PendingDef,
   def_key,
   def_key_module,
@@ -354,7 +355,7 @@ resolve_std_path :: (fn() -> String)({
 _dir_holds_prelude :: (fn(dir : &String) -> bool)(
   match(
     read_file_sync(Path.new(dir.as_str()).join(Path.new("prelude.yo")).to_string()),
-    .Ok(bytes) => String.from_bytes(bytes).contains("\npragma(Pragma.SkipPrelude);"),
+    .Ok(bytes) => String.from("\n").concat(String.from_bytes(bytes).as_str()).contains("\npragma(Pragma.SkipPrelude);"),
     .Err(_) => false
   )
 );
@@ -780,7 +781,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   _parse_capturing_error(&src, walk_key.clone(), &mut parse_out);
   mod_exprs := match(
     parse_out.get(usize(0)).cloned(),
-    .Some(es) => es,
+    .Some(es) => module_statements(&es),
     .None => {
       _take_load_error();
       return(Option(DefDiff).None)
@@ -3106,9 +3107,8 @@ _reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
 /// `main` MUST return `unit` — the rule the docs and `yo init` have always
 /// stated, now enforced.
 ///
-/// The entry point's result has nowhere to go: the program body runs on a
-/// worker thread for its 1 GiB stack and the C `main` wrapper returns a
-/// literal 0, so a value returned from Yo's `main` was computed and dropped.
+/// The entry point's result has nowhere to go: the C `main`
+/// wrapper returns a literal 0, so a value returned from Yo's `main` was computed and dropped.
 /// That silence was the defect — a CLI reporting failure through its exit
 /// status always succeeded, and eight `issues/repros/*.yo` signalled pass/fail
 /// that way and could never fail

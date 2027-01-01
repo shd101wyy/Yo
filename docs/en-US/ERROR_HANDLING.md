@@ -12,7 +12,7 @@ cannot continue past is a panic, and
 | Failure | Examples | What happens |
 | --- | --- | --- |
 | The machine fails | power loss, a memory fault in hardware | Nothing a program can do |
-| The stack is exhausted | recursion without end | The operating system ends the process (SIGSEGV on Linux and macOS, exit status 139). There is no message, and nothing in the program runs after it |
+| The stack is exhausted | recursion without end | The operating system ends the process (SIGSEGV on Linux and macOS, exit status 139), and nothing in the program runs after it. On Linux and macOS a line on stderr names the thread: `stack overflow in the main thread, whose stack has 8 MiB` ([how deep a call can go](./FUNCTIONS.md#how-deep-a-call-can-go)) |
 | A contract is violated | a false `requires` or `assert`, integer overflow, an index out of bounds, a lock taken twice by one thread | A panic: the message and its location go to stderr and the process aborts (exit status 134 on Linux and macOS) |
 | Memory runs out | the allocator refuses a request | `.Err` with `AllocError.OutOfMemory` from an operation that can say so (`try_push` and the other `try_` methods); a panic from one that cannot (`push`, `Box.new`) |
 | The operation fails | a missing file, a closed connection, text that does not parse, a key that is not in the map | A value: `Result(T, E)`, or `Option(T)` when absence is the only failure |

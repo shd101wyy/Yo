@@ -25,6 +25,8 @@ import("std/fmt");
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   make_err_expr,
+  BK_ASSIGN,
+  BK_COLON,
   BK_CONST,
   BK_INIT_ASSIGN
 } :: import("../../expr.yo");
@@ -54,17 +56,38 @@ import("std/fmt");
 } :: import("../values/type-trait-methods.yo");
 { transfer_value_into, reject_second_class_escape } :: import("../utils.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ suggest_name, E_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
+{ YoError, format_error_message, format_eval_failure, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
+{ suggest_name, collect_repairs, E_ASSOCIATED_TYPE_FORM, E_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
-/// Whether the argument `arg` of an applied trait fixes an associated type:
-/// `Item :: T`, or `Item := T` (VERDICTS-139). Everything that reads such an
-/// argument asks here.
+/// Whether the argument `arg` of an applied trait fixes an associated type,
+/// `Item :: T` (VERDICTS-139). Everything that reads such an argument asks here.
 fixes_associated_type :: (fn(arg : &AstExpr, ensures(!r || ast_expr_is_fn_call(arg))) -> (r : bool))(
-  ast_expr_is_fn_call_of(arg, BK_CONST, .Some(usize(2))) || ast_expr_is_fn_call_of(arg, BK_INIT_ASSIGN, .Some(usize(2)))
+  ast_expr_is_fn_call_of(arg, BK_CONST, .Some(usize(2)))
 );
-/// Specialize a trait type by binding associated types via `::` or `:=` arguments.
-/// e.g. `Iterator(Item := i32)` — constraint validated but NOT stored in TraitT
+/// Whether `arg` is meant to fix an associated type and is written with another
+/// operator: `Item := T`, `Item = T` or `Item == T` (E0645).
+means_to_fix_associated_type :: (fn(arg : &AstExpr, ensures(!r || (ast_expr_is_fn_call(arg) && !fixes_associated_type(arg)))) -> (r : bool))(
+  ast_expr_is_fn_call_of(arg, BK_INIT_ASSIGN, .Some(usize(2))) || (ast_expr_is_fn_call_of(arg, BK_ASSIGN, .Some(usize(2))) || ast_expr_is_fn_call_of(arg, "==", .Some(usize(2))))
+);
+/// E0645: the argument `arg` of the trait `trait_name` fixes an associated type
+/// with an operator that is not `::`. The repair writes `::`.
+_associated_type_operator_error :: (fn(arg : &AstExpr, trait_name : &String, requires(ast_expr_is_fn_call(arg)), ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_ASSOCIATED_TYPE_FORM.to_owned())), .None => false))) -> (r : YoError))({
+  parts := match(arg, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
+  label := match(parts.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new());
+  value := match(parts.get(usize(1)), .Some(v) => ast_expr_to_string(v), .None => String.new());
+  with_code(
+    format_error_message_with_repair(
+      ast_expr_token(arg),
+      `An applied trait fixes an associated type with \`::\`: \`${trait_name}(${label} :: ${value})\`. \`:\` gives a member in an \`impl\`, and \`:=\` makes a run-time binding.`,
+      Option(String).Some(`write \`${label} :: ${value}\``),
+      String.from("::"),
+      String.from("fix the associated type with `::`")
+    ),
+    E_ASSOCIATED_TYPE_FORM
+  )
+});
+/// Specialize a trait type by binding associated types via `::` arguments.
+/// e.g. `Iterator(Item :: i32)` — constraint validated but NOT stored in TraitT
 /// (associatedTypeConstraints deferred to Phase 3).
 ///
 ///
@@ -95,7 +118,7 @@ try_to_specialize_trait_type :: (
     _ => String.from("unknown")
   );
   (caller_env : Environment) = Rc.clone(caller_env_in);
-  // Collected `Item := X` bindings (associated type constraints).
+  // Collected `Item :: X` bindings (associated type constraints).
   atc_labels := ArrayList(String).new();
   atc_types := ArrayList(TypeValue).new();
   n_args := arg_exprs.len();
@@ -110,14 +133,22 @@ try_to_specialize_trait_type :: (
         Rc.clone(trait_expr.*)
       }
     );
-    if(!fixes_associated_type(&arg), {
+    meant := means_to_fix_associated_type(&arg);
+    if(meant, {
+      wrong_operator := _associated_type_operator_error(&arg, &trait_name);
+      // `yo fix` records it and reads the argument as it was meant.
+      if(!collect_repairs(&wrong_operator.diagnostics), {
+        return(.Err(dyn(Box.new(wrong_operator))));
+      });
+    });
+    if(!meant && !fixes_associated_type(&arg), {
       return(
         .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(&arg),
-                `Expected ":=" for trait specialization (binding associated types), got:\n${ast_expr_to_string(&arg)}`
+                `Expected \`Label :: T\` in an applied trait that fixes an associated type, got:\n${ast_expr_to_string(&arg)}`
               )
             )
           )
@@ -130,14 +161,14 @@ try_to_specialize_trait_type :: (
       label_sub_opt,
       .Some(s) => Rc.clone(s),
       .None => {
-        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing label in :="))))))
+        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing label in ::"))))))
       }
     );
     value_sub := match(
       value_sub_opt,
       .Some(s) => Rc.clone(s),
       .None => {
-        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing value in :="))))))
+        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing value in ::"))))))
       }
     );
     if(!ast_expr_is_atom(&label_sub), {
@@ -209,9 +240,12 @@ try_to_specialize_trait_type :: (
         .Err(
           dyn(
             Box.new(
-              format_error_message(
-                ast_expr_token(&label_sub),
-                `Field "${label_tok}" is not an associated type. Only associated type fields can be constrained with ":=".`
+              with_code(
+                format_error_message(
+                  ast_expr_token(&label_sub),
+                  `"${label_tok}" is not an associated type of "${trait_name}": an applied trait fixes only associated types.`
+                ),
+                E_ASSOCIATED_TYPE_FORM
               )
             )
           )
@@ -315,6 +349,16 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
   });
   // Validate that ReceiverType is set.
   if(ctx.receiver_type.is_none(), {
+    // `Iterator(Item : i32)` where a trait is meant and no `impl` is read.
+    assoc_type_names := match(trait_type, Rc(.TraitT({ body })) => body.assoc_type_names(), _ => ArrayList(String).new());
+    for(arg_exprs, given => {
+      if(ast_expr_is_fn_call_of(given, BK_COLON, .Some(usize(2))), {
+        label := match(given, Rc(.FnCall(_, _, Rc(parts), _, _)) => ast_expr_to_string(&parts(usize(0))), Rc(.Atom(..)) => String.new());
+        if(assoc_type_names.contains(&label), {
+          return(.Err(dyn(Box.new(_associated_type_operator_error(given, &trait_name)))));
+        });
+      });
+    });
     return(
       .Err(
         dyn(
@@ -558,6 +602,6 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
   trait_val := Rc.new(EvalValueNode.TraitVal(trait_name, shared_list(result_names), shared_opt_values(field_values)));
   .Ok(TraitTypeCallResult(trait_value : trait_val, caller_env : caller_env))
 });
-export(fixes_associated_type);
+export(fixes_associated_type, means_to_fix_associated_type);
 export(try_to_specialize_trait_type);
 export(try_to_implement_trait_with_arguments_by_trait_type);

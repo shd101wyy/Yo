@@ -266,7 +266,7 @@ class Program:
                     f".{n}{'(' + ', '.join(f'p{k}' for k in range(len(ps))) + ')' if ps else ''} => `{n}{''.join(' ' + self.shown(f'p{k}.*', u) for k, u in enumerate(ps))}`" for n, ps in t.variants
                 )
                 lines.append(f"show_{t.name} :: (fn(e : &{t.name}) -> String)(match(e, {arms}));")
-        lines.append("_steps :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(gen({ n }() => { mut(i) := i32(0); while(i < n, { yield(i.wrapping_mul(i)); i = (i + i32(1)); }); }));")
+        lines.append("_steps :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(gen({ n }() => { mut(i) := i32(0); while(i < n, { yield(i.wrapping_mul(i)); i = (i + i32(1)); }); }));")
         lines += [f"_r_{t} :: (fn(x : {t}) -> {t})(x);" for t in (*INTS, *FLOATS, "bool")]
         lines.append("_touch :: (fn(x : &mut i32) -> unit)({ x.* = x.*.wrapping_mul(i32(-1640531527)); });")
         lines += self.out
@@ -308,7 +308,9 @@ def main():
             env = dict(os.environ, **knobs, ASAN_OPTIONS="detect_leaks=0")
             c = subprocess.run([a.yo, "compile", source, "--std-path", a.std_path, "--cc", a.cc, *options, "-o", exe], env=env, cwd=d, capture_output=True, text=True, errors="replace")
             if not (os.path.exists(exe) or os.path.exists(exe + ".exe")):
-                verdict = f"REFUSED, {printer}: " + "\n".join([x for x in (c.stdout + c.stderr).splitlines() if x.strip() and "check:" not in x][:14])
+                lines = [x for x in (c.stdout + c.stderr).splitlines() if x.strip()]
+                first = next((i for i, x in enumerate(lines) if "error" in x), max(0, len(lines) - 14))
+                verdict = f"REFUSED, {printer}: rc {c.returncode}\n" + "\n".join(lines[first : first + 14])
                 break
             r = subprocess.run([exe], env=env, cwd=d, capture_output=True, text=True, errors="replace", timeout=600)
             said.append((r.returncode, r.stdout, r.stderr if r.returncode else ""))

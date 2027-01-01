@@ -75,7 +75,7 @@ test("soundness: a substituted phantom enum instance keeps its type argument", {
 // `T` unbound — `_pid` turned `_Phantom(i32)` into anything, and an argument
 // was never checked against a `T` another argument fixed
 // (issues/fixed/generic-inference-ignores-phantom-type-arguments-of-enums.md;
-// the struct half is issues/generic-inference-ignores-phantom-type-arguments-of-structs.md).
+// the struct half is issues/fixed/generic-inference-ignores-phantom-type-arguments-of-structs.md).
 _pid :: (fn(generic(T : Type), p : &_Phantom(T)) -> _Phantom(T))(p.*);
 _pick :: (fn(generic(T : Type), y : &T, _p : &_Phantom(T)) -> T)(y.*);
 test("soundness: a phantom argument binds a generic parameter", {
@@ -676,24 +676,24 @@ test("soundness canary: two .map chains at different Item types keep their own I
 });
 // ---------------------------------------------------------------------------
 // plans/archive/ASSOC_TYPE_BINDING_IN_FREE_FN_WHERE.md (Phase 2.6): a free
-// function's `where(I <: Iterator(Item := A))` binds `A` from the argument's
+// function's `where(I <: Iterator(Item :: A))` binds `A` from the argument's
 // impl, a self-referential bound on `A` is judged at that binding, and the
 // blanket combinators can be called on the parameter.
 // ---------------------------------------------------------------------------
-_sound_count :: (fn(generic(I : Type, A : Type), it : I, where(I <: Iterator(Item := A))) -> usize)(
+_sound_count :: (fn(generic(I : Type, A : Type), it : I, where(I <: Iterator(Item :: A))) -> usize)(
   it.fold(usize(0), (n, x) => (n + usize(1)))
 );
-_sound_sum :: (fn(generic(I : Type, A : Type), it : &I, zero : &A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
+_sound_sum :: (fn(generic(I : Type, A : Type), it : &I, zero : &A, where(I <: Iterator(Item :: A)), where(A <: Add(A))) -> A)(
   it.fold(zero.*, (acc, x) => (acc + x))
 );
-_sound_collect :: (fn(generic(I : Type, A : Type), it : &I, where(I <: Iterator(Item := A))) -> ArrayList(A))(
+_sound_collect :: (fn(generic(I : Type, A : Type), it : &I, where(I <: Iterator(Item :: A))) -> ArrayList(A))(
   it.collect(ArrayList(A))
 );
 // `J` is fixed only by `F <: (Fn(item : A) -> J)` and the closure's body.
-_sound_map_all :: (fn(generic(I : Type, A : Type, J : Type, F : Type), it : &I, f : &F, where(I <: Iterator(Item := A)), where(F <: (Fn(item : A) -> J))) -> ArrayList(J))(
+_sound_map_all :: (fn(generic(I : Type, A : Type, J : Type, F : Type), it : &I, f : &F, where(I <: Iterator(Item :: A)), where(F <: (Fn(item : A) -> J))) -> ArrayList(J))(
   it.map(f.*).collect(ArrayList(J))
 );
-_sound_sum_i32 :: (fn(generic(I : Type), it : &I, where(I <: Iterator(Item := i32))) -> i32)(
+_sound_sum_i32 :: (fn(generic(I : Type), it : &I, where(I <: Iterator(Item :: i32))) -> i32)(
   it.fold(i32(0), (acc, x) => (acc + x))
 );
 test("soundness: a free fn binds an associated type from its where-clause", {
@@ -1548,7 +1548,7 @@ test("soundness: a generic impl must match its trait's members", {
   comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(Kind : T)), "member \"area\" is not provided and has no default");
   comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(area : (self -> i32(1)))), "member \"Kind\" is not provided and has no default");
   comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(next : (fn(self : &mut Self) -> Option(T))(.None))), "member \"Item\" is not provided and has no default");
-  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(Item := T, next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(Item :: T, next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
   f := _GmFull(bool)(v : true);
   assert((f.area() == i32(7)) && (f.sides() == i32(4)), "a default may be left out");
 });

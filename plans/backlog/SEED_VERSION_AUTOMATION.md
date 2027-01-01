@@ -113,10 +113,13 @@ accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `ra
 (`_build_erases_proved_checks`, `src/evaluator/builtins/build.yo`), and `std/build.yo` passes none. A build file that
 wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-checks`).
 
-**Generation B (parked, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in `std/build.yo` get
-`(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` and
-`FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
-(the repository's own) has to wait for `SEED_VERSION`.
+**The library builtins (v0.2.99):** those of v0.2.98 count at most four arguments and refuse the fifth, which is this one
+(`issues/fixed/2026-12-31-a-library-of-a-build-file-cannot-be-told-to-erase-its-proved-checks.md`).
+
+**Generation B (parked, v0.2.100, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in
+`std/build.yo` get `(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and
+`docs/{en-US,zh-CN}/BUILD_SYSTEM.md` name it. All three get it together, once `SEED_VERSION` is v0.2.99: the builtins of
+v0.2.98 refuse it for the two libraries, the seed evaluates `std/build.yo`, and one refused call fails the whole module.
 
 ## Seed-gated follow-up (2026-12-31): the heap reports' label is a `cond` value (v0.2.99)
 
@@ -153,17 +156,6 @@ because the builtin requires ten arguments (`__yo_build_doc expects 10 arguments
 **Generation A (not built):** the builtin accepts nine arguments beside ten. **Generation B (once `SEED_VERSION`
 carries it):** `std/build.yo` drops the literal and the builtin takes exactly nine. Failure mode if early: LOUD
 (`build.doc` reports too few arguments while the seed evaluates the build file).
-
-## Seed-gated follow-up (2026-12-25): one clause for each condition in `src/` and `std/` (v0.2.95)
-
-Since #2739 a `requires`, `where` or `duck` states one thing and is repeated for the next (E0957). The v0.2.93 seed
-refuses a second `requires` or `ensures` in one signature, so until `SEED_VERSION` is v0.2.94 or later, code that the
-seed compiles (`src/`, `std/`, `build.yo`) writes several conditions as `requires(a && b)`, and may list them in one
-`ensures(a, b)`. `yo fix --one-clause` writes the repeated form: do not run it on those trees before then.
-
-**Generation B, once the seed is v0.2.94:** run `yo fix --one-clause` over `src/` and `std/`, split the joined
-`requires(a && b)` by hand where the two conditions are separate facts (each failed check then names its own), and
-end the lists still accepted in `ensures`, `invariant` and the `where` of a trait and a derive.
 
 ## Open follow-up (2026-12-31): a structural pattern still looks through `Box(T)` implicitly
 

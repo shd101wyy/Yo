@@ -23,6 +23,7 @@ import("std/fmt");
 { Environment, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value } :: import("../../value.yo");
+{ record_member_object } :: import("../../constant-object.yo");
 { TypeValue, TypeValueNode, register_struct_field_comptime_flags, shared_list, no_types, no_labels } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
@@ -231,8 +232,8 @@ evaluate_struct_type :: (
                   with_code(
                     format_error_message_with_help(
                       ast_expr_token(&arg),
-                      &`The field \`${field.label}\` cannot be typed \`Impl(Iterator(Item := ${it}))\`: a field has one type, and \`Impl(Iterator(Item := ${it}))\` is the one iterator a function returns (a generator's type is its body's), whose type cannot be written`,
-                      Option(String).Some(`store a \`Box(Dyn(Iterator(Item := ${it})))\` (\`dyn(Box.new(it))\`), or make the struct generic over the iterator's type`)
+                      &`The field \`${field.label}\` cannot be typed \`Impl(Iterator(Item :: ${it}))\`: a field has one type, and \`Impl(Iterator(Item :: ${it}))\` is the one iterator a function returns (a generator's type is its body's), whose type cannot be written`,
+                      Option(String).Some(`store a \`Box(Dyn(Iterator(Item :: ${it})))\` (\`dyn(Box.new(it))\`), or make the struct generic over the iterator's type`)
                     ),
                     E_IMPL_FUTURE_FIELD
                   )
@@ -453,6 +454,12 @@ evaluate_struct_type :: (
   ctx.self_type = old_self_type;
   // Register TypeField metadata in global registry
   register_struct_fields(struct_id.clone(), &fields);
+  for(
+    &fields,
+    field => if(field.*.is_comptime && field.*.assigned_value.is_some(), {
+      record_member_object(&struct_id, &field.*.label, field.*.label.clone());
+    })
+  );
   struct_val := create_type_value(&struct_ty);
   meta_ty := type_of_type(&struct_ty);
   out_info := new_expr_info(&env, &meta_ty);

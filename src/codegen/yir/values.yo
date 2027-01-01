@@ -14,8 +14,8 @@
 { c_string_literal } :: import("../shared/c-text.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { CNames } :: import("./names.yo");
-{ CValue, CPlace, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type, as_passed } :: import("./core.yo");
-{ is_its_part, place, is_whole_local, address_of } :: import("./places.yo");
+{ CValue, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type, as_passed } :: import("./core.yo");
+{ is_its_part, place, place_value, is_whole_local, address_of } :: import("./places.yo");
 { constant, static_operand, function_address, aggregate_init, is_compile_time_field, expression_of, pointee_of } :: import("./constants.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// The value of `o`. A move reads as a copy does: what it leaves behind is
@@ -29,7 +29,7 @@ operand :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, en
     .Func(f) => return(.Ok(CValue.Code(code : try(function_address(n, body, f))))),
     .Static(id) => return(.Ok(CValue.Code(code : try(static_operand(n, body, id)))))
   );
-  .Ok(match(try(place(p, n, body, read)), .Some(at) => CValue.Code(code : at.code.clone()), .None => CValue.Nothing))
+  .Ok(match(try(place(p, n, body, read)), .Some(at) => CValue.Code(code : try(place_value(n, &at))), .None => CValue.Nothing))
 });
 /// The type of `o`.
 type_of_operand :: (fn(body : &Body, o : Operand, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(TypeValue, Unprinted)))(
@@ -153,13 +153,14 @@ _index_of_tag :: (fn(n : &mut Dyn(CNames), base : &TypeValue, tag : &String, ens
 discriminant :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, at : PlaceId, requires(usize(at) < body.places.len()), ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   held := match(try(place(p, n, body, at)), .Some(found) => found, .None => return(.Err(_form(String.from("the variant of a value without bytes")))));
   base := step_base(&held.ty);
+  code := try(place_value(n, &held));
   if(is_its_part(&base), {
     // A nullable pointer: NULL is the variant without a payload.
     empty := match(&base, Rc(.EnumT({ variant_fields })) => match(variant_fields.get(usize(0)), .Some(fields) => if(fields.len() == usize(0), usize(0), usize(1)), .None => usize(0)), _ => return(.Err(_form(`${type_to_string_for_message(&base)} is no enum`))));
-    return(.Ok(CValue.Code(code : `((size_t)(${held.code} ${if(empty == usize(0), "!=", "==")} NULL))`)));
+    return(.Ok(CValue.Code(code : `((size_t)(${code} ${if(empty == usize(0), "!=", "==")} NULL))`)));
   });
   is_ref := match(&base, Rc(.EnumT({ is_reference_semantics })) => is_reference_semantics.*, _ => false);
-  tag := cond(is_ref => `${held.code}->tag`, can_optimize_as_simple_enum(&base) => held.code.clone(), true => `${held.code}.tag`);
+  tag := cond(is_ref => `${code}->tag`, can_optimize_as_simple_enum(&base) => code, true => `${code}.tag`);
   .Ok(CValue.Code(code : try(_index_of_tag(n, &base, &tag))))
 });
 /// The length of an array, a slice or a `str`.

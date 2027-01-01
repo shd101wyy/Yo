@@ -115,7 +115,7 @@ A method can be called through a `Dyn(Trait)` receiver when:
    not inside one (`Option(Self)`, `Result(Self, E)`);
 3. it takes no `generic(...)` parameters;
 4. every associated type its signature names is bound in the `Dyn`: `next` is callable through
-   `Dyn(Iterator(Item := i32))`, not through `Dyn(Iterator)`.
+   `Dyn(Iterator(Item :: i32))`, not through `Dyn(Iterator)`.
 
 The reasons:
 
@@ -124,11 +124,11 @@ The reasons:
 - A generic method is a family of functions, one per instantiation, and a vtable slot holds one.
 - An associated type the `Dyn` leaves unbound is erased with the concrete type: each impl gives
   `Item` its own type, so `next`'s `Option(Self.Item)` has no single C type either. The bound is
-  spelled in the `Dyn`, `Dyn(Iterator(Item := i32))`, `Dyn(Coroutine(i64)(Yield := i64, Return := i64))`.
+  spelled in the `Dyn`, `Dyn(Iterator(Item :: i32))`, `Dyn(Coroutine(i64)(Yield :: i64, Return :: i64))`.
   The rule is per member: a `Dyn(Iterator)` can still be formed, and a trait's members that name no
   unbound associated type stay callable through it. (Rust rejects the `dyn` type itself, E0191; Yo
   does not.) The error names every unbound associated type the member uses, and its help is the
-  binding to write: `Dyn(Coroutine(i64)(Yield := …, Return := …))`.
+  binding to write: `Dyn(Coroutine(i64)(Yield :: …, Return :: …))`.
 - A by-value `self` would move the payload out of the pointer that owns it, and an unsized payload
   has no value form to move.
 

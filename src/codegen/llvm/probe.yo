@@ -29,7 +29,7 @@
 { Command } :: import("std/process/command");
 { sha256_hex } :: import("std/crypto/sha256");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
-{ get_adopted_extern_c_type, is_unit_type } :: import("../../types/guards.yo");
+{ get_adopted_extern_c_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
 { TargetInfo } :: import("../../target.yo");
 { step_base } :: import("../../yir/place-type.yo");
@@ -231,6 +231,10 @@ _gap :: (fn(names : &mut ArrayList(MemberName), members : &mut ArrayList(TypeSha
   _filler(names, members, to - up, align);
   _filler(names, members, (to - up) % align, usize(1));
 });
+/// A member of type `bool`.
+_is_bool :: (fn(member : &TypeShape, ensures(!r || match(member, (.Scalar(_) | .Same(_)) => true, _ => false))) -> (r : bool))(
+  match(member, .Scalar(kind) => (kind.* == ScalarKind.Bool), .Same(ty) => is_bool_type(&step_base(ty)), _ => false)
+);
 /// The shape of an aggregate whose fields are where C has them, with integers
 /// in the bytes that the program declares no field for.
 _padded :: (fn(t : &ForeignType, facts : &Facts, declared : &TypeShape, target : &TargetInfo, ensures(match(&shape, .Ok(.Record(names, members)) => (names.len() == members.len()), .Ok(_) => false, .Err(why) => !why.is_empty()))) -> (shape : Result(TypeShape, String)))({
@@ -252,12 +256,16 @@ _padded :: (fn(t : &ForeignType, facts : &Facts, declared : &TypeShape, target :
     match(
       declared,
       .Record(all_names, all_members) => {
-        // C converts a field on its way when the program's type is wider.
-        if(_size_of(all_members.index(i.*), target) != size, {
+        // A `bool` that is an integer in C is read as the truth of that integer
+        // (`_truth_at` in places.yo). Any other field has the program's size.
+        member := all_members.index(i.*);
+        fits := (_size_of(member, target) == size);
+        as_integer := (!fits && _is_bool(member) && ((size == usize(1)) || (size == usize(2)) || (size == usize(4)) || (size == usize(8))));
+        if(!fits && !as_integer, {
           return(.Err(`a field of ${t.c_name} has ${size} bytes and the program declares another size`));
         });
         names.push(all_names.index(i.*).clone());
-        members.push(all_members.index(i.*).clone());
+        members.push(if(as_integer, TypeShape.Same(ty : _unsigned(size)), member.clone()));
       },
       _ => ()
     );
@@ -500,15 +508,13 @@ learn_from_headers :: (fn(probe : &CProbe, preamble : &String, types : &ArrayLis
   lines := match(&answer, .Ok(text) => text.lines().map(line => line.to_owned()).collect(ArrayList(String)), .Err(_) => ArrayList(String).new());
   _learn_calls(&asked.calls, &lines, &mut why);
   match(answer, .Ok(_) => (), .Err(said) => return(.Err(said)));
+  // A struct may have a field of another: one is made when its fields are.
+  mut(left) := ArrayList(usize).new();
   for(asked.types.indices(), k => {
     t := asked.types.index(k);
     match(
       _facts(&lines, t, k),
-      .Some(facts) => match(
-        foreign_shape(t, &facts, target),
-        .Ok(shape) => register_foreign_shape(&type_key(&t.ty), shape, facts.kind == _Kind.Signed),
-        .Err(reason) => why.push(reason)
-      ),
+      .Some(_) => left.push(k),
       // A struct with a bit-field, or one that is only declared.
       .None => {
         start := `@__yo_probe_${k} = refused `;
@@ -517,6 +523,27 @@ learn_from_headers :: (fn(probe : &CProbe, preamble : &String, types : &ArrayLis
         why.push(`${t.c_name}: ${said}`);
       }
     );
+  });
+  (mut(made) : bool) = true;
+  while(made, {
+    made = false;
+    mut(refused) := ArrayList(String).new();
+    for(replace(&mut left, ArrayList(usize).new()), k => {
+      t := asked.types.index(k);
+      facts := _facts(&lines, t, k).unwrap();
+      match(
+        foreign_shape(t, &facts, target),
+        .Ok(shape) => {
+          register_foreign_shape(&type_key(&t.ty), shape, facts.kind == _Kind.Signed);
+          made = true;
+        },
+        .Err(reason) => {
+          left.push(k);
+          refused.push(reason);
+        }
+      );
+    });
+    if(!made, why.extend(refused));
   });
   .Ok(why)
 });

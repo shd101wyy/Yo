@@ -69,7 +69,9 @@ $ sudo pacman -S pkgconf
 Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over).
 
 To compile with a C compiler of the system, with its own headers and libraries,
-name it: `--cc clang`, `--cc gcc` or `--cc zig`.
+name it: `--cc clang`, `--cc gcc` or `--cc zig`. On Windows arm64, use `clang` or
+the bundled toolchain: zig 0.16 crashes there, and it cannot build an unoptimized
+program for that platform.
 
 With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
 these versions (the points-to analysis) can make wrong code of a correct program
@@ -99,9 +101,9 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- On Linux and Windows it is what `yo` uses without `--cc`, and `--cc bundled`
-  names it. On macOS `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
-  `PATH` without `--cc`, and the bundled toolchain when there is none.
+- It runs on Linux and Windows. There it is what `yo` uses without `--cc`, and
+  `--cc bundled` names it. On macOS `yo` uses the first of `clang`, `cc`, `gcc` and
+  `zig` on `PATH`.
 - The first build fetches it when the machine does not have it. Under
   `YO_OFFLINE=1` that is an error, which names the file to bring.
 - `yo version install` and `yo upgrade` fetch it with a version that needs
@@ -118,12 +120,6 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   target, and `undefined` alone for `-musl`. For readable stack traces, run the
   program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
   `yo test` does so by itself.
-- On a Mac it builds for macOS too, arm64 and x86_64, with Apple's SDK. The SDK is
-  not part of the download, because Apple does not allow that: it comes with the
-  Command Line Tools (`xcode-select --install`) or Xcode, or `SDKROOT` names it.
-  Programs for Linux need neither. `--sanitize address|thread|undefined` works for
-  the Mac's own target; for leaks, use `address` and run the program with
-  `ASAN_OPTIONS=detect_leaks=1`.
 - On NixOS and in a Nix shell a program for the machine is linked with Nix's
   loader and with the libraries of the shell.
 - On Alpine and other musl machines a program for the machine is static, so a
@@ -169,9 +165,6 @@ $ xcode-select --install
 # Also install pkgconf for system library discovery
 $ brew install pkgconf
 ```
-
-`--cc bundled` compiles with [Yo's own toolchain](#yos-own-c-toolchain) instead of
-Apple's clang. It needs the same installation for its SDK.
 
 Or install LLVM via Homebrew:
 

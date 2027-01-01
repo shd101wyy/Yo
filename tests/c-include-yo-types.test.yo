@@ -1,0 +1,85 @@
+//! The value of an object, a macro or a field of a header has the type that
+//! the program declares it with, and a macro has one value, whatever operators
+//! its text holds
+//! (issues/fixed/2027-01-01-a-c-object-in-an-expression-computes-at-cs-own-type.md).
+{ assert } :: import("std/assert");
+YoCtInner :: struct(deep : u8);
+YoCtState :: struct(on : i32, level : u8, bits : u32, scale : f32, name : *u8, next : ?*void, inner : YoCtInner);
+derive(YoCtInner, Copy, Clone);
+derive(YoCtState, Copy, Clone);
+c_include(
+  "\"c_include_yo_types.h\"",
+  yo_ct_total : i32,
+  yo_ct_count : i64,
+  yo_ct_choice : i32,
+  yo_ct_half : f64,
+  yo_ct_second : usize,
+  yo_ct_mode : bool,
+  yo_ct_flags : u64,
+  yo_ct_minus : i64,
+  yo_ct_byte : i32,
+  yo_ct_seen : i64,
+  yo_ct_shared : u64,
+  yo_ct_hot : i64,
+  YoCtInner : Type,
+  YoCtState : Type,
+  yo_ct_current : YoCtState,
+  yo_ct_chosen : *YoCtState,
+  yo_ct_text : *u8,
+  yo_ct_letters : *u8,
+  yo_ct_next : (fn(n : i32) -> i32),
+  yo_ct_state : (fn() -> YoCtState),
+  yo_ct_sum : (fn(a : i32, b : i32) -> i32),
+  yo_ct_widen : (fn(a : i32) -> i64)
+);
+test("a macro is one value", {
+  assert((yo_ct_total % i32(10)) == i32(9), "the remainder of the difference");
+  assert((i32(2) * yo_ct_total) == i32(398), "twice the difference");
+  assert(-yo_ct_total == i32(-199), "its negative");
+  assert((i32(1) + yo_ct_choice) == i32(4), "a conditional");
+  a := [u8(1), u8(2), u8(3), u8(4)];
+  assert(a(yo_ct_second) == u8(3), "an index");
+});
+test("an object computes at its Yo type", {
+  assert(yo_ct_count.wrapping_mul(yo_ct_count) == i64(10000000000), "an int as an i64");
+  assert(((yo_ct_flags << u64(32)) >> u64(32)) == u64(7), "an unsigned as a u64");
+  assert(yo_ct_flags.wrapping_sub(u64(8)) == u64.MAX, "it wraps at 64 bits");
+  assert(~yo_ct_flags == u64(18446744073709551608), "its complement");
+  assert((yo_ct_byte << i32(4)) == i32(3200), "an unsigned char as an i32");
+  assert(yo_ct_minus < i64(0), "a signed char as an i64");
+  assert((yo_ct_half / f64(2)) == f64(0.5), "an int as an f64");
+  assert((yo_ct_hot << i64(32)) == i64(1288490188800), "a C enum's constant as an i64");
+  assert((yo_ct_seen << i64(32)) == i64(12884901888), "a volatile one");
+  assert((yo_ct_shared << u64(32)) == u64(30064771072), "an atomic one");
+});
+test("a bool is true or false", {
+  assert(yo_ct_mode == true, "an int of 2");
+  assert(yo_ct_mode <= true, "at most true");
+  assert(!(yo_ct_mode != true), "and not otherwise");
+  kept := yo_ct_mode;
+  assert(kept == yo_ct_mode, "the same after a store");
+});
+test("a field of a header's struct has its Yo type", {
+  s := unsafe(yo_ct_state());
+  assert((s.on << i32(4)) == i32(32), "an int");
+  assert((s.level << u8(1)) == u8(144), "an unsigned char does not widen");
+  assert((s.bits << u32(4)) == u32(3870457856), "an unsigned");
+  assert((s.inner.deep << u8(4)) == u8(240), "a field of a field");
+  assert(unsafe(s.name.*) == u8(111), "a pointer");
+  assert(s.next.is_some(), "a pointer that may be null");
+});
+test("a macro that is a place", {
+  assert(yo_ct_current.on == i32(2), "a field of a struct that is a macro");
+  assert(yo_ct_current.inner.deep == u8(255), "a field of its field");
+  whole := yo_ct_current;
+  assert(whole.level == u8(200), "the struct by value");
+  assert(unsafe(yo_ct_chosen.*.level) == u8(200), "behind a pointer that is a sum");
+  assert(unsafe(yo_ct_text.*) == u8(97), "the first byte of a text");
+  assert(unsafe(yo_ct_letters.*) == u8(98), "the first byte of an array");
+  assert(unsafe(yo_ct_next(i32(4))) == i32(5), "a pointer to a function");
+});
+test("the result of a macro with arguments is one value", {
+  assert((unsafe(yo_ct_sum(i32(3), i32(4))) * i32(2)) == i32(14), "twice the sum");
+  assert((unsafe(yo_ct_widen(i32(100000))) * i64(100000)) == i64(10000000000), "an int as an i64");
+  _unused := unsafe(yo_ct_sum(i32(1), i32(1)));
+});

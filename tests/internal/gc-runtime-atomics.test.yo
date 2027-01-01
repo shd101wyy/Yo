@@ -14,7 +14,9 @@
 //!      the worker a shutdown runs on.
 //!   5. The allocator interface the runtime speaks (aligned `alloc`, sized
 //!      `free`, the extent record in a placed cell's prefix).
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
+{ platform, Platform } :: import("std/process");
 { Emitter } :: import("../../src/emitter.yo");
 { expr_info_table_new } :: import("../../src/expr-info.yo");
 { host_target } :: import("../../src/target.yo");
@@ -55,7 +57,7 @@ emit_rc_runtime :: (fn() -> String)({
 /// return the full C text.
 emit_parallelism_runtime :: (fn() -> String)({
   mut(em) := Emitter.new();
-  generate_parallelism_runtime(&mut em, false, host_target(), false, false);
+  generate_parallelism_runtime(&mut em, false, host_target(), false, false, false);
   em.print()
 });
 /// index_of that panics when the marker is missing (so a template rename fails
@@ -106,7 +108,11 @@ test("the worker pool: a worker takes its pinned queue first, and a pool shut do
   // TP-1: the pool is a handle, not process-global statics with an atexit hook.
   assert(!c.contains("__yo_worker_pool_initialized"), "no process-global pool flag");
   assert(!c.contains("atexit("), "no exit hook signals the workers");
-  entry := fn_body(&c, "static void* __yo_worker_thread_entry(void* arg) {");
+  entry := if(
+    platform == Platform.Windows,
+    fn_body(&c, "static unsigned __stdcall __yo_worker_thread_entry(void* arg) {"),
+    fn_body(&c, "static void* __yo_worker_thread_entry(void* arg) {")
+  );
   pinned := must_find(&entry, "__yo_worker_task_t* task = self->pinned_head;", usize(0));
   shared := must_find(&entry, "task = pool->shared_head;", usize(0));
   assert(pinned < shared, "a worker checks its own (spawn_on) queue before the shared one");

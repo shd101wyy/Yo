@@ -1,0 +1,54 @@
+//! What std's parsers accept fits a `Thread`, whose stack has 2 MiB
+//! (issues/fixed/2027-01-01-json-and-toml-parse-recurse-without-a-limit.md).
+pragma(Pragma.SkipWasm); // OS threads
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ Thread } :: import("std/thread");
+json :: import("std/encoding/json");
+toml :: import("std/encoding/toml");
+{ Regex } :: import("std/regex");
+/// `text`, `n` times.
+times :: (fn(text : &str, n : usize) -> String)({
+  mut(s) := String.new();
+  for(usize(0) .. n, _i => s.push_str(text));
+  s
+});
+/// `open` and `close` around `inner`, `n` times.
+around :: (fn(open : &str, inner : &str, close : &str, n : usize) -> String)(
+  `${times(open, n)}${inner}${times(close, n)}`
+);
+test("JSON takes 128 levels on a thread", {
+  ok := Thread(bool).spawn((io : Io) => {
+    text := around("[", "1", "]", usize(128));
+    value := json.parse(text.as_str()).unwrap();
+    objects := around("{\"a\":", "1", "}", usize(128));
+    (json.stringify(&value) == text) && (value.clone() == value) && json.parse(objects.as_str()).is_ok()
+  });
+  assert(ok.join(), "parsed, written, copied and compared");
+});
+test("TOML takes 128 levels on a thread", {
+  ok := Thread(bool).spawn((io : Io) => {
+    arrays := toml.parse(`a = ${around("[", "1", "]", usize(128))}`.as_str()).unwrap();
+    tables := toml.parse(`a = ${around("{b = ", "1", "}", usize(128))}`.as_str()).unwrap();
+    dotted := toml.parse(`${times("a.", usize(128))}a = 1`.as_str()).unwrap();
+    written := toml.stringify(&tables);
+    (arrays.clone() == arrays) && dotted.is_table() && (toml.parse(written.as_str()).unwrap() == tables)
+  });
+  assert(ok.join(), "parsed, written, copied and compared");
+});
+test("a regex takes groups 128 deep on a thread", {
+  ok := Thread(bool).spawn((io : Io) => {
+    re := Regex.new(around("(", "a", ")", usize(128)).as_str()).unwrap();
+    re.is_match("a") && !re.is_match("b")
+  });
+  assert(ok.join(), "compiled and matched");
+});
+test("a long regex needs no deeper stack", {
+  ok := Thread(bool).spawn((io : Io) => {
+    words := Regex.new(`^(?:${times("a|", usize(20000))}b)$`.as_str()).unwrap();
+    optional := Regex.new("^a{0,20000}$").unwrap();
+    lazy := Regex.new("^a{0,20000}?$").unwrap();
+    words.is_match("b") && !words.is_match("c") && (optional.is_match("aaa") && lazy.is_match("aaa"))
+  });
+  assert(ok.join(), "20,000 alternatives, and 20,000 optional copies");
+});

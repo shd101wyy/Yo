@@ -45,7 +45,7 @@
 } :: import("../../expr-info.yo");
 { check_loop_flow, snapshot_loop_flow, split_compile_time_values, local_borrow_loop_begin, local_borrow_loop_end, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
 { expr_contains_loop_terminator, expr_contains_own_continue } :: import("../../expr-traversal.yo");
-{ Environment, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
+{ Environment, env_adopt, snapshot_env, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 {} :: import("../../env.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
@@ -62,7 +62,7 @@
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { ensures_is_runtime_checkable, loop_check_guard, loop_entry_value_missing, pending_clause_calls, take_clause_calls, reject_calls_of_unrun_clause, signature_part } :: import("../builtins/contracts.yo");
-{ reject_literal_message, condition_type_error } :: import("../clause-message.yo");
+{ reject_literal_message, condition_type_error, second_item_error } :: import("../clause-message.yo");
 { AnyError } :: import("std/error");
 // `env` is the Environment parameter name throughout this file, so std/env's
 // process-environment namespace is bound under a different name (main.yo:19
@@ -204,6 +204,10 @@ evaluate_loop_clause :: (
   });
   is_measure := ast_expr_is_fn_call_of(clause, BF_DECREASES, Option(usize).None);
   try(reject_literal_message(&args, if(is_measure, usize(0), usize(1)), &ast_expr_token(clause).*.value.*));
+  // An `invariant` states one condition; a `decreases` is one measure, a list.
+  if(!is_measure, {
+    match(args.get(usize(1)), .Some(second) => return(.Err(second_item_error(second, BF_INVARIANT, "condition"))), .None => ());
+  });
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -212,8 +216,10 @@ evaluate_loop_clause :: (
     prev_spec_context := ctx.spec_context;
     may_run := (!is_measure && !in_ghost_context(ctx));
     ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
+    prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(env)));
     calls_before := pending_clause_calls();
     result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
+    ctx.clause_env = prev_clause_env;
     ctx.spec_context = prev_spec_context;
     calls := take_clause_calls(calls_before);
     evaluated := try(result);

@@ -1,0 +1,276 @@
+{ assert } :: import("std/assert");
+// The order of the members of an impl, and of the impls, does not decide which
+// member a call reaches: each pair of types below differs in an order alone.
+// issues/fixed/2027-01-01-the-order-of-an-impls-members-decides-which-method-a-call-reaches.md
+Other :: trait(val : (fn(self : &Self) -> i32));
+Third :: trait(third : (fn(self : &Self) -> i32));
+Maker :: trait(mk : (fn() -> i32));
+Plain1 :: struct(k : i32);
+impl(Plain1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Plain1, go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)));
+Plain2 :: struct(k : i32);
+impl(Plain2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Plain2, val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()));
+test("a type's own method is called, wherever it is written", {
+  assert(Plain1(k : i32(0)).go() == i32(2), "Plain1");
+  assert(Plain2(k : i32(0)).go() == i32(2), "Plain2");
+});
+Name1 :: struct(k : i32);
+impl(Name1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Name1, go : (fn(self : &Self) -> i32)(Self.val(self)), by_name : (fn(self : &Self) -> i32)(Name1.val(self)), val : (fn(self : &Self) -> i32)(i32(2)));
+Name2 :: struct(k : i32);
+impl(Name2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Name2, go : (fn(self : &Self) -> i32)(Self.val(self)), val : (fn(self : &Self) -> i32)(i32(2)), by_name : (fn(self : &Self) -> i32)(Name2.val(self)));
+Name3 :: struct(k : i32);
+impl(Name3, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Name3, by_name : (fn(self : &Self) -> i32)(Name3.val(self)), go : (fn(self : &Self) -> i32)(Self.val(self)), val : (fn(self : &Self) -> i32)(i32(2)));
+Name4 :: struct(k : i32);
+impl(Name4, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Name4, by_name : (fn(self : &Self) -> i32)(Name4.val(self)), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(Self.val(self)));
+Name5 :: struct(k : i32);
+impl(Name5, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Name5, val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(Self.val(self)), by_name : (fn(self : &Self) -> i32)(Name5.val(self)));
+Name6 :: struct(k : i32);
+impl(Name6, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Name6, val : (fn(self : &Self) -> i32)(i32(2)), by_name : (fn(self : &Self) -> i32)(Name6.val(self)), go : (fn(self : &Self) -> i32)(Self.val(self)));
+test("a call through the type's name", {
+  assert(Name1(k : i32(0)).go() == i32(2), "Name1");
+  assert(Name2(k : i32(0)).go() == i32(2), "Name2");
+  assert(Name3(k : i32(0)).go() == i32(2), "Name3");
+  assert(Name4(k : i32(0)).go() == i32(2), "Name4");
+  assert(Name5(k : i32(0)).go() == i32(2), "Name5");
+  assert(Name6(k : i32(0)).go() == i32(2), "Name6");
+  assert(Name1(k : i32(0)).by_name() == i32(2), "Name1");
+  assert(Name2(k : i32(0)).by_name() == i32(2), "Name2");
+  assert(Name3(k : i32(0)).by_name() == i32(2), "Name3");
+  assert(Name4(k : i32(0)).by_name() == i32(2), "Name4");
+  assert(Name5(k : i32(0)).by_name() == i32(2), "Name5");
+  assert(Name6(k : i32(0)).by_name() == i32(2), "Name6");
+});
+Chain1 :: struct(k : i32);
+impl(Chain1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Chain1, go : (fn(self : &Self) -> i32)(self.mid()), mid : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)));
+Chain2 :: struct(k : i32);
+impl(Chain2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Chain2, go : (fn(self : &Self) -> i32)(self.mid()), val : (fn(self : &Self) -> i32)(i32(2)), mid : (fn(self : &Self) -> i32)(self.val()));
+Chain3 :: struct(k : i32);
+impl(Chain3, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Chain3, mid : (fn(self : &Self) -> i32)(self.val()), go : (fn(self : &Self) -> i32)(self.mid()), val : (fn(self : &Self) -> i32)(i32(2)));
+Chain4 :: struct(k : i32);
+impl(Chain4, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Chain4, mid : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.mid()));
+Chain5 :: struct(k : i32);
+impl(Chain5, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Chain5, val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.mid()), mid : (fn(self : &Self) -> i32)(self.val()));
+Chain6 :: struct(k : i32);
+impl(Chain6, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Chain6, val : (fn(self : &Self) -> i32)(i32(2)), mid : (fn(self : &Self) -> i32)(self.val()), go : (fn(self : &Self) -> i32)(self.mid()));
+test("through a third member", {
+  assert(Chain1(k : i32(0)).go() == i32(2), "Chain1");
+  assert(Chain2(k : i32(0)).go() == i32(2), "Chain2");
+  assert(Chain3(k : i32(0)).go() == i32(2), "Chain3");
+  assert(Chain4(k : i32(0)).go() == i32(2), "Chain4");
+  assert(Chain5(k : i32(0)).go() == i32(2), "Chain5");
+  assert(Chain6(k : i32(0)).go() == i32(2), "Chain6");
+});
+Both1 :: struct(k : i32);
+impl(Both1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Both1, go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(cond((self.k > i32(0)) => self.go(), true => i32(2))));
+Both2 :: struct(k : i32);
+impl(Both2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Both2, val : (fn(self : &Self) -> i32)(cond((self.k > i32(0)) => self.go(), true => i32(2))), go : (fn(self : &Self) -> i32)(self.val()));
+test("two members that call each other", {
+  assert(Both1(k : i32(0)).go() == i32(2), "Both1");
+  assert(Both2(k : i32(0)).go() == i32(2), "Both2");
+});
+Static1 :: struct(k : i32);
+impl(Static1, Maker(mk : (fn() -> i32)(i32(1))));
+impl(Static1, go : (fn(self : &Self) -> i32)(Self.mk()), mk : (fn() -> i32)(i32(2)));
+Static2 :: struct(k : i32);
+impl(Static2, Maker(mk : (fn() -> i32)(i32(1))));
+impl(Static2, mk : (fn() -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(Self.mk()));
+test("an associated function", {
+  assert(Static1(k : i32(0)).go() == i32(2), "Static1");
+  assert(Static2(k : i32(0)).go() == i32(2), "Static2");
+});
+Entry1 :: struct(k : i32);
+impl(Entry1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Entry1, go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)), Third(third : (fn(self : &Self) -> i32)(self.val())));
+Entry2 :: struct(k : i32);
+impl(Entry2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Entry2, go : (fn(self : &Self) -> i32)(self.val()), Third(third : (fn(self : &Self) -> i32)(self.val())), val : (fn(self : &Self) -> i32)(i32(2)));
+Entry3 :: struct(k : i32);
+impl(Entry3, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Entry3, val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()), Third(third : (fn(self : &Self) -> i32)(self.val())));
+Entry4 :: struct(k : i32);
+impl(Entry4, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Entry4, val : (fn(self : &Self) -> i32)(i32(2)), Third(third : (fn(self : &Self) -> i32)(self.val())), go : (fn(self : &Self) -> i32)(self.val()));
+Entry5 :: struct(k : i32);
+impl(Entry5, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Entry5, Third(third : (fn(self : &Self) -> i32)(self.val())), go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)));
+Entry6 :: struct(k : i32);
+impl(Entry6, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Entry6, Third(third : (fn(self : &Self) -> i32)(self.val())), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()));
+test("a trait entry of the same impl", {
+  assert(Entry1(k : i32(0)).go() == i32(2), "Entry1");
+  assert(Entry2(k : i32(0)).go() == i32(2), "Entry2");
+  assert(Entry3(k : i32(0)).go() == i32(2), "Entry3");
+  assert(Entry4(k : i32(0)).go() == i32(2), "Entry4");
+  assert(Entry5(k : i32(0)).go() == i32(2), "Entry5");
+  assert(Entry6(k : i32(0)).go() == i32(2), "Entry6");
+  assert(Entry1(k : i32(0)).third() == i32(2), "Entry1");
+  assert(Entry2(k : i32(0)).third() == i32(2), "Entry2");
+  assert(Entry3(k : i32(0)).third() == i32(2), "Entry3");
+  assert(Entry4(k : i32(0)).third() == i32(2), "Entry4");
+  assert(Entry5(k : i32(0)).third() == i32(2), "Entry5");
+  assert(Entry6(k : i32(0)).third() == i32(2), "Entry6");
+});
+Value1 :: struct(k : i32);
+impl(Value1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(
+  Value1,
+  go : (fn(self : &Self) -> i32)({
+    m := Self.val;
+    m(self)
+  }),
+  val : (fn(self : &Self) -> i32)(i32(2))
+);
+Value2 :: struct(k : i32);
+impl(Value2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(
+  Value2,
+  val : (fn(self : &Self) -> i32)(i32(2)),
+  go : (fn(self : &Self) -> i32)({
+    m := Self.val;
+    m(self)
+  })
+);
+test("a method taken as a value", {
+  assert(Value1(k : i32(0)).go() == i32(2), "Value1");
+  assert(Value2(k : i32(0)).go() == i32(2), "Value2");
+});
+Alone1 :: struct(k : i32);
+impl(Alone1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Alone1, go : (fn(self : &Self) -> i32)(self.third()), Third(third : (fn(self : &Self) -> i32)(i32(3))));
+Alone2 :: struct(k : i32);
+impl(Alone2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Alone2, Third(third : (fn(self : &Self) -> i32)(i32(3))), go : (fn(self : &Self) -> i32)(self.third()));
+test("a member that a later trait entry of the impl gives", {
+  assert(Alone1(k : i32(0)).go() == i32(3), "Alone1");
+  assert(Alone2(k : i32(0)).go() == i32(3), "Alone2");
+});
+Block1 :: struct(k : i32);
+impl(Block1, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Block1, go : (fn(self : &Self) -> i32)(self.val()));
+impl(Block1, val : (fn(self : &Self) -> i32)(i32(2)));
+Block2 :: struct(k : i32);
+impl(Block2, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Block2, val : (fn(self : &Self) -> i32)(i32(2)));
+impl(Block2, go : (fn(self : &Self) -> i32)(self.val()));
+Block3 :: struct(k : i32);
+impl(Block3, go : (fn(self : &Self) -> i32)(self.val()));
+impl(Block3, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Block3, val : (fn(self : &Self) -> i32)(i32(2)));
+Block4 :: struct(k : i32);
+impl(Block4, go : (fn(self : &Self) -> i32)(self.val()));
+impl(Block4, val : (fn(self : &Self) -> i32)(i32(2)));
+impl(Block4, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+Block5 :: struct(k : i32);
+impl(Block5, val : (fn(self : &Self) -> i32)(i32(2)));
+impl(Block5, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Block5, go : (fn(self : &Self) -> i32)(self.val()));
+Block6 :: struct(k : i32);
+impl(Block6, val : (fn(self : &Self) -> i32)(i32(2)));
+impl(Block6, go : (fn(self : &Self) -> i32)(self.val()));
+impl(Block6, Other(val : (fn(self : &Self) -> i32)(i32(1))));
+test("three impls in every order", {
+  assert(Block1(k : i32(0)).go() == i32(2), "Block1");
+  assert(Block2(k : i32(0)).go() == i32(2), "Block2");
+  assert(Block3(k : i32(0)).go() == i32(2), "Block3");
+  assert(Block4(k : i32(0)).go() == i32(2), "Block4");
+  assert(Block5(k : i32(0)).go() == i32(2), "Block5");
+  assert(Block6(k : i32(0)).go() == i32(2), "Block6");
+});
+Lent1 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), Lent1(p), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(p : Origin), Lent1(p), go : (fn(self : &Self) -> i32)(self.val()), by_name : (fn(self : &Self) -> i32)(Self.val(self)), val : (fn(self : &Self) -> i32)(i32(2)));
+Lent2 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), Lent2(p), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(p : Origin), Lent2(p), go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)), by_name : (fn(self : &Self) -> i32)(Self.val(self)));
+Lent3 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), Lent3(p), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(p : Origin), Lent3(p), by_name : (fn(self : &Self) -> i32)(Self.val(self)), go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)));
+Lent4 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), Lent4(p), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(p : Origin), Lent4(p), by_name : (fn(self : &Self) -> i32)(Self.val(self)), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()));
+Lent5 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), Lent5(p), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(p : Origin), Lent5(p), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()), by_name : (fn(self : &Self) -> i32)(Self.val(self)));
+Lent6 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), Lent6(p), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(p : Origin), Lent6(p), val : (fn(self : &Self) -> i32)(i32(2)), by_name : (fn(self : &Self) -> i32)(Self.val(self)), go : (fn(self : &Self) -> i32)(self.val()));
+test("an impl for every origin", {
+  x := i32(0);
+  assert(Lent1(x)(r : &x).go() == i32(2), "Lent1");
+  assert(Lent1(x)(r : &x).by_name() == i32(2), "Lent1");
+  assert(Lent2(x)(r : &x).go() == i32(2), "Lent2");
+  assert(Lent2(x)(r : &x).by_name() == i32(2), "Lent2");
+  assert(Lent3(x)(r : &x).go() == i32(2), "Lent3");
+  assert(Lent3(x)(r : &x).by_name() == i32(2), "Lent3");
+  assert(Lent4(x)(r : &x).go() == i32(2), "Lent4");
+  assert(Lent4(x)(r : &x).by_name() == i32(2), "Lent4");
+  assert(Lent5(x)(r : &x).go() == i32(2), "Lent5");
+  assert(Lent5(x)(r : &x).by_name() == i32(2), "Lent5");
+  assert(Lent6(x)(r : &x).go() == i32(2), "Lent6");
+  assert(Lent6(x)(r : &x).by_name() == i32(2), "Lent6");
+});
+Of1 :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+impl(generic(X : Type), Of1(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(X : Type), Of1(X), go : (fn(self : &Self) -> i32)(self.val()), by_name : (fn(self : &Self) -> i32)(Self.val(self)), val : (fn(self : &Self) -> i32)(i32(2)));
+Of2 :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+impl(generic(X : Type), Of2(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(X : Type), Of2(X), go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)), by_name : (fn(self : &Self) -> i32)(Self.val(self)));
+Of3 :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+impl(generic(X : Type), Of3(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(X : Type), Of3(X), by_name : (fn(self : &Self) -> i32)(Self.val(self)), go : (fn(self : &Self) -> i32)(self.val()), val : (fn(self : &Self) -> i32)(i32(2)));
+Of4 :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+impl(generic(X : Type), Of4(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(X : Type), Of4(X), by_name : (fn(self : &Self) -> i32)(Self.val(self)), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()));
+Of5 :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+impl(generic(X : Type), Of5(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(X : Type), Of5(X), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(self.val()), by_name : (fn(self : &Self) -> i32)(Self.val(self)));
+Of6 :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+impl(generic(X : Type), Of6(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(X : Type), Of6(X), val : (fn(self : &Self) -> i32)(i32(2)), by_name : (fn(self : &Self) -> i32)(Self.val(self)), go : (fn(self : &Self) -> i32)(self.val()));
+test("an impl for every type", {
+  assert(Of1(i32)(k : i32(0)).go() == i32(2), "Of1");
+  assert(Of1(i32)(k : i32(0)).by_name() == i32(2), "Of1");
+  assert(Of2(i32)(k : i32(0)).go() == i32(2), "Of2");
+  assert(Of2(i32)(k : i32(0)).by_name() == i32(2), "Of2");
+  assert(Of3(i32)(k : i32(0)).go() == i32(2), "Of3");
+  assert(Of3(i32)(k : i32(0)).by_name() == i32(2), "Of3");
+  assert(Of4(i32)(k : i32(0)).go() == i32(2), "Of4");
+  assert(Of4(i32)(k : i32(0)).by_name() == i32(2), "Of4");
+  assert(Of5(i32)(k : i32(0)).go() == i32(2), "Of5");
+  assert(Of5(i32)(k : i32(0)).by_name() == i32(2), "Of5");
+  assert(Of6(i32)(k : i32(0)).go() == i32(2), "Of6");
+  assert(Of6(i32)(k : i32(0)).by_name() == i32(2), "Of6");
+});
+Named :: (fn(comptime(X) : Type) -> comptime(Type))(struct(k : X));
+Second :: trait(val : (fn(self : &Self) -> i32));
+impl(generic(X : Type), Named(X), Other(val : (fn(self : &Self) -> i32)(i32(1))));
+impl(Named(i32), val : (fn(self : &Self) -> i32)(i32(2)), go : (fn(self : &Self) -> i32)(Self.val(self)));
+impl(Named(u8), Second(val : (fn(self : &Self) -> i32)(i32(3))));
+impl(Named(u8), go : (fn(self : &Self) -> i32)(Self.val(self)));
+test("a call through the type's name reaches what the call on a value does", {
+  own := Named(i32)(k : i32(0));
+  assert(own.val() == i32(2), "the type's own");
+  assert(Named(i32).val(&own) == i32(2), "the type's own, by name");
+  assert(own.go() == i32(2), "the type's own, by Self");
+  of_trait := Named(u8)(k : u8(0));
+  assert(of_trait.val() == i32(3), "the trait's");
+  assert(Named(u8).val(&of_trait) == i32(3), "the trait's, by name");
+  assert(of_trait.go() == i32(3), "the trait's, by Self");
+  method := Named(i32).val;
+  assert(method(&own) == i32(2), "a method taken as a value");
+});

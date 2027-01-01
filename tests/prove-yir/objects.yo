@@ -1,0 +1,38 @@
+// A macro and a global of C's have the type that the Yo text gives them, and one
+// value: `SUM % 10` is the remainder of the sum, and `seven` is shifted as the
+// `u64` that it is declared to be. By a reader who had only the rules. The
+// checks are true only when the C says so; a program that fails at a proved one
+// is a fault of the printer. To run it:
+// `yo compile tests/prove-yir/objects.yo --cflags -Itests/prove-yir`. The marks are
+// those of straight.yo; `main` runs one program, by its number, and none may stop.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+Flag :: struct(b : bool, n : i32);
+c_include("\"objects.h\"", SUM : i32, TWO : bool, seven : u64, Flag : Type, flag : (fn() -> Flag));
+shifted :: (fn(a : Array(u8, usize(4))) -> u8)(a(usize((seven << u64(32)) & u64(255))));
+remainder :: (fn(ensures(r < i32(10))) -> (r : i32))(SUM % i32(10));
+truth :: (fn() -> unit)({
+  assert(TWO <= true, "a bool is at most true");
+});
+field :: (fn() -> unit)({
+  f := unsafe(flag());
+  b := f.b;
+  assert((b == true) || (b == false), "a bool is one of two");
+});
+field_twice :: (fn() -> unit)({
+  f := unsafe(flag());
+  assert((f.b == true) || (f.b == false), "a bool is one of two"); // open
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  cond(
+    (which == "0") => println(`${shifted([u8(1), u8(2), u8(3), u8(4)])}`),
+    (which == "1") => println(`${remainder()}`),
+    (which == "2") => truth(),
+    (which == "3") => field(),
+    true => field_twice()
+  );
+});
+export(main);

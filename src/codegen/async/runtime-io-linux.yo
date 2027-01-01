@@ -2675,6 +2675,11 @@ static void __yo_epoll_write_op(__yo_io_future_t* future, int32_t fd, const void
   future->cancel_fn = __yo_epoll_cancel;
 }
 
+// What an abandoned operation that opened a descriptor does with it.
+static void __yo_io_discard_fd(int32_t fd) {
+  close(fd);
+}
+
 static void __yo_inline_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
   int r = openat(dirfd, path, flags, (mode_t)mode);
   __yo_io_op_complete(future, (r < 0) ? -errno : r);
@@ -3428,6 +3433,7 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
 
 // Start an async openat in the caller's operation, which completes with the fd or error
 static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
   if (__yo_backend == __YO_BACKEND_EPOLL) {
     __yo_inline_openat_op(future, dirfd, path, flags, mode);
@@ -3647,6 +3653,7 @@ static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_
 
 // Async socket - create socket
 static void __yo_async_socket_op(__yo_io_future_t* future, int32_t domain, int32_t type, int32_t protocol) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
   
   // Nonblocking, matching the macOS backend and every would-block fast path
@@ -3687,6 +3694,7 @@ static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32
 
 // Async accept - accept incoming connection (using io_uring)
 static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void* addr, uint32_t* addrlen) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
   if (__yo_backend == __YO_BACKEND_EPOLL) {
     __yo_epoll_accept_op(future, sockfd, addr, addrlen);

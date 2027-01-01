@@ -3,6 +3,7 @@
 /// words that moved with the executable are recorded, and any other difference is
 /// refused. Whether an image gives the same C as none needs a compiler that
 /// writes its own tables: `scripts/check-std-image.sh`, in CI's stage-3 job.
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { join_images } :: import("../../src/std-image.yo");
 { PaddingRows, ROW_RECORD, ROW_ENUM, STEP_GAP, STEP_LIST } :: import("../../src/image-padding.yo");
 { String } :: import("std/string");
@@ -10,12 +11,13 @@
 { Path } :: import("std/path");
 { read, write } :: import("std/fs/file");
 { temp_dir } :: import("std/env");
+{ platform, Platform } :: import("std/process");
 { assert } :: import("std/assert");
-/// The place in the file of the one variable, of the heap (a page of every target)
+/// The place in the file of the one variable, of the heap (at the first page of the target)
 /// and of the one block of 64 bytes in it: the first of the slab in the region's
 /// third 64 KB.
 _VARIABLE :: usize(80);
-_HEAP :: usize(16384);
+_HEAP :: cond((platform == Platform.Windows) => usize(65536), true => usize(16384));
 _BLOCK :: (_HEAP + usize(131072 + 16));
 _BLOCK_ADDRESS :: u64(0x200000000000 + 131072 + 16);
 /// The bytes of an image with one variable, `variable`, and one block, `block`,

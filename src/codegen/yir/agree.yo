@@ -1,0 +1,398 @@
+//! Where a lowered body puts a value into a place of another type.
+//!
+//! The C compiler finds such a fault when the two types have two names in C and
+//! are no numbers. LLVM IR has one type for every pointer, so there the program
+//! would be built, and wrong. Both printers ask here, before they write the body.
+//!
+//! The types are the evaluator's, and rule V4 of the form
+//! (`src/yir/validate.yo`) has compared them already by what the evaluator says
+//! is one type. Here the identity of a type is its C name, which is what the
+//! program is made of: two recursive structs of one shape are two. And a call is
+//! compared with the signature of the function that is really called, which may
+//! not be the one the call was typed by.
+//!
+//! Numbers, `bool` and `char` agree with nothing but themselves: a conversion
+//! is a `cast` of the body. A raw pointer agrees with one to `void`, and
+//! nothing agrees with a type that hides what it holds (`Impl(...)`, a closure
+//! trait, a future), so that one is let pass.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TypeValue, SharedList, t_reference } :: import("../../types/definitions.yo");
+{ can_optimize_as_nullable_pointer, enum_decls_differ, is_comptime_string_type, is_dyn_type, is_function_type, is_void_type } :: import("../../types/guards.yo");
+{ t_str } :: import("../../types/creators.yo");
+{ is_gen_struct_type } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ AggregateKind, Body, Callee, CastKind, FnRef, Operand, OperandList, PrimOp, Rvalue, StmtId, linkage_is_extern, rvalue_operands, stmt_token } :: import("../../yir/body.yo");
+{ step_base, part_type, place_type, operand_type, callee_sig, sig_params, sig_result } :: import("../../yir/place-type.yo");
+{ has_no_bytes } :: import("./core.yo");
+{ pointee_of } :: import("./constants.yo");
+{ CNames, CSymbol } :: import("./names.yo");
+/// Two types that one value has: at the statement of `at`, `what` says where.
+Disagreement :: struct(at : Token, what : String);
+derive(Disagreement, Clone);
+/// `ty` as a value has it when the program runs: a string known while compiling
+/// is a `&str`.
+_at_run_time :: (fn(ty : &TypeValue, ensures(!is_comptime_string_type(&base))) -> (base : TypeValue))({
+  base := step_base(ty);
+  if(is_comptime_string_type(&base), t_reference(&t_str(), false), base)
+});
+/// `ty` hides what it holds.
+_hides :: (fn(ty : &TypeValue, ensures(!hides || !is_dyn_type(ty))) -> (hides : bool))(
+  is_gen_struct_type(ty) || match(ty, Rc(.SomeT({ id : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, Rc(.FutureTraitT({ base_name : _ })) => true, Rc(.TraitT({ name : _ })) => true, Rc(.TypeAppT(..)) => true, _ => false)
+);
+/// `ty` is made of other types and has no name of its own: only one made the
+/// same way is the same type.
+_is_made :: (fn(ty : &TypeValue, ensures(!made || !is_dyn_type(ty))) -> (made : bool))(
+  match(ty, Rc(.Reference(..)) => true, Rc(.Pointer(_)) => true, Rc(.SliceT(_)) => true, Rc(.Array(..)) => true, Rc(.Tuple(..)) => true, Rc(.Func({ result : _ })) => true, _ => false)
+);
+/// `ty` has a declaration of its own in C, which asking for its name may write.
+/// An enum that is a pointer in C has none: its name is that of what it points
+/// to, and costs less than its key.
+_is_declared :: (fn(ty : &TypeValue, ensures(!declared || !_is_made(ty))) -> (declared : bool))(
+  match(ty, Rc(.Struct({ id : _ })) => true, Rc(.Union(..)) => true, Rc(.EnumT({ id : _ })) => can_optimize_as_nullable_pointer(ty).is_none(), _ => false)
+);
+/// What two types that are typedefs of what they hold are compared by: the one
+/// field of two instances of one newtype (`Box(T)` over `F` and over the capture
+/// record that `F` hides are one pointer), and the pointer that two instances of
+/// one enum are (`Option(Box(T))`). `.None` for any other pair, whose names say
+/// all.
+_held_by :: (fn(pair : &Tuple(TypeValue, TypeValue), ensures(held.is_none() || !is_dyn_type(&pair.0))) -> (held : Option(Tuple(TypeValue, TypeValue))))(
+  match(
+    pair,
+    (Rc(.Struct({ is_newtype : true, constructor_func_id : h_ctor, field_types : hs })), Rc(.Struct({ is_newtype : true, constructor_func_id : w_ctor, field_types : ws }))) => if(
+      h_ctor.is_empty() || (h_ctor.* != w_ctor.*),
+      .None,
+      match(hs.get(usize(0)), .Some(h) => match(ws.get(usize(0)), .Some(w) => .Some((h, w)), .None => .None), .None => .None)
+    ),
+    (Rc(.EnumT({ id : h_id })), Rc(.EnumT({ id : w_id }))) => if(
+      enum_decls_differ(h_id, w_id),
+      .None,
+      match(can_optimize_as_nullable_pointer(&pair.0), .Some(h) => match(can_optimize_as_nullable_pointer(&pair.1), .Some(w) => .Some((h, w)), .None => .None), .None => .None)
+    ),
+    _ => .None
+  )
+);
+/// Whether the types of `have` are those of `want`, in order.
+_all_agree :: (fn(n : &mut Dyn(CNames), have : &ArrayList(TypeValue), want : &ArrayList(TypeValue), depth : u32, ensures(!agree || (have.len() == want.len()))) -> (agree : bool))({
+  if(have.len() != want.len(), {
+    return(false);
+  });
+  for(have.indices(), i => {
+    if(!_agree_at(n, &have(i), &want(i), depth), {
+      return(false);
+    });
+  });
+  true
+});
+/// A place of type `want` takes a value of type `have`. Two recursive newtypes
+/// may never come to a name of their own: past a hundred steps the two are not
+/// one.
+_agree_at :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, depth : u32, ensures(agrees || !Rc.ptr_eq(have, want))) -> (agrees : bool))({
+  if(Rc.ptr_eq(have, want), {
+    return(true);
+  });
+  h := _at_run_time(have);
+  w := _at_run_time(want);
+  if(Rc.ptr_eq(&h, &w) || _hides(&h) || _hides(&w), {
+    return(true);
+  });
+  pair := (Rc.clone(h), Rc.clone(w));
+  match(
+    &pair,
+    (Rc(.Reference(hp, h_mut, _)), Rc(.Reference(wp, w_mut, _))) => ((h_mut.* || !w_mut.*) && recur(n, hp, wp, depth + u32(1))),
+    (Rc(.Pointer(hp)), Rc(.Pointer(wp))) => (is_void_type(&step_base(hp)) || is_void_type(&step_base(wp)) || recur(n, hp, wp, depth + u32(1))),
+    (Rc(.SliceT(he)), Rc(.SliceT(we))) => recur(n, he, we, depth + u32(1)),
+    (Rc(.Array(he, h_len, h_var)), Rc(.Array(we, w_len, w_var))) => (((h_len.* == w_len.*) || !h_var.is_empty() || !w_var.is_empty()) && recur(n, he, we, depth + u32(1))),
+    (Rc(.Tuple(_, hs)), Rc(.Tuple(_, ws))) => _all_agree(n, &hs.*.*.items, &ws.*.*.items, depth + u32(1)),
+    (Rc(.Func({ result : hr })), Rc(.Func({ result : wr }))) => (_all_agree(n, &sig_params(&h), &sig_params(&w), depth + u32(1)) && recur(n, hr, wr, depth + u32(1))),
+    _ => cond(
+      (_is_made(&h) || _is_made(&w)) => false,
+      (has_no_bytes(&h) && has_no_bytes(&w)) => true,
+      // Two types of one key have one name. It is not asked for: naming a type
+      // that no C of the program uses declares it, without the types it holds.
+      (_is_declared(&h) && (type_key(&h) == type_key(&w))) => true,
+      (n.type_c_name(&h) == n.type_c_name(&w)) => true,
+      (depth > u32(100)) => false,
+      true => match(_held_by(&pair), .Some((hf, wf)) => recur(n, &hf, &wf, depth + u32(1)), .None => false)
+    )
+  )
+});
+/// `_agree_at` from the two types themselves.
+_agrees :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(agrees || !Rc.ptr_eq(have, want))) -> (agrees : bool))(_agree_at(n, have, want, u32(0)));
+/// A parameter of type `want` takes an argument of type `have`. The two sides
+/// of a call may differ by the reference around the value (a `Self` that is
+/// `&T`): what passes is then the value (`CParam.by_ref`).
+_passes :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(passes || !Rc.ptr_eq(have, want))) -> (passes : bool))({
+  pair := (_at_run_time(have), _at_run_time(want));
+  match(
+    &pair,
+    (Rc(.Reference(..)), Rc(.Reference(..))) => _agrees(n, have, want),
+    (Rc(.Reference(held, _, _)), _) => _agrees(n, held, want),
+    (_, Rc(.Reference(held, _, _))) => _agrees(n, have, held),
+    _ => _agrees(n, have, want)
+  )
+});
+/// What is said of a value of type `have` where `place` has the type `want`.
+_said :: (fn(n : &mut Dyn(CNames), have : &TypeValue, place : &String, want : &TypeValue, ensures(said.contains(place.as_str()))) -> (said : String))({
+  h := type_to_string_for_message(have);
+  w := type_to_string_for_message(want);
+  if(h != w, {
+    return(`a value of type ${h} is where ${place.*} has type ${w}`);
+  });
+  // Two types of one name: the names in C tell them apart.
+  `a value of type ${h} is where ${place.*} has another type of that name (${n.type_c_name(have)} and ${n.type_c_name(want)} in C)`
+});
+_shared :: (fn(list : &SharedList(TypeValue), ensures(types.len() == list.len())) -> (types : ArrayList(TypeValue)))(list.*.*.items.clone());
+/// The types of the parts that a value of type `ty` made by `kind` has, one for
+/// all where they are the elements of an array; `.None` for a value whose operand
+/// is no part of it.
+_parts_of :: (fn(kind : AggregateKind, ty : &TypeValue, ensures((kind != AggregateKind.FutureOf) || parts.is_none())) -> (parts : Option(ArrayList(TypeValue))))(
+  match(
+    &step_base(ty),
+    Rc(.EnumT({ variant_fields })) => match(kind, .Variant(v) => variant_fields.get(usize(v)).map(fields => _shared(&fields)), _ => .None),
+    Rc(.Union(_, _, fields)) => match(kind, .Union(i) => fields.get(usize(i)).map(field => ArrayList(TypeValue).from([field,])), _ => .None),
+    Rc(.Struct({ field_types })) => if(kind == AggregateKind.FutureOf, .None, .Some(_shared(field_types))),
+    Rc(.Tuple(_, fields)) => .Some(_shared(fields)),
+    Rc(.Array(element, _, _)) => .Some(ArrayList(TypeValue).from([Rc.clone(element),])),
+    _ => .None
+  )
+);
+/// What is wrong with the parts `have` of a value of type `ty`.
+_in_parts :: (fn(n : &mut Dyn(CNames), kind : AggregateKind, ty : &TypeValue, have : &ArrayList(TypeValue), ensures(said.is_none() || !have.is_empty())) -> (said : Option(String)))({
+  parts := match(_parts_of(kind, ty), .Some(found) => found, .None => return(.None));
+  for(have.indices(), i => {
+    k := if(parts.len() == usize(1), usize(0), i);
+    if((k < parts.len()) && !_agrees(n, &have(i), &parts(k)), {
+      return(.Some(_said(n, &have(i), &`part ${i} of ${type_to_string_for_message(ty)}`, &parts(k))));
+    });
+  });
+  .None
+});
+/// The function that `f` is in the program, `.None` for one that is not the
+/// program's own.
+_symbol_of :: (fn(n : &mut Dyn(CNames), f : &FnRef, ensures(symbol.is_none() || !linkage_is_extern(&f.linkage))) -> (symbol : Option(CSymbol)))(
+  if(linkage_is_extern(&f.linkage), .None, n.fn_symbol(&match(&f.instance, .Some(id) => id.clone(), .None => f.def.clone())))
+);
+/// What is wrong with the function `f` as a value of its own type.
+_in_function :: (fn(n : &mut Dyn(CNames), f : &FnRef, ensures(said.is_none() || !linkage_is_extern(&f.linkage))) -> (said : Option(String)))({
+  symbol := match(_symbol_of(n, f), .Some(found) => found, .None => return(.None));
+  have := sig_params(&symbol.sig);
+  want := sig_params(&f.sig);
+  for(want.indices(), i => {
+    if((i < have.len()) && !_passes(n, &want(i), &have(i)), {
+      return(.Some(_said(n, &want(i), &`parameter ${i} of the function ${f.name}`, &have(i))));
+    });
+  });
+  .None
+});
+/// The operands of `args` and their types; one without a type is an error of
+/// the form.
+_types_of :: (fn(body : &Body, args : OperandList, ensures(types.len() <= usize(args.count))) -> (types : ArrayList(TypeValue)))({
+  mut(types) := ArrayList(TypeValue).new();
+  for(args.first .. (args.first + args.count), i => {
+    match(operand_type(body, body.operands(usize(i))), .Ok(ty) => types.push(ty), .Err(_) => return(types));
+  });
+  types
+});
+/// What is wrong with a call whose result goes to a place of type `into`.
+_in_call :: (fn(n : &mut Dyn(CNames), body : &Body, callee : &Callee, args : OperandList, into : &Option(TypeValue), ensures(said.is_none() || (body.stmts.len() > usize(0)))) -> (said : Option(String)))({
+  (mut(name) : String) = String.from("the callee");
+  (mut(symbol) : Option(CSymbol)) = .None;
+  mut(have) := ArrayList(TypeValue).new();
+  match(
+    callee,
+    .Direct(f) => {
+      row := body.fns.index(usize(f.*));
+      name = row.name.clone();
+      symbol = _symbol_of(n, row);
+    },
+    .Dyn(_, recv) => match(operand_type(body, recv.*), .Ok(ty) => have.push(ty), .Err(_) => return(.None)),
+    .Closure(_, recv, _, _) => match(
+      operand_type(body, recv.*),
+      .Ok(ty) => {
+        held := step_base(&ty);
+        record := match(&held, Rc(.Reference(to, _, _)) => step_base(to), _ => Rc.clone(held));
+        if(!is_dyn_type(&record) && !is_function_type(&record), {
+          symbol = n.closure_symbol(&record);
+        });
+      },
+      .Err(_) => return(.None)
+    ),
+    .Indirect(..) => (),
+    .Runtime(..) => ()
+  );
+  sig := match(&symbol, .Some(found) => Rc.clone(found.sig), .None => match(callee_sig(body, callee), .Ok(found) => found, .Err(_) => return(.None)));
+  for(_types_of(body, args), ty => have.push(ty));
+  want := sig_params(&sig);
+  for(want.indices(), i => {
+    if((i < have.len()) && !_passes(n, &have(i), &want(i)), {
+      return(.Some(_said(n, &have(i), &`parameter ${i} of ${name}`, &want(i))));
+    });
+  });
+  // The future that a call returns is the one its body says.
+  if(match(&symbol, .Some(found) => found.future.is_some(), .None => false), {
+    return(.None);
+  });
+  match(
+    into,
+    .Some(place) => match(
+      sig_result(&sig),
+      .Some(result) => if(_agrees(n, &result, place), .None, .Some(_said(n, &result, &`the place for the result of ${name}`, place))),
+      .None => .None
+    ),
+    .None => .None
+  )
+});
+/// What is wrong with the operator `op` over operands of the types `have`, whose
+/// result has the type `ty`. What the operands of each may be is rule V4's.
+_in_prim :: (fn(n : &mut Dyn(CNames), op : PrimOp, ty : &TypeValue, have : &ArrayList(TypeValue), ensures(said.is_none() || !have.is_empty())) -> (said : Option(String)))({
+  (one_type, keeps_it) := match(
+    op,
+    (.Add | .Sub | .Mul | .Div | .Rem | .BitAnd | .BitOr | .BitXor) => (true, true),
+    (.AddFits | .SubFits | .MulFits | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .PtrDiff) => (true, false),
+    (.Neg | .BitNot | .Not | .Shl | .Shr | .PtrAdd | .PtrSub) => (false, true),
+    (.DataPtr | .FatFromParts | .SizeOfVal | .AlignOfVal | .DynTypeId | .Zeroed) => (false, false)
+  );
+  cond(
+    have.is_empty() => .None,
+    (one_type && (have.len() == usize(2)) && !_agrees(n, &have(usize(1)), &have(usize(0)))) => .Some(_said(n, &have(usize(1)), &String.from("the other operand of the operator"), &have(usize(0)))),
+    (keeps_it && !_agrees(n, &have(usize(0)), ty)) => .Some(_said(n, &have(usize(0)), &String.from("the result of the operator"), ty)),
+    true => .None
+  )
+});
+/// What is wrong with the conversion `kind` from `have` to `want`.
+_in_cast :: (fn(n : &mut Dyn(CNames), kind : CastKind, have : &TypeValue, want : &TypeValue, ensures(said.is_none() || (kind == CastKind.RefToPtr) || (kind == CastKind.Unsize))) -> (said : Option(String)))({
+  pair := (step_base(have), step_base(want));
+  right := match(
+    &pair,
+    (Rc(.Reference(from, _, _)), Rc(.Pointer(to))) => ((kind != CastKind.RefToPtr) || is_void_type(&step_base(to)) || _agrees(n, from, to)),
+    (Rc(.Reference(from, _, _)), Rc(.Reference(to, _, _))) => ((kind != CastKind.Unsize) || match(&step_base(from), Rc(.Array(given, _, _)) => match(&step_base(to), Rc(.SliceT(held)) => _agrees(n, given, held), _ => true), _ => true)),
+    _ => true
+  );
+  if(right, .None, .Some(_said(n, have, &String.from("the result of the conversion"), want)))
+});
+/// What is wrong with a new reference to a place of type `held`, which goes to
+/// one of type `into`.
+_in_reference :: (fn(n : &mut Dyn(CNames), held : &TypeValue, into : &TypeValue, ensures(said.is_none() || !_hides(&step_base(into)))) -> (said : Option(String)))(
+  match(
+    &pointee_of(into),
+    .Some(to) => if(is_void_type(&step_base(to)) || _agrees(n, held, to), .None, .Some(_said(n, held, &String.from("what the reference leads to"), to))),
+    .None => if(_hides(&step_base(into)), .None, .Some(_said(n, held, &String.from("the place for a reference to it"), into)))
+  )
+);
+/// What is wrong with the value `rv`, which goes to a place of type `into`.
+_in_rvalue :: (fn(n : &mut Dyn(CNames), body : &Body, rv : &Rvalue, into : &Option(TypeValue), ensures(said.is_none() || (body.stmts.len() > usize(0)))) -> (said : Option(String)))({
+  // A value by its own type, for a kind that has one, and what is wrong inside.
+  (own, inside) := match(
+    rv,
+    .Use(operand) => (operand_type(body, operand.*).ok(), Option(String).None),
+    .Call(callee, args) => return(_in_call(n, body, callee, args.*, into)),
+    // A record that fills a slot which hides its type has the literal's.
+    .Aggregate(kind, ty, operands) => (if(kind.* == AggregateKind.FutureOf, .None, .Some(Rc.clone(ty))), _in_parts(n, kind.*, ty, &_types_of(body, operands.*))),
+    .Prim(op, ty, operands) => (.Some(Rc.clone(ty)), _in_prim(n, op.*, ty, &_types_of(body, operands.*))),
+    .Cast(kind, operand, ty) => (.Some(Rc.clone(ty)), match(operand_type(body, operand.*), .Ok(from) => _in_cast(n, kind.*, &from, ty), .Err(_) => .None)),
+    (.Ref(_, at, _) | .AddrOf(at)) => return(match(into, .Some(place) => match(place_type(body, at.*), .Ok(held) => _in_reference(n, &held, place), .Err(_) => .None), .None => .None)),
+    (.Discriminant(_) | .Len(_) | .Opaque(..)) => (.None, .None)
+  );
+  if(inside.is_some(), {
+    return(inside);
+  });
+  match(
+    &own,
+    .Some(have) => match(into, .Some(want) => if(_agrees(n, have, want), .None, .Some(_said(n, have, &String.from("the place it goes to"), want))), .None => .None),
+    .None => .None
+  )
+});
+/// What is wrong with statement `s`.
+_in_stmt :: (fn(n : &mut Dyn(CNames), body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(said.is_none() || match(&body.stmts(usize(s)), .Assign(..) => true, _ => false))) -> (said : Option(String)))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, rv) => {
+      into := match(dest, .Some(at) => place_type(body, at.*).ok(), .None => .None);
+      said := _in_rvalue(n, body, rv, &into);
+      if(said.is_some(), {
+        return(said);
+      });
+      mut(operands) := ArrayList(Operand).new();
+      rvalue_operands(body, rv, &mut operands);
+      for(
+        &operands,
+        o => match(
+          o.*,
+          .Func(f) => {
+            wrong := _in_function(n, body.fns.index(usize(f)));
+            if(wrong.is_some(), {
+              return(wrong);
+            });
+          },
+          _ => ()
+        )
+      );
+      .None
+    },
+    _ => .None
+  )
+);
+/// What is wrong with the address of a part of type `held`, written as a value of
+/// type `into`. The whole of an array may be seen as a slice of it.
+_in_address :: (fn(n : &mut Dyn(CNames), held : &TypeValue, into : &TypeValue, ensures(said.is_none() || !_hides(&step_base(into)))) -> (said : Option(String)))({
+  to := match(pointee_of(into), .Some(pointee) => step_base(&pointee), .None => return(_in_reference(n, held, into)));
+  pair := (step_base(held), to);
+  match(
+    &pair,
+    (Rc(.Array(given, _, _)), Rc(.SliceT(element))) => if(_agrees(n, given, element), .None, .Some(_said(n, given, &String.from("an element of the slice"), element))),
+    _ => _in_reference(n, held, into)
+  )
+});
+/// What is wrong with the values that the body writes out as data.
+_in_data :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(said.is_none() || (body.data.len() > usize(0)))) -> (said : Option(String)))({
+  for(&body.data, row => {
+    said := match(
+      &row.kind,
+      .Parts(kind, parts) => {
+        mut(have) := ArrayList(TypeValue).new();
+        for(parts.first .. (parts.first + parts.count), i => have.push(Rc.clone(body.data(usize(body.data_items(usize(i)))).ty)));
+        _in_parts(n, kind.*, &row.ty, &have)
+      },
+      .Func(f) => _in_function(n, body.fns.index(usize(f.*))),
+      .Address(object, path) => {
+        (mut(part) : Option(TypeValue)) = pointee_of(&body.statics(usize(object.*)).ty);
+        for(path, i => {
+          part = match(&part, .Some(whole) => part_type(whole, i.*), .None => .None);
+        });
+        match(&part, .Some(have) => _in_address(n, have, &row.ty), .None => .None)
+      },
+      _ => .None
+    );
+    if(said.is_some(), {
+      return(said);
+    });
+  });
+  .None
+});
+/// What is wrong with the body as the function of type `sig`: the prototype is
+/// written from that type, and the body reads its parameters by their locals.
+_in_signature :: (fn(n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, ensures(said.is_none() || is_function_type(sig))) -> (said : Option(String)))({
+  params := sig_params(sig);
+  for(params.indices(), i => {
+    if(i < body.signature.params.len(), {
+      held := Rc.clone(body.locals(usize(body.signature.params(i))).ty);
+      if(!_passes(n, &params(i), &held), {
+        return(.Some(_said(n, &params(i), &`parameter ${i} of the body`, &held)));
+      });
+    });
+  });
+  .None
+});
+/// Every place of `body` that gets a value of another type; `sig` is the type
+/// of the function that the body is, `.None` for a step or an initializer.
+disagreements_in :: (fn(n : &mut Dyn(CNames), body : &Body, sig : Option(TypeValue), ensures(found.len() <= (body.stmts.len() + usize(2)))) -> (found : ArrayList(Disagreement)))({
+  mut(found) := ArrayList(Disagreement).new();
+  outside := match(&sig, .Some(ty) => _in_signature(n, body, ty), .None => .None);
+  for(&ArrayList(Option(String)).from([outside, _in_data(n, body)]), said => match(said, .Some(what) => found.push(Disagreement(at : body.key.at.clone(), what : what.clone())), .None => ()));
+  for(body.stmts.indices(), s => match(_in_stmt(n, body, u32(s)), .Some(what) => found.push(Disagreement(at : stmt_token(body, u32(s)), what : what)), .None => ()));
+  found
+});
+export(Disagreement, disagreements_in);

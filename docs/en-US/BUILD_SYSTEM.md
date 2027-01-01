@@ -132,7 +132,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
 | `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
-Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time.
+Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time. Windows looks for a library beside the program, so `yo build` puts a copy of each linked `.dll` into `yo-out/<target>/bin/`.
 
 ### `TestSuite`
 
@@ -707,7 +707,8 @@ cond(
 );
 ```
 
-When cross-compiling, `platform` and `arch` return the **target** platform, not the host.
+When cross-compiling, `platform` and `arch` return the **target** platform, not the host. In `build.yo` itself they are the host's: the
+build file runs there, whatever `--target` says.
 
 ## `yo build` Reference
 

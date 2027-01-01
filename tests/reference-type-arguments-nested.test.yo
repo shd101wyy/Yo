@@ -1,0 +1,418 @@
+// A generic body at `T := & &U`, a blanket impl over a bare `T` and an
+// `Impl(Tr)` parameter given a reference: each position holds one of the two
+// references where the program does. `tests/reference-type-arguments.test.yo`
+// has the positions at one reference.
+{ assert, assert_eq } :: import("std/assert");
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
+_hold :: (fn(generic(T : Type), v : T, n : i32) -> H(T))(H(T)(v : v, n : n));
+_field :: (fn(generic(T : Type), x : H(T)) -> T)(x.v);
+_through :: (fn(generic(T : Type), x : &H(T), where(T <: Copy)) -> T)(x.v);
+_named :: (fn(generic(T : Type), x : H(T)) -> T)({
+  y := x.v;
+  y
+});
+_early :: (fn(generic(T : Type), x : H(T)) -> T)({
+  return(x.v);
+});
+_arm :: (fn(generic(T : Type), x : H(T), o : T) -> T)(cond((x.n == i32(1)) => x.v, true => o));
+_case :: (fn(generic(T : Type), x : H(T), o : T) -> T)(match(x.n, 1 => x.v, _ => o));
+_pair :: (fn(generic(T : Type), x : H(T)) -> Tuple(T, i32))((x.v, x.n));
+_lent :: (fn(generic(T : Type), x : &H(T)) -> &T)(&x.v);
+_first :: (fn(generic(T : Type), v : T, x : H(T)) -> T)(v);
+test("a field typed by the type parameter, at two references", {
+  s := String.from("one");
+  t := String.from("two");
+  r := &s;
+  q := &t;
+  assert_eq(_field(_hold(&r, i32(1))).*.*.as_str(), "one", "the body");
+  x := _hold(&r, i32(1));
+  assert_eq(_through(&x).*.*.as_str(), "one", "through a borrow");
+  assert_eq(_named(_hold(&r, i32(1))).*.*.as_str(), "one", "named first");
+  assert_eq(_early(_hold(&r, i32(1))).*.*.as_str(), "one", "a return");
+  assert_eq(_arm(_hold(&r, i32(1)), &q).*.*.as_str(), "one", "an arm of a cond");
+  assert_eq(_arm(_hold(&r, i32(2)), &q).*.*.as_str(), "two", "the other arm");
+  assert_eq(_case(_hold(&r, i32(1)), &q).*.*.as_str(), "one", "an arm of a match");
+  assert_eq(_case(_hold(&r, i32(2)), &q).*.*.as_str(), "two", "its other arm");
+  assert_eq(_pair(_hold(&r, i32(1))).0.*.*.as_str(), "one", "a tuple");
+  assert_eq(_lent(&x).*.*.*.as_str(), "one", "a lend");
+  assert_eq(_first(&r, H(& &String)(v : &q, n : i32(1))).*.*.as_str(), "one", "before an argument that is built");
+  assert_eq(r.*.as_str(), "one", "the first one");
+});
+test("a field typed by the type parameter, at a & &str", {
+  r := "lit";
+  q := "other";
+  assert_eq(_field(H(& &str)(v : &r, n : i32(1))).*.*.len(), usize(3), "the body");
+  assert_eq(_arm(H(& &str)(v : &r, n : i32(2)), &q).*.*.len(), usize(5), "an arm");
+  x := H(& &str)(v : &r, n : i32(1));
+  assert_eq(_lent(&x).*.*.*.len(), usize(3), "a lend");
+});
+// issues/fixed/2026-12-23-a-generic-function-that-passes-on-a-reference-parameter-lends-its-slot-at-a-reference-instance.md
+_id :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> &(T, p))(x);
+_with :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Tuple(&(T, p), i32))((x, n));
+_on_bound :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Tuple(&(T, p), i32))({
+  t := _with(x, n);
+  t
+});
+_on :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Tuple(&(T, p), i32))(_with(x, n));
+_on_one :: (fn(generic(p : Origin), x : &(&String, p), n : i32) -> Tuple(&(&String, p), i32))(_with(x, n));
+_on_lent :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Tuple(&(T, p), i32))(_with(&x.*, n));
+test("a generic function that passes on its reference parameter", {
+  s := String.from("one");
+  r := &s;
+  assert_eq(_on_bound(&r, i32(1)).0.*.*.as_str(), "one", "bound first");
+  assert_eq(_on(&r, i32(1)).0.*.*.as_str(), "one", "as it is");
+  assert_eq(_on_one(&r, i32(1)).0.*.*.as_str(), "one", "from a function that is not generic over a type");
+  assert_eq(_on_lent(&r, i32(1)).0.*.*.as_str(), "one", "lent again");
+  assert_eq(_id(_id(&r)).*.*.as_str(), "one", "a call in a call");
+  assert_eq(_on(&s, i32(1)).0.*.as_str(), "one", "at a type that is no reference");
+});
+// issues/fixed/2026-11-11-a-bare-blanket-result-self-at-a-reference-type-emits-invalid-c.md
+_Dup :: trait(dup : (fn(self : Self) -> Self), some : (fn(self : Self) -> Option(Self)), pick : (fn(self : Self, other : Self, first : bool) -> Self));
+impl(
+  generic(T : Type),
+  T,
+  _Dup(
+    dup : (fn(self : Self) -> Self)(self),
+    some : (fn(self : Self) -> Option(Self))(.Some(self)),
+    pick : (fn(self : Self, other : Self, first : bool) -> Self)(cond(first => self, true => other))
+  )
+);
+_DupT :: trait(dup_t : (fn(self : Self) -> Self));
+impl(generic(T : Type), T, _DupT(dup_t : (fn(self : T) -> T)(self)));
+_dup_of :: (fn(generic(T : Type), x : T, where(T <: _DupT)) -> T)((T <: _DupT).dup_t(x));
+// At one reference the result of `_dup_of` is refused:
+// issues/2026-11-10-a-generic-function-wrapping-its-by-value-reference-parameter-in-an-option-is-e0923.md
+_dup_read :: (fn(generic(T : Type), x : T, where(T <: (_DupT, _Tagged))) -> i32)({
+  y := (T <: _DupT).dup_t(x);
+  y.tag(i32(1))
+});
+test("`Self` in an impl of a bare type parameter is the parameter, at a reference too", {
+  s := String.from("one");
+  t := String.from("two");
+  r := &s;
+  q := &t;
+  assert_eq(r.dup().*.as_str(), "one", "a result");
+  assert_eq(r.some().unwrap().*.as_str(), "one", "in a variant");
+  assert_eq(r.pick(q, false).*.as_str(), "two", "the second argument");
+  assert_eq(r.dup_t().*.as_str(), "one", "written `T`");
+  assert(_dup_read(r) == i32(2), "through the bound");
+  (lit : &str) = "lit";
+  assert_eq(lit.dup().*.len(), usize(3), "a &str");
+  assert_eq(lit.some().unwrap().*.len(), usize(3), "a &str in a variant");
+  rr := &r;
+  qq := &q;
+  assert_eq(rr.dup().*.*.as_str(), "one", "two references");
+  assert_eq(rr.some().unwrap().*.*.as_str(), "one", "two in a variant");
+  assert_eq(rr.pick(qq, false).*.*.as_str(), "two", "two, the second argument");
+  assert_eq(rr.dup_t().*.*.as_str(), "one", "two, written `T`");
+  assert_eq(_dup_of(rr).*.*.as_str(), "one", "two, through the bound");
+  assert_eq(String.from("own").dup().as_str(), "own", "a value that is moved");
+  assert(i32(5).dup() == i32(5), "a number");
+});
+// A receiver that no binding holds is lent for the statement, as `b.held()` is.
+_Held :: trait(held : (fn(self : Self) -> Self));
+_OfRef :: trait(of_ref : (fn(self : Self) -> usize));
+_Sack :: struct(s : String);
+impl(&_Sack, _OfRef(of_ref : (fn(self : Self) -> usize)(self.s.len())));
+impl(generic(T : Type), where(T <: _OfRef), T, _Held(held : (fn(self : Self) -> Self)(self)));
+_sack :: (fn() -> _Sack)(_Sack(s : String.from("abc")));
+test("a bare blanket that a reference alone satisfies, called on an owner", {
+  b := _sack();
+  assert_eq(b.held().*.s.len(), usize(3), "a name");
+  assert_eq(_sack().held().*.s.len(), usize(3), "a value with no name");
+  comptime_expect_error({
+    x := _sack().held();
+    assert(x.*.s.len() == usize(3), "read after its statement");
+  }, "a temporary that ends with its statement");
+});
+_Tagged :: trait(tag : (fn(self : &Self, n : i32) -> i32));
+impl(generic(T : Type), T, _Tagged(tag : (fn(self : &Self, n : i32) -> i32)(n + i32(1))));
+_tag_of :: (fn(generic(T : Type), x : &T, where(T <: _Tagged)) -> i32)((T <: _Tagged).tag(x, i32(1)));
+test("a member of a bare blanket named through its bound", {
+  s := String.from("one");
+  r := &s;
+  assert(_tag_of(&s) == i32(2), "at an owner");
+  assert(_tag_of(&r) == i32(2), "at a reference");
+  assert(_tag_of(&i32(1)) == i32(2), "at a number");
+});
+// issues/fixed/2026-12-18-a-clone-on-a-reference-value-of-type-ref-ref-u-keeps-both-references.md
+_One :: struct(n : i32);
+derive(_One, Clone);
+_clone_field :: (fn(generic(T : Type), x : &H(T), where(T <: Clone)) -> T)(x.v.clone());
+_clone_named :: (fn(generic(T : Type), x : T, where(T <: Clone)) -> T)((T <: Clone).clone(&x));
+_clone_lent :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)((T <: Clone).clone(x));
+test("clone takes one reference off, and a type parameter's clone none", {
+  a := _One(n : i32(7));
+  r := &a;
+  rr := &r;
+  rrr := &rr;
+  (one : &_One) = rrr.*.clone();
+  assert(one.n == i32(7), "a written deref to a & &");
+  (two : & &_One) = rrr.clone();
+  assert(two.*.n == i32(7), "a name");
+  (own : _One) = rr.*.clone();
+  assert(own.n == i32(7), "a written deref to a &");
+  s := String.from("one");
+  p := &s;
+  h := H(&String)(v : p, n : i32(1));
+  (c : &String) = _clone_field(&h);
+  assert_eq(c.*.as_str(), "one", "a field");
+  k := H(& &String)(v : &p, n : i32(1));
+  (d : & &String) = _clone_field(&k);
+  assert_eq(d.*.*.as_str(), "one", "a field at two references");
+  assert_eq(_clone_field(&H(&str)(v : "lit", n : i32(1))).*.len(), usize(3), "a field at a &str");
+  assert_eq(_clone_field(&H(String)(v : s.clone(), n : i32(1))).as_str(), "one", "a field that owns");
+  assert_eq(_clone_named(p).*.as_str(), "one", "through the bound");
+  assert_eq(_clone_named(&p).*.*.as_str(), "one", "at two references");
+  assert_eq(_clone_lent(&p).*.as_str(), "one", "a lent one");
+  assert_eq(_clone_lent(&s).as_str(), "one", "an owner");
+});
+test("std clones what holds two references", {
+  s := String.from("one");
+  r := &s;
+  o := Option(& &String).Some(&r);
+  assert_eq(o.clone().unwrap().*.*.as_str(), "one", "an Option");
+  (t : Tuple(& &String, i32)) = (&r, i32(1));
+  assert_eq(t.clone().0.*.*.as_str(), "one", "a tuple");
+  mut(l) := ArrayList(& &String).new();
+  l.push(&r);
+  m := l.clone();
+  assert_eq(m(usize(0)).*.*.as_str(), "one", "a list");
+  b := Box(& &String).new(&r);
+  assert_eq(b.clone().*.*.*.as_str(), "one", "a Box");
+});
+// issues/fixed/2026-12-20-box-of-a-reference-cannot-be-cloned-clone-into-at-a-reference-self-reads-its-receiver-one-layer-off.md
+test("a Box of a reference and its clone", {
+  s := String.from("one");
+  b := Box(&String).new(&s);
+  c := b.clone();
+  assert_eq(b.*.*.as_str(), "one", "the Box");
+  assert_eq(c.*.*.as_str(), "one", "its clone");
+  d := Box(&str).new("lit");
+  assert_eq(d.clone().*.*.len(), usize(3), "of a &str");
+});
+_Weighed :: trait(weight : (fn(self : &Self) -> usize), taken : (fn(self : Self) -> usize));
+_Bag :: struct(s : String);
+impl(_Bag, _Weighed(weight : (fn(self : &Self) -> usize)(self.s.len()), taken : (fn(self : Self) -> usize)(self.s.len())));
+impl(
+  generic(T : Type),
+  where(T <: _Weighed),
+  &T,
+  _Weighed(weight : (fn(self : &Self) -> usize)(self.*.*.weight() + usize(10)), taken : (fn(self : Self) -> usize)(self.*.weight() + usize(100)))
+);
+_weight_of :: (fn(v : Impl(_Weighed)) -> usize)(v.weight());
+_weight_of_t :: (fn(generic(T : Type), v : T, where(T <: _Weighed)) -> usize)(v.weight());
+_taken_of :: (fn(v : Impl(_Weighed)) -> usize)(v.taken());
+_taken_of_t :: (fn(generic(T : Type), v : T, where(T <: _Weighed)) -> usize)(v.taken());
+_shown :: (fn(v : Impl(Display)) -> usize)(v.to_string().len());
+test("an Impl(Tr) parameter does what a type parameter does", {
+  b := _Bag(s : String.from("abc"));
+  r := &b;
+  rr := &r;
+  assert_eq(_weight_of(r), usize(13), "a reference");
+  assert_eq(_weight_of_t(r), usize(13), "the same by a name");
+  assert_eq(_weight_of(rr), usize(23), "two references");
+  assert_eq(_weight_of_t(rr), usize(23), "the same by a name");
+  assert_eq(_taken_of(r), usize(103), "by value");
+  assert_eq(_taken_of_t(r), usize(103), "the same by a name");
+  assert_eq(_taken_of(rr), usize(113), "by value, two references");
+  assert_eq(_taken_of_t(rr), usize(113), "the same by a name");
+  assert_eq(_weight_of(_Bag(s : String.from("abcd"))), usize(4), "an owner");
+  s := String.from("one");
+  p := &s;
+  assert_eq(_shown(&p), usize(3), "Display over two references");
+  pp := &p;
+  assert_eq(_shown(&pp), usize(3), "Display over three");
+});
+// A `&(str, static)` that an `Impl(Tr)` is given stays `static` in the body, as
+// it does where the type has a name. Its instance is not the one of a `&str`
+// into a place.
+_shown_hidden :: (fn(v : Impl(Display)) -> usize)(v.to_string().len());
+_shown_named :: (fn(generic(T : Type), v : T, where(T <: Display)) -> usize)(v.to_string().len());
+_Text :: struct(t : &(str, static));
+test("Impl(Tr) at a static reference", {
+  owner := String.from("four");
+  view := owner.as_str();
+  assert_eq(_shown_hidden(view), usize(4), "a view into a place");
+  (word : &(str, static)) = "one";
+  assert_eq(_shown_hidden(word), usize(3), "a name");
+  assert_eq(_shown_hidden(_Text(t : "three").t), usize(5), "a field");
+  assert_eq(_shown_hidden("ab"), usize(2), "a literal");
+  assert_eq(_shown_named(word), usize(3), "a type with a name");
+  assert_eq(_shown_named(_Text(t : "three").t), usize(5), "a field at one");
+});
+// A literal is the `&(str, static)` that `T` takes from it, and at a slot that
+// lends (`&T`) the `str`.
+_Kind :: trait(kind : (fn(self : &Self) -> usize));
+impl(str, _Kind(kind : (_self -> usize(1))));
+impl(generic(T : ?Sized), &T, _Kind(kind : (_self -> usize(2))));
+_kind_hidden :: (fn(v : Impl(_Kind)) -> usize)(v.kind());
+_kind_named :: (fn(generic(T : Type), v : T, where(T <: _Kind)) -> usize)(v.kind());
+_kind_lent :: (fn(v : &Impl(_Kind)) -> usize)(v.kind());
+_kind_lent_named :: (fn(generic(T : ?Sized), v : &T, where(T <: _Kind)) -> usize)(v.kind());
+test("Impl(Tr) given a string literal", {
+  (word : &(str, static)) = "one";
+  assert_eq(_kind_named("one"), usize(2), "a type with a name");
+  assert_eq(_kind_hidden("one"), usize(2), "a literal");
+  assert_eq(_kind_hidden(word), usize(2), "a name that holds one");
+  assert_eq(_kind_lent_named("one"), usize(1), "lent to a type with a name");
+  assert_eq(_kind_lent("one"), usize(1), "lent");
+  assert_eq(_kind_lent(word), usize(1), "a name, lent");
+});
+// A by-value slot that holds a reference drops nothing.
+mut(_drops) := i32(0);
+_Loud :: struct(n : i32);
+impl(
+  _Loud,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _drops = (_drops + self.n);
+    })
+  )
+);
+_eats :: (fn(v : Impl(_Tagged)) -> i32)(v.tag(i32(1)));
+_ends :: (fn(generic(T : Type), _x : T) -> unit)(());
+test("a by-value parameter given a reference leaves the referent alone", {
+  {
+    a := _Loud(n : i32(1));
+    r := &a;
+    rr := &r;
+    assert(_eats(r) == i32(2), "an Impl(Tr)");
+    assert(_eats(rr) == i32(2), "at two references");
+    _ends(r);
+    _ends(rr);
+    assert(r.dup().n == i32(1), "`Self`");
+    assert(rr.dup().*.n == i32(1), "`Self` at two references");
+    assert(_field(H(&_Loud)(v : r, n : i32(1))).n == i32(1), "a field");
+    assert(_field(H(& &_Loud)(v : rr, n : i32(1))).*.n == i32(1), "a field at two references");
+    assert(_drops == i32(0), "nothing was dropped");
+  };
+  assert(_drops == i32(1), "the owner drops it once");
+  assert(_eats(_Loud(n : i32(10))) == i32(2), "an owner is taken");
+  assert(_drops == i32(11), "and dropped once");
+});
+// Every call of a generic body at `T := &U` takes `&U`'s impl, not the first
+// alone. The two impls differ, and one of them is a blanket over every reference,
+// which a check of the body with `T` abstract has in reach as well.
+_Side :: trait(side : (fn(self : &Self) -> usize), taken : (fn(self : Self) -> usize), make : (fn() -> usize), CODE : usize, Unit : Type);
+_Card :: struct(n : usize);
+derive(_Card, Copy, Clone);
+impl(_Card, _Side(side : (_self -> usize(1)), taken : (_self -> usize(1)), make : (() -> usize(1)), CODE : usize(1), Unit : u8));
+impl(generic(Q : ?Sized), &Q, _Side(side : (_self -> usize(2)), taken : (_self -> usize(2)), make : (() -> usize(2)), CODE : usize(2), Unit : u16));
+impl(_Card, Sub(_Card)(Output : usize, (-) : ((_a, _b) -> usize(1))));
+impl(&_Card, Sub(&_Card)(Output : usize, (-) : ((_a, _b) -> usize(2))));
+_digits :: (fn(a : usize, b : usize, c : usize) -> usize)((((a * usize(10)) + b) * usize(10)) + c);
+_thrice :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  y := b.side();
+  _digits(x, y, b.side())
+});
+_thrice_hidden :: (fn(b : Impl(_Side)) -> usize)({
+  x := b.side();
+  y := b.side();
+  _digits(x, y, b.side())
+});
+_two_hidden :: (fn(a : Impl(_Side), b : Impl(_Side)) -> usize)(_digits(a.side(), b.side(), a.side()));
+_two_named :: (fn(generic(T : Type, U : Type), a : T, b : U, where(T <: _Side), where(U <: _Side)) -> usize)(_digits(a.side(), b.side(), a.side()));
+_then_taken :: (fn(generic(T : Type), b : T, where(T <: (_Side, Copy))) -> usize)({
+  x := b.side();
+  y := b.taken();
+  _digits(x, y, b.taken())
+});
+_then_static :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)(_digits(b.side(), T.make(), T.make()));
+_then_member :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)(_digits(b.side(), T.CODE, size_of(T.Unit)));
+_then_operator :: (fn(generic(T : Type), b : T, where(T <: (_Side, Copy, Sub(T)(Output :: usize)))) -> usize)(_digits(b.side(), b - b, b - b));
+_in_a_closure :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  (f : Impl(Fn() -> usize)) = ({ &b }() => ((b.side() * usize(10)) + b.side()));
+  (x * usize(100)) + f()
+});
+_in_a_loop :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  mut(n) := b.side();
+  mut(i) := usize(0);
+  while(i < usize(2), i = (i + usize(1)), {
+    n = ((n * usize(10)) + b.side());
+  });
+  n
+});
+_in_a_branch :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  y := if(x > usize(0), b.side(), usize(9));
+  _digits(x, y, b.side())
+});
+_of_a_pattern :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)(
+  match(&Option(T).Some(b), .Some(q) => _digits(q.side(), q.side(), q.side()), .None => usize(0))
+);
+_of_a_field :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  h := H(T)(v : b, n : i32(0));
+  _digits(h.v.side(), h.v.side(), h.v.side())
+});
+_of_an_element :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  mut(l) := ArrayList(T).new();
+  l.push(b);
+  _digits(l(usize(0)).side(), l(usize(0)).side(), l(usize(0)).side())
+});
+_in_another :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  (x * usize(1000)) + _thrice(b)
+});
+test("every call of a generic body at a reference calls the reference's impl", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_thrice(r), usize(222), "three calls");
+  assert_eq(_thrice(c), usize(111), "at the type itself");
+  assert_eq(_two_named(r, c), usize(212), "of two parameters");
+  assert_eq(_then_taken(r), usize(222), "a method by value");
+  assert_eq(_then_static(r), usize(222), "a function of the type");
+  assert_eq(_then_member(r), usize(222), "a constant and a type of the trait");
+  assert_eq(_then_member(c), usize(111), "at the type itself");
+  assert_eq(_then_operator(r), usize(222), "an operator");
+  (d : &Dyn(_Tagged)) = dyn(&c);
+  assert_eq(_thrice(d), usize(222), "a reference to a Dyn");
+});
+test("every call of a generic body calls the reference's impl in each construct", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_in_a_closure(r), usize(222), "a closure");
+  assert_eq(_in_a_loop(r), usize(222), "a loop");
+  assert_eq(_in_a_branch(r), usize(222), "a branch");
+  assert_eq(_of_a_pattern(r), usize(222), "a pattern's name");
+  assert_eq(_of_a_field(r), usize(222), "a field");
+  assert_eq(_of_an_element(r), usize(222), "an element");
+  assert_eq(_in_another(r), usize(2222), "another generic function");
+});
+test("every call of an Impl(Tr) body at a reference calls the reference's impl", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_thrice_hidden(r), usize(222), "three calls");
+  assert_eq(_thrice_hidden(c), usize(111), "at the type itself");
+  assert_eq(_two_hidden(r, c), usize(212), "of two parameters");
+});
+// The check of such a body, with `I` abstract, ends at its `for`: what comes after
+// it is typed by the definition.
+_after_a_loop_over :: (fn(generic(T : Type, I : Type), b : T, it : I, where(T <: _Side), where(I <: Iterator(Item :: i32))) -> usize)({
+  for(it, _v => ());
+  lent := &b;
+  _digits(b.side(), lent.side(), b.side())
+});
+test("a call after the point where the check of a generic body ends", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_after_a_loop_over(r, Range(i32)(start : i32(0), end : i32(2))), usize(222), "at a reference");
+  assert_eq(_after_a_loop_over(c, Range(i32)(start : i32(0), end : i32(2))), usize(111), "at the type itself");
+});
+_dyn_side :: (fn(generic(T : Type), b : T, where(T <: _Side1)) -> usize)((b.side1() * usize(10)) + (T <: _Side1).side1(&b));
+_dyn_side_hidden :: (fn(b : Impl(_Side1)) -> usize)((b.side1() * usize(10)) + b.side1());
+_Side1 :: trait(side1 : (fn(self : &Self) -> usize));
+impl(_Card, _Side1(side1 : (_self -> usize(1))));
+impl(generic(Q : ?Sized), &Q, _Side1(side1 : (_self -> usize(2))));
+test("a generic body at a reference to a Dyn", {
+  c := _Card(n : usize(0));
+  (d : &Dyn(_Side1)) = dyn(&c);
+  assert_eq(_dyn_side(d), usize(22), "the reference's impl");
+  assert_eq(_dyn_side_hidden(d), usize(22), "of a hidden type");
+  assert_eq(d.side1(), usize(1), "the object's own method");
+});

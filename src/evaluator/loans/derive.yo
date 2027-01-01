@@ -21,13 +21,13 @@
 { t_u8 } :: import("../../types/creators.yo");
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure, can_be_filled } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure, can_be_filled } :: import("./relate.yo");
 { impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of, impl_stores, gives_a_named_origin, takes_a_named_origin } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ is_box_future_type, is_some_type } :: import("../../types/guards.yo");
+{ is_box_future_type } :: import("../../types/guards.yo");
 { type_nominal_drop_uses_roots } :: import("../../types/utils.yo");
 { VarId, Loan, Flow, Equality, Spared, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
@@ -56,9 +56,6 @@ DeriveFault :: enum(
   NoTypeFor(binder : String),
   /// The callee has no function type.
   NoSignature,
-  /// A signature spells an origin that is no parameter of it and no origin
-  /// parameter of the body.
-  UnknownOrigin(name : String),
   /// The value of a `yield` is in no named origin, so nothing says what the
   /// sequence may hand out.
   UnnamedYield
@@ -84,7 +81,6 @@ derive_error_text :: (fn(e : &DeriveError, ensures(!text.is_empty())) -> (text :
     .OperandCount(n, m) => `${n} operands for ${m} parameters`,
     .NoTypeFor(binder) => `the callee has no type for its type parameter ${binder}`,
     .NoSignature => String.from("the callee has no function type"),
-    .UnknownOrigin(name) => `the origin ${name} is not in scope`,
     .UnnamedYield => String.from("the value of a yield is in no named origin")
   );
   `${at}${why}`
@@ -287,21 +283,21 @@ _pair_of :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, p : PositionPair
   })
 );
 /// `from` goes to each of `into`, and may have a hidden cell that they have then.
-_share :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.shared.len() == (old(d.shared.len()) + into.len()))) -> unit)(
+_share :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.shared.len() == (old(d.shared.len()) + into.len()))) -> unit)(
   for(into, b => d.shared.push(Equality(a : from, b : b.*, stmt : stmt)))
 );
 /// `from` went to each of `into`, and they have no cell in common.
-_hand :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.handed.len() == (old(d.handed.len()) + into.len()))) -> unit)(
+_hand :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.handed.len() == (old(d.handed.len()) + into.len()))) -> unit)(
   for(into, b => d.handed.push(Flow(sub : from, sup : b.*, stmt : stmt)))
 );
 /// `_hand` for each of `from`.
-_hand_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.handed.len() >= old(d.handed.len()))) -> unit)(
+_hand_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.handed.len() >= old(d.handed.len()))) -> unit)(
   for(from, v => _hand(d, v.*, into, stmt))
 );
 /// Whether `v` is an origin of the body's signature, or `static`.
 _is_fixed :: (fn(facts : &Facts, v : VarId, ensures(match(facts.vars.get(usize(v)), .Some(x) => (fixed || (x.*.owner != VarOwner.Static)), .None => true))) -> (fixed : bool))(match(facts.vars(usize(v)).owner, .Static => true, .Named(_) => true, _ => false));
 /// The variable that stands for the class of `v`, with the path to it halved.
-_class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.len()), ensures(usize(class) < classes.len(), classes.len() == old(classes.len()))) -> (class : VarId))({
+_class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.len()), ensures(usize(class) < classes.len()), ensures(classes.len() == old(classes.len()))) -> (class : VarId))({
   (mut(at) : VarId) = v;
   while(classes(usize(at)) != at, {
     up := classes(usize(classes(usize(at))));
@@ -318,7 +314,7 @@ _class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.le
 /// (`_written_back`), where the signature has to allow it. The equalities of the types
 /// alone say which is which, each pair by all of them, so the order of the statements does
 /// not matter.
-_settle_shared :: (fn(d : &mut _Derive, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.shared.is_empty())) -> unit)({
+_settle_shared :: (fn(d : &mut _Derive, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.shared.is_empty())) -> unit)({
   if(d.shared.is_empty() && (d.handed.is_empty() || d.writes.is_empty()), {
     return(());
   });
@@ -996,8 +992,10 @@ _variable_of :: (
 /// not have it: a name of the place the instance was made in, which a type
 /// argument brought in (`self._f(item)` in `IterMap(I, B, F).next`, with `item` a
 /// `&(str, p)`), or in a function read out of a field, whose type names the origin
-/// parameter of the struct. The body knows nothing of it, so the call has one variable for
-/// it in every slot, as for a type variable's position; one that the result
+/// parameter of the struct, or in the function that stands for a member of an instance
+/// (`f := View(i32, a).get`), whose type names the local `a`. A function has no captures, so
+/// its body knows nothing of the place either: the call has one variable for
+/// it in every slot, as for an origin parameter; one that the result
 /// alone names holds what the parameters hold.
 _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result : bool, ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
   (mut(i) : usize) = usize(0);
@@ -1013,7 +1011,7 @@ _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result 
 });
 /// What the names `names` are, in a parameter or in the result.
 _named :: (
-  fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Vars, DeriveError)
+  fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> _Vars
 )({
   mut(vars) := _Vars.new();
   (mut(i) : usize) = usize(0);
@@ -1051,9 +1049,6 @@ _named :: (
               if(in_scope, _of_param(d, body, &name), Option(_Vars).None),
               .Some(vs) => vs,
               .None => {
-                if(!in_scope, {
-                  return(.Err(_fault(c.stmt, .UnknownOrigin(name))));
-                });
                 mut(one) := _Vars.new();
                 v := _foreign_var(d, c, &name, is_result);
                 one.push(v);
@@ -1077,7 +1072,7 @@ _named :: (
     vars = _Vars.new();
     vars.push(all);
   });
-  .Ok(vars)
+  vars
 });
 /// What the signature names at position `p`; at an opaque result that spells
 /// nothing, what the callee's body gave it, when that is known.
@@ -1142,7 +1137,7 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
     match(
       &p.variable,
       // What is behind a `Dyn` holds nothing that ends, whichever variable the
-      // `Dyn` came through (`next() -> Option(Item)` at `Item := &Dyn(T)`), and
+      // `Dyn` came through (`next() -> Option(Item)` at `Item :: &Dyn(T)`), and
       // so does what a declaration says is `static`. The first rests on E0909
       // at the erasure. A `static` of a `Reference` or an `Argument` of a result
       // is not read here: the variable's binding is inferred. The callee's body
@@ -1166,7 +1161,7 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
         true => match(
           _names_of(c, &p, is_result),
           .Some(names) => {
-            vars = try(_named(d, body, c, &names, is_result));
+            vars = _named(d, body, c, &names, is_result);
             // The callee's body gave the result nothing that ends.
             if(names.is_empty(), {
               vars.push(STATIC_VAR);
@@ -1665,7 +1660,7 @@ _lend_elided :: (fn(d : &mut _Derive, c : &_Call, first : usize, requires(first 
 });
 /// Enter what a type variable that no slot of the signature has holds in the
 /// parameters of a bound, whose tables are those of `c` from `first` on: the
-/// callee has the `A` of `where(I <: Iterator(Item := A), F <: (Fn(a : A) ->
+/// callee has the `A` of `where(I <: Iterator(Item :: A), F <: (Fn(a : A) ->
 /// unit))` out of the `I` it was given. It is what the bounds say (`_Call.said`),
 /// and where they do not, all that the parameters hold, without the references
 /// that are the call's own.
