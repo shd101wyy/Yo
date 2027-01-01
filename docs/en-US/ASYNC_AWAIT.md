@@ -836,7 +836,8 @@ while this one waits:
 - **a mutable global**, `mut(G)` or a `thread_local` (E0909). Name the global inside
   the body instead;
 - **the payload of an `Rc` or an `Arc`, as `&mut`** (E0919 for an `Rc`). A shared borrow
-  through the handle is fine: `io.await(m.*.lock(io))` with `m : Arc(Mutex(T))`.
+  through the handle is fine: `&h.*.items` with `h` an `Rc`, or
+  `io.await(m.*.lock(io))` with `m : Arc(Mutex(T))`.
 
 Other details:
 
