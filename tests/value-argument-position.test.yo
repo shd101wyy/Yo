@@ -1,0 +1,47 @@
+//! A generic impl reads the value arguments of its receiver by their position
+//! (issues/fixed/2026-12-31-a-generic-impl-reads-the-value-argument-of-the-constructors-parameter-with-its-name.md).
+{ assert } :: import("std/assert");
+
+Grid :: (fn(comptime(N) : usize, comptime(M) : usize) -> comptime(Type))(struct(rows : Array(u8, N), columns : Array(u8, M)));
+
+/// The names are the constructor's, the other way round.
+impl(
+  generic(M : usize, N : usize),
+  Grid(M, N),
+  first : (fn(self : &Self) -> usize)(M),
+  second : (fn(self : &Self) -> usize)(N)
+);
+
+test("the constructor's names in another order", {
+  g := Grid(usize(5), usize(2))(rows : Array(u8, usize(5)).fill(u8(1)), columns : Array(u8, usize(2)).fill(u8(1)));
+  assert((g.first() == usize(5)) && (g.second() == usize(2)), "5 by 2");
+});
+
+Square :: (fn(comptime(N) : usize, comptime(M) : usize) -> comptime(Type))(struct(rows : Array(u8, N), columns : Array(u8, M)));
+
+impl(generic(K : usize), Square(K, K), side : (fn(self : &Self) -> usize)(K));
+
+test("one number at both positions", {
+  s := Square(usize(4), usize(4))(rows : Array(u8, usize(4)).fill(u8(1)), columns : Array(u8, usize(4)).fill(u8(1)));
+  assert(s.side() == usize(4), "4");
+  comptime_expect_error({
+    r := Square(usize(5), usize(2))(rows : Array(u8, usize(5)).fill(u8(1)), columns : Array(u8, usize(2)).fill(u8(1)));
+    r.side()
+  }, "No method \"side\"");
+});
+
+Line :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(cells : Array(T, N)));
+
+impl(generic(E : Type, len : usize), Line(E, len), size : (fn(self : &Self) -> usize)(len));
+
+test("a name of the impl's own", {
+  l := Line(i32, usize(6))(cells : Array(i32, usize(6)).fill(i32(1)));
+  assert(l.size() == usize(6), "6");
+});
+
+rows_of :: (fn(generic(M : usize, N : usize), _g : &Grid(M, N), row : Array(u8, M)) -> usize)(row.len());
+
+test("a function's parameters", {
+  g := Grid(usize(5), usize(2))(rows : Array(u8, usize(5)).fill(u8(1)), columns : Array(u8, usize(2)).fill(u8(1)));
+  assert(rows_of(&g, Array(u8, usize(5)).fill(u8(1))) == usize(5), "5");
+});
