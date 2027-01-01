@@ -61,6 +61,7 @@ $ node app.js
 - 程序的内存是 16 MiB，并且不会增长，所以数据多或线程多的程序会把它用完。在 Emscripten 上，
   `--cflags '-sALLOW_MEMORY_GROWTH=1'` 让它可以增长。在两个目标上，`--cflags '-sINITIAL_MEMORY=64MB'`
   都能一开始就给它更多内存。
+- 程序的栈是 1 MiB，它启动的每个线程也是。`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变大小。栈占用模块内存的一部分。
 
 ## API 边界
 

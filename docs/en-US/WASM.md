@@ -63,6 +63,8 @@ In `build.yo`, the target is the field `target` of an executable ([BUILD_SYSTEM.
 - The memory of a program is 16 MiB and does not grow, so a program with much data or many threads runs out of
   it. With Emscripten, `--cflags '-sALLOW_MEMORY_GROWTH=1'` lets it grow. On both targets,
   `--cflags '-sINITIAL_MEMORY=64MB'` gives it more from the start.
+- A program has a stack of 1 MiB, and so has each thread it starts. `--cflags "-sSTACK_SIZE=<bytes>"` changes the
+  size. The stack is part of the module's memory.
 
 ## The API boundary
 
