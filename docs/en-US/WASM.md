@@ -1,55 +1,68 @@
-# Yo to WebAssembly: integration guide
+# Yo and WebAssembly
 
-This guide is about shipping a Yo library to JavaScript: what the exported API
-looks like, who owns which memory, how the npm package is laid out, and how the
+This page is about compiling Yo to WebAssembly: a program for the browser, Node.js or a WASI
+runtime, and a library that JavaScript calls. Most of it is about the library: what the exported
+functions look like, who owns which memory, how the npm package is laid out, and how the
 JavaScript and TypeScript wrappers talk to the module.
 
-- Installing Emscripten and compiling a first program: [Setup](#setup).
-- Build-file reference (`build.executable`, `target`, `add_c_flags`, the
-  `.html`/`.js` output rule, `Platform.Emscripten` / `Platform.Wasi`):
-  [BUILD_SYSTEM.md](./BUILD_SYSTEM.md), sections *Cross-Compilation* and *WASM
-  Emscripten Environment*.
-
-The examples below run with Emscripten 4.0.12, Node.js 24 and wasmtime 38.
+The examples run with Emscripten 4.0.12, Node.js 24 and wasmtime 38.
 
 ## Setup
 
-For WebAssembly Yo compiles to C, so targeting it means installing
-[Emscripten](https://emscripten.org/) and pointing Yo at it:
+For WebAssembly, Yo writes C, and [Emscripten](https://emscripten.org/) compiles it. Install
+Emscripten first, for both targets below:
 
 ```bash
-# Install Emscripten (https://emscripten.org/docs/getting_started/downloads.html)
+# https://emscripten.org/docs/getting_started/downloads.html
 $ git clone https://github.com/emscripten-core/emsdk.git
 $ cd emsdk
 $ ./emsdk install latest
 $ ./emsdk activate latest
 $ source ./emsdk_env.sh
-
-# Compile a Yo program to WASM
-$ yo compile main.yo --cc emcc --optimize 2 -o app
-
-# This produces: app.html + app.js + app.wasm
-# Run with Node.js:
-$ node app.js
-
-# Or open app.html in a browser
 ```
 
-When using `--cc emcc`, Yo automatically targets `wasm32-unknown-emscripten`. You can also use `--target wasm32-unknown-emscripten` (which auto-selects `emcc`). Emscripten produces an `.html` file (browser shell), a `.js` file (runtime glue), and a `.wasm` file (compiled binary).
+Then compile a program and run it with Node.js:
+
+```bash
+$ yo compile main.yo --target wasm32-unknown-emscripten --optimize 2 -o app
+$ node app.js
+```
+
+This writes `app.js` (the code that loads the module), `app.wasm` (the module) and `app.html` (a page that
+runs it). For a browser, add `--emcc-environment web`, and open `app.html` through a web server, for
+example `python3 -m http.server`: a browser does not load a module from a `file://` page.
 
 ## Choosing a target
 
 | Target | Command | Output | Runs under |
 | --- | --- | --- | --- |
-| `wasm32-unknown-emscripten` | `yo compile src/main.yo --cc emcc --optimize 2 -o app` | `app.html` + `app.js` + `app.wasm` | a browser, or `node app.js` |
-| `wasm32-unknown-emscripten`, library | the same with `-o api.js` and `--cflags '-sMODULARIZE=1 ...'` (below) | `api.js` + `api.wasm` | imported from JavaScript |
-| `wasm32-wasip1` | `yo compile src/main.yo --target wasm32-wasip1 --optimize 2 -o app.wasm` | `app.wasm` | `wasmtime app.wasm` |
+| `wasm32-unknown-emscripten`, program | `yo compile src/main.yo --target wasm32-unknown-emscripten -o app` | `app.html` + `app.js` + `app.wasm` | `node app.js`, or a browser |
+| `wasm32-unknown-emscripten`, library | the same with `-o api.js` and `--cflags '-sMODULARIZE=1 ...'` ([below](#building-the-module)) | `api.js` + `api.wasm` | JavaScript that imports it |
+| `wasm32-wasip1` | `yo compile src/main.yo --target wasm32-wasip1 -o app.wasm` | `app.wasm` | `wasmtime app.wasm` |
 
-`--cc emcc` selects `wasm32-unknown-emscripten`, and `--target
-wasm32-unknown-emscripten` selects `emcc`. `wasm32-wasip1` is built with `emcc` too, in its standalone
-mode, so both targets need Emscripten installed. Use
-`wasm32-unknown-emscripten` for a library
-JavaScript calls into; use WASI for a standalone program with a `main`.
+`--cc emcc` without a `--target` means `wasm32-unknown-emscripten`. Use that target for a library that
+JavaScript calls, and WASI for a program of its own, with a `main`.
+
+In `build.yo`, the target is the field `target` of an executable ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md)).
+
+### What works where
+
+| | `wasm32-unknown-emscripten` | `wasm32-wasip1` |
+| --- | --- | --- |
+| `io.async`, `io.spawn`, `sleep`, channels | yes | yes |
+| standard input and output | yes | yes |
+| files | the real ones in Node.js; in a browser, files in memory | no: `ENOSYS` |
+| threads | yes, as Web Workers | no: the closure runs at once, on the calling thread |
+| sockets, DNS, HTTP, processes | no: `ENOSYS` | no: `ENOSYS` |
+
+- An operation that is missing fails with an error, as any other I/O error
+  ([STD_SYS_MODULE.md](./STD_SYS_MODULE.md#webassembly) has the few that stop a WASI program from starting).
+- A browser allows threads only on a page that is
+  [cross-origin isolated](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated). On both
+  targets, `available_parallelism()` is 1.
+- The memory of a program is 16 MiB and does not grow, so a program with much data or many threads runs out of
+  it. With Emscripten, `--cflags '-sALLOW_MEMORY_GROWTH=1'` lets it grow. On both targets,
+  `--cflags '-sINITIAL_MEMORY=64MB'` gives it more from the start.
 
 ## The API boundary
 
@@ -96,7 +109,7 @@ The rules that keep a JavaScript caller from leaking or double-freeing:
 Here is a complete library that follows them:
 
 ```yo
-// src/wasm_api.yo
+// src/wasm-api.yo
 //! `transform`: bytes in, freshly allocated bytes out.
 
 { GlobalAllocator } :: import("std/allocator");
@@ -214,7 +227,7 @@ function instead of a script that runs on load, and an explicit list of the
 exported functions and runtime views:
 
 ```bash
-yo compile src/wasm_api.yo --target wasm32-unknown-emscripten --optimize 2 \
+yo compile src/wasm-api.yo --target wasm32-unknown-emscripten --optimize 2 \
   --cflags '-sMODULARIZE=1 -sEXPORT_NAME=createModule -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_FUNCTIONS=_wasm_alloc,_wasm_free,_transform -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32' \
   -o npm/my_lib_wasm_api.js
 ```
@@ -227,7 +240,7 @@ build :: import("std/build");
 
 wasm_api :: build.executable(.{
   name : "my_lib_wasm_api",
-  root : "./src/wasm_api.yo",
+  root : "./src/wasm-api.yo",
   target : build.CompilationTarget.Wasm32_Unknown_Emscripten,
   optimize : build.Optimize.ReleaseSmall
 });
@@ -238,7 +251,9 @@ install.depend_on(wasm_api);
 ```
 
 `yo build` writes `yo-out/wasm32-unknown-emscripten/bin/my_lib_wasm_api.js`
-and `.wasm`; copy both into `npm/`.
+and `.wasm`; copy both into `npm/`. The library uses `unsafe(...)`, which `yo build` counts for each
+module: run `yo unsafe-report . --write-baseline` once, before the first build
+([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)).
 
 What each flag is for:
 
@@ -390,14 +405,14 @@ inside the data.
 Debug natively first. The same API compiles for the host, where
 AddressSanitizer reports a bad pointer at its source; a wasm build has no
 sanitizer (`--sanitize` is ignored when the C compiler is `emcc`). A native
-smoke test calls the API the way JavaScript will. It imports `wasm_api.yo`, so it needs that file beside it (a block that reads a companion file is not checked on its own):
+smoke test calls the API the way JavaScript will. It imports the `wasm-api.yo` above, which lies beside it:
 
 ```yo ignore
 // src/smoke.yo
 //! Native smoke test for the WASM API: run it under AddressSanitizer first.
 
 { println } :: import("std/fmt");
-{ wasm_free, transform } :: import("./wasm_api.yo");
+{ wasm_free, transform } :: import("./wasm-api.yo");
 
 main :: (fn() -> unit)({
   input := "hello wasm";
@@ -406,7 +421,7 @@ main :: (fn() -> unit)({
     unsafe(transform(input.ptr(), input.len(), i32(3), addr_of(out_len))),
     .Some(p) => {
       println(unsafe(str.from_raw_parts(p, out_len)));
-      wasm_free(.Some(p));
+      unsafe(wasm_free(.Some(p)));
     },
     .None => println("out of memory")
   );
@@ -444,21 +459,13 @@ The native and the WASI build both print `HELLO_WASM`.
   Promise: create it once and share it.
 - **`-sENVIRONMENT`** decides where the glue loads: `web,node` for both,
   `node` for Node.js only.
-- **The output extension picks emcc's output format, not `--target`.**
-  `-o out.js` gives glue plus a sibling `.wasm`, and `-o out.wasm` a standalone
+- **The extension of `-o` picks the output format, not `--target`.**
+  `-o out.js` gives the loader plus a sibling `.wasm`, and `-o out.wasm` a standalone
   module. With no extension, an Emscripten build writes `out.html` + `out.js` +
-  `out.wasm` and a WASI build writes `out.wasm`. An unrecognized extension such
-  as `-o out.bin` is JavaScript even under `--target wasm32-wasip1`, and fails
-  much later as `permission denied` when something tries to execute it. Check
-  with `file <artifact>`.
+  `out.wasm` and a WASI build writes `out.wasm`. Any other extension, such
+  as `-o out.bin`, gives JavaScript even under `--target wasm32-wasip1`.
 - **A wasm artifact is not an executable.** Run WASI under `wasmtime`, and
   pass environment variables with `--env`. Run Emscripten glue with `node`.
 - **errno values differ between WASI and POSIX.** Use the constants from
   `std/libc/errno`, or the `IoError` that `std/sys/errors` maps them to, never
   a hard-coded number.
-- **Under WASI, only operations on an open file descriptor reach the host.**
-  `read`, `write`, `close`, `fsync`, `fdatasync` and `ftruncate` on a
-  descriptor (stdin, stdout, stderr) call WASI preview1 directly. Every
-  operation that takes a path (`open`, `stat`, `mkdir`, `remove_file`,
-  `remove_dir`, `rename`, `link`, `symlink`) and every directory read
-  (`read_dir`) resolves to `ENOSYS`. The Emscripten target runs all of them.
