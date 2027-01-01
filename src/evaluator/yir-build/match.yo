@@ -60,6 +60,7 @@
 //! test, so that no part is moved out before the arm is known to match.
 { String } :: import("std/string");
 { replace } :: import("std/mem");
+{ read_only } :: import("../loans/modes.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 {
@@ -532,10 +533,11 @@ _variable_of :: (fn(lx : &Lower, atom : &AstExpr, ensures(v.is_none() || ast_exp
 /// shared scrutinee a `&mut` payload binds as the `&` reborrow. `Copy`: the
 /// part is `Copy`. `Move`: the arm owns the part. `Lent`: the variable owns
 /// nothing and its part is not `Copy` (a part below a cell or a raw pointer)
-/// or is a `str`: it stays where it is and is seen through a `&`. `Rebuild`: a
+/// or is a `str`: it stays where it is and is seen through a `&`, or through a
+/// `&mut` when it is a `&mut` that may be written through. `Rebuild`: a
 /// `mut(name)` over plain data that is not `Copy` (the evaluator refuses any
 /// other): the arm owns a second value made of the part's own fields.
-_How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent, Rebuild);
+_How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent(is_mut : bool), Rebuild);
 derive(_How, Copy, Clone, Eq(_How));
 _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(usize(part) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(_How, Stop)))({
   slot := step_base(&variable_slot_type(v));
@@ -544,17 +546,19 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
   part_depth := ref_depth(&part_ty);
   slot_mut := match(&slot, Rc(.Reference(_, is_mut, _)) => is_mut.*, _ => false);
   part_mut := match(&part_ty, Rc(.Reference(_, is_mut, _)) => is_mut.*, _ => false);
+  // A `&mut` in a value that the match owns is written through.
+  lent := _How.Lent(is_mut : (part_mut && read_only(&lx.b.body, part).is_none()));
   .Ok(
     cond(
       (slot_depth == (part_depth + usize(1))) => _How.Ref(is_mut : slot_mut),
       (slot_depth != part_depth) => return(.Err(lx.fault("match-binding", `the slot of \`${v.*.*.name}\` is neither its part's type nor a reference to it`, node))),
       (part_mut && !slot_mut) => _How.Reborrow,
       // A `str` part is lent: a copy of it would hold no loan.
-      is_unsized_str_type(&part_ty) => _How.Lent,
+      is_unsized_str_type(&part_ty) => lent,
       !type_requires_explicit_copy(&part_ty) => _How.Copy,
       v.*.*.is_owning_the_rc_value() => _How.Move,
       is_mut_binding(&v.*.*.token, &v.*.*.name) => _How.Rebuild,
-      true => _How.Lent
+      true => lent
     )
   )
 });
@@ -562,16 +566,16 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
 /// for a name the evaluator made.
 _declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.locals.len() >= old(lx.b.body.locals.len()))) -> Result(unit, Stop))({
   how := try(_how(&lx.*, v, part, node));
-  lent := (how == _How.Lent);
+  (lent : Option(bool)) = match(how, .Lent(is_mut) => .Some(is_mut), _ => .None);
   // A name the evaluator made is not one the dump can print.
   if(is_any_temp_variable_name(&v.*.*.name), {
     slot := variable_slot_type(v);
-    ty := if(lent, t_reference(&slot, false), slot);
+    ty := match(lent, .Some(is_mut) => t_reference(&slot, is_mut), .None => slot);
     l := lx.hidden(LocalKind.Hidden, &ty, &v.*.*.token);
     lx.bind_temp(v, l);
     return(.Ok(()));
   });
-  _l := if(lent, try(lx.declare_borrowed(v, LocalKind.Named, false)), try(lx.declare_inferred(v, LocalKind.Named)));
+  _l := match(lent, .Some(is_mut) => try(lx.declare_borrowed(v, LocalKind.Named, is_mut)), .None => try(lx.declare_inferred(v, LocalKind.Named)));
   .Ok(())
 });
 /// `to = aggregate(the fields of from)`: a second value of a type that is not
@@ -634,7 +638,7 @@ _store_part :: (
     .Reborrow => Rvalue.Ref(is_mut : false, place : target, activation : .None),
     .Copy => Rvalue.Use(operand : Operand.Copy(place : part)),
     .Move => Rvalue.Use(operand : Operand.Move(place : part)),
-    .Lent => Rvalue.Ref(is_mut : false, place : part, activation : .None),
+    .Lent(is_mut) => Rvalue.Ref(is_mut : is_mut, place : part, activation : .None),
     .Rebuild => return(.Err(lx.fault("match-mut-copy", `a rebuilt part is stored field by field`, node)))
   );
   p := lx.node_prov(node);

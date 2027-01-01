@@ -5085,8 +5085,8 @@ reject_write_in_clause :: (fn(place : &AstExpr, tok : &Token, how : &String, env
 /// storage through a `ref` handle (a `ref` object, a cell handle, a
 /// reference), or is such a handle itself and `handle_ok` (a `&mut self`
 /// call or `&mut` lend of the handle writes what it points to, not the
-/// binding). A module-level run-time root is judged by the globals step at its
-/// own sites. A `::` constant or a `comptime` parameter is an immutable
+/// binding). A module-level run-time root that a written `&mut` lends is E0917 here
+/// unless it is `mut`; the globals step judges its other writes at their own sites. A `::` constant or a `comptime` parameter is an immutable
 /// binding like any other: a lend of it is one static object (VERDICTS-74),
 /// which a write would change for every reader.
 /// `lent_by_marker`: the place is lent by a written `&mut`
@@ -5096,6 +5096,11 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
   try(reject_write_through_shared_reference_field(place, tok, lent_by_marker, ctx));
   root := place_root_binding(place, env, ctx);
   try(place_root_require_writable(&root, tok, how, env, ctx));
+  match(
+    &root,
+    .Some(g) => if(lent_by_marker && g.*.*.is_module_level() && !g.*.*.is_compile_time_only() && !global_place_path(place, ctx).through_handle, try(global_require_mut(g, tok, how, ctx))),
+    .None => ()
+  );
   if(!g_audit_mut_bindings && !global_mut_rule_applies(tok, ctx), {
     return(.Ok(()));
   });

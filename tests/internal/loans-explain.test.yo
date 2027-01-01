@@ -238,3 +238,16 @@ test("loans explain: a `&mut` behind a `&` is read-only, and a raw pointer behin
   _is(&_write_past(false), "E0908@2 Cannot write `p.*.*` or lend it with `&mut`: it is reached through a `&` reference, which is read-only.\n? take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)\n", "a `&mut` behind a `&`");
   _is(&_write_past(true), "", "a raw pointer behind a `&`");
 });
+/// The binding `G` lent with `&mut`, a module-level one of the kind `kind`.
+_lend_global :: (fn(kind : LocalKind) -> String)({
+  mut(w) := _W.new(&t_unit());
+  g := w.b.add_local(kind, &t_usize(), .Some(String.from("G")), &_tok(u32(1)));
+  q := w.local("q", &_mut_ref());
+  whole := w.whole(g);
+  w.lend(q, true, whole);
+  w.errors()
+});
+test("loans explain: a module-level binding without `mut` is lent with no `&mut`", {
+  _is(&_lend_global(LocalKind.Global), "E0917@2 Cannot write `G` or lend it with `&mut`: it is a module-level binding declared without `mut`, so it is immutable.\n? declare the binding with `mut(...)`, or write a copy of the value (`.clone()`)\n", "no `mut`");
+  _is(&_lend_global(LocalKind.GlobalMut), "", "a `mut` one");
+});

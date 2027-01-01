@@ -1,19 +1,24 @@
-//! Where a body writes through a `&` reference.
+//! Where a body writes what is read-only.
 //!
-//! What a `&` reference refers to is read-only (decision 18). The evaluator refuses
-//! such a write where it is written, with E0908 or E0912, by a rule for each form of
-//! a place, and a form that no rule names would be accepted. This file reads the
-//! finished body, where a write is one of four accesses and a place says each
-//! reference that it goes through, so nothing is left out: the pass refuses what the
-//! evaluator let through (`decide.yo`).
+//! Three things are: what a `&` reference refers to (decision 18), the payload of an
+//! `Rc` or an `Arc` (decision 46), and a module-level binding declared without `mut`
+//! (decision 47). The evaluator refuses such a write where it is written, by a rule for
+//! each form of a write, and a form that no rule asks about would be accepted. This file
+//! reads the finished body, where a write is one of four accesses and a place says each
+//! step on its way, so nothing is left out: the pass refuses what the evaluator let
+//! through (`decide.yo`).
 //!
-//! A raw pointer on the way ends the question: what it points at is the
-//! programmer's word (`unsafe(...)`).
+//! A raw pointer on the way ends the question: what it points at is the programmer's
+//! word (`unsafe(...)`). So does a body that the compiler wrote (the drop function of a
+//! counted cell takes the payload out of its `self : &Self`).
 { ArrayList } :: import("std/collections/array-list");
-{ Body, StmtId, PlaceId, Access, AccessKind, stmt_accesses } :: import("../../yir/body.yo");
-/// Statement `stmt` writes `place`, or lends it with `&mut`, through a `&` reference.
-SharedWrite :: struct(stmt : StmtId, place : PlaceId);
-derive(SharedWrite, Copy, Clone);
+{ Body, BodyKind, StmtId, PlaceId, LocalKind, Access, AccessKind, stmt_accesses } :: import("../../yir/body.yo");
+/// Why a place is read-only.
+ReadOnly :: enum(Reference, Counted, Unmarked);
+derive(ReadOnly, Copy, Clone, Eq(ReadOnly));
+/// Statement `stmt` writes the read-only `place`, or lends it with `&mut`.
+ReadOnlyWrite :: struct(stmt : StmtId, place : PlaceId, why : ReadOnly);
+derive(ReadOnlyWrite, Copy, Clone);
 /// The access writes its place, or gives the right to.
 _writes :: (fn(kind : AccessKind, ensures(!writes || ((kind != AccessKind.Copy) && (kind != AccessKind.Read)))) -> (writes : bool))(
   match(
@@ -29,39 +34,57 @@ _writes :: (fn(kind : AccessKind, ensures(!writes || ((kind != AccessKind.Copy) 
     .StorageDead => false
   )
 );
-/// `place` lies behind a `&` reference, with no raw pointer after it.
-_behind_shared :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!behind || (body.places(usize(place)).step_count > u32(0)))) -> (behind : bool))({
+/// Why `place` may not be written, by the last step of its path that says so.
+read_only :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(match(why, .Some(w) => ((w == ReadOnly.Unmarked) || (body.places(usize(place)).step_count > u32(0))), .None => true))) -> (why : Option(ReadOnly)))({
   at := body.places(usize(place));
-  (mut(shared) : bool) = false;
+  (mut(why) : Option(ReadOnly)) = match(body.locals(usize(at.local)).kind, .Global => .Some(ReadOnly.Unmarked), _ => .None);
   (mut(i) : u32) = u32(0);
   while(i < at.step_count, i = (i + u32(1)), {
     match(
       body.steps(usize(at.first_step + i)),
       .DerefRef(is_mut) => if(!is_mut, {
-        shared = true;
+        why = .Some(ReadOnly.Reference);
       }),
+      .DerefOwn(handle) => match(
+        handle,
+        .Box => (),
+        _ => {
+          why = .Some(ReadOnly.Counted);
+        }
+      ),
       .DerefRaw => {
-        shared = false;
+        why = .None;
       },
       _ => ()
     );
   });
-  shared
+  why
 });
-/// Every write of `body` through a `&` reference, in the order of its statements.
-shared_writes :: (fn(body : &Body, ensures(found.is_empty() || !body.steps.is_empty())) -> (found : ArrayList(SharedWrite)))({
-  mut(found) := ArrayList(SharedWrite).new();
+/// Every write of `body` to a read-only place, in the order of its statements. The
+/// initializer of a module-level binding stores the binding.
+read_only_writes :: (fn(body : &Body, ensures(found.is_empty() || !body.stmts.is_empty())) -> (found : ArrayList(ReadOnlyWrite)))({
+  mut(found) := ArrayList(ReadOnlyWrite).new();
+  if(body.key.at.*.module_path.*.starts_with("auto-generated://"), {
+    return(found);
+  });
   mut(accesses) := ArrayList(Access).new();
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
     accesses.clear();
     stmt_accesses(body, StmtId(s), &mut accesses);
     for(&accesses, access => {
-      if(_writes(access.*.kind) && _behind_shared(body, access.*.place), {
-        found.push(SharedWrite(stmt : StmtId(s), place : access.*.place));
-      });
+      if(
+        _writes(access.*.kind),
+        match(
+          read_only(body, access.*.place),
+          .Some(why) => if(!((why == ReadOnly.Unmarked) && (body.kind == BodyKind.Init) && (access.*.kind == AccessKind.Assign)), {
+            found.push(ReadOnlyWrite(stmt : StmtId(s), place : access.*.place, why : why));
+          }),
+          .None => ()
+        )
+      );
     });
   });
   found
 });
-export(SharedWrite, shared_writes);
+export(ReadOnly, ReadOnlyWrite, read_only, read_only_writes);
