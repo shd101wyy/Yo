@@ -647,7 +647,7 @@ Yo 不保证对 `recur` 或任何调用做尾调用消除，因此很深的递�
 | --- | --- |
 | 运行 `main` 的线程 | 系统给进程主线程的大小：在 Linux（`ulimit -s`）和 macOS 上通常是 8 MiB。在 Windows 上，`main` 运行在自己的 1 GiB 线程上 |
 | 程序启动的线程：`Thread`、`ThreadPool` 的工作线程、`spawn_blocking` | 2 MiB；Windows 上是 1 MiB |
-| WebAssembly | Emscripten 给的 64 KiB；`--cflags "-sSTACK_SIZE=1048576"` 使它成为 1 MiB |
+| WebAssembly | 1 MiB；`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变它 |
 
 小函数在不优化时每次调用约占 100 字节，使用 `--optimize 2` 时占 16 到 50 字节：不优化时，
 在 `main` 中大约可以嵌套 85,000 层，在 `Thread` 中大约 20,000 层。格式化文本或返回大值的
@@ -663,7 +663,7 @@ help: a root module that declares `main_stack_size :: usize(...)` runs main on a
 
 来自程序外部的文本不能决定 std 解析器的递归深度：数组与对象（或表）嵌套超过 128 层时
 `json.parse` 和 `toml.parse` 拒绝它，分组嵌套超过 128 层时 `Regex.new` 拒绝它，错误都是
-`NestedTooDeep(limit, pos)`。128 层在表中的每个栈上都放得下，只有 WebAssembly 例外：它需要 1 MiB。
+`NestedTooDeep(limit, pos)`。128 层在表中的每个栈上都放得下。
 
 深度没有已知上限的递归，最好写成在 `ArrayList` 上的循环，它在堆上增长。如果递归是正确的写法，
 只是需要更多空间，就由根模块（传给 `yo compile` 的文件，或 `build.yo` 中 `root` 指定的文件）

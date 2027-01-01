@@ -1,10 +1,8 @@
 //! The parsers of std that read text from others take 128 levels, and answer
 //! the 129th with an error (issues/fixed/2027-01-01-json-and-toml-parse-recurse-without-a-limit.md).
-//! The accepted ones run on a `Thread`, whose stack has 2 MiB.
-pragma(Pragma.SkipWasm); // OS threads
+//! That 128 fit a thread is `parse-depth-thread.test.yo`.
 { assert } :: import("std/assert");
 { String } :: import("std/string");
-{ Thread } :: import("std/thread");
 json :: import("std/encoding/json");
 toml :: import("std/encoding/toml");
 { Regex } :: import("std/regex");
@@ -27,14 +25,11 @@ toml_error :: (fn(text : String) -> String)(
 regex_error :: (fn(text : String) -> String)(
   match(Regex.new(text.as_str()), .Ok(_) => `compiled`, .Err(e) => e.to_string())
 );
-test("JSON takes 128 levels on a thread", {
-  ok := Thread(bool).spawn((io : Io) => {
-    text := around("[", "1", "]", usize(128));
-    value := json.parse(text.as_str()).unwrap();
-    objects := around("{\"a\":", "1", "}", usize(128));
-    (json.stringify(&value) == text) && (value.clone() == value) && json.parse(objects.as_str()).is_ok()
-  });
-  assert(ok.join(), "parsed, written, copied and compared");
+test("128 levels are accepted", {
+  assert(json_error(around("[", "1", "]", usize(128))) == `parsed`, "JSON arrays");
+  assert(json_error(around("{\"a\":", "1", "}", usize(128))) == `parsed`, "JSON objects");
+  assert(toml_error(`a = ${around("{b = ", "1", "}", usize(128))}`) == `parsed`, "TOML tables");
+  assert(regex_error(around("(", "a", ")", usize(128))) == `compiled`, "regex groups");
 });
 test("JSON refuses the 129th level and says where it opens", {
   limit := "arrays and objects nested more than 128 deep at position ";
@@ -44,16 +39,6 @@ test("JSON refuses the 129th level and says where it opens", {
 });
 test("JSON counts what is open, not what was", {
   assert(json_error(`[${times("[[]],{\"a\":[1]},", usize(200))}1]`) == `parsed`, "200 neighbours");
-});
-test("TOML takes 128 levels on a thread", {
-  ok := Thread(bool).spawn((io : Io) => {
-    arrays := toml.parse(`a = ${around("[", "1", "]", usize(128))}`.as_str()).unwrap();
-    tables := toml.parse(`a = ${around("{b = ", "1", "}", usize(128))}`.as_str()).unwrap();
-    dotted := toml.parse(`${times("a.", usize(128))}a = 1`.as_str()).unwrap();
-    written := toml.stringify(&tables);
-    (arrays.clone() == arrays) && dotted.is_table() && (toml.parse(written.as_str()).unwrap() == tables)
-  });
-  assert(ok.join(), "parsed, written, copied and compared");
 });
 test("TOML refuses the 129th level, however it is written", {
   limit := "TOML error: arrays and tables nested more than 128 deep at byte ";
@@ -69,25 +54,9 @@ test("TOML refuses the 129th level, however it is written", {
   assert(toml_error(`a = ${times("[", usize(300000))}`) == `${limit}132`, "nothing but open brackets");
   assert(toml_error(`a = [${times("[[]],{b.c=[1]},", usize(200))}1]\nb = [[1]]`) == `parsed`, "200 neighbours");
 });
-test("a regex takes groups 128 deep on a thread", {
-  ok := Thread(bool).spawn((io : Io) => {
-    re := Regex.new(around("(", "a", ")", usize(128)).as_str()).unwrap();
-    re.is_match("a") && !re.is_match("b")
-  });
-  assert(ok.join(), "compiled and matched");
-});
 test("a regex refuses the 129th group and says where it opens", {
   limit := "regex error: groups nested more than 128 deep at byte ";
   assert(regex_error(around("(", "a", ")", usize(129))) == `${limit}128`, "groups");
   assert(regex_error(around("(?:", "a", ")", usize(129))) == `${limit}384`, "groups without a capture");
   assert(regex_error(times("(a)", usize(200))) == `compiled`, "200 neighbours");
-});
-test("a long regex needs no deeper stack", {
-  ok := Thread(bool).spawn((io : Io) => {
-    words := Regex.new(`^(?:${times("a|", usize(20000))}b)$`.as_str()).unwrap();
-    optional := Regex.new("^a{0,20000}$").unwrap();
-    lazy := Regex.new("^a{0,20000}?$").unwrap();
-    words.is_match("b") && !words.is_match("c") && (optional.is_match("aaa") && lazy.is_match("aaa"))
-  });
-  assert(ok.join(), "20,000 alternatives, and 20,000 optional copies");
 });

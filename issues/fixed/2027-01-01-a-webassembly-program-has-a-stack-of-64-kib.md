@@ -4,6 +4,8 @@
 
 **Found:** 2027-01-01, with the nesting limit of std's parsers.
 
+**Status:** fixed in v0.2.100.
+
 ## Reproducer
 
 ```yo
@@ -26,6 +28,8 @@ groups 64 deep ends in the trap.
 
 ## Fix
 
-VERDICTS-140 (`VERDICTS-140.wasip1-driver`, v0.3.1) links WebAssembly itself, with 1 MiB and `--stack-first`. With `--cflags "-sSTACK_SIZE=1048576"` 128 levels
-of JSON, TOML and regex groups pass today, with and without optimization. Close this issue with that driver, and take `SkipWasm` off the cases of
-`tests/encoding/parse-depth.test.yo` that need no thread.
+`yo` passes `-sSTACK_SIZE=1048576`, the 1 MiB that Rust gives and that VERDICTS-140 decided for the driver of v0.3.1, in front of the words of `--cflags`, so
+that a size written there still wins. The stack of a thread has the same size (`DEFAULT_PTHREAD_STACK_SIZE` is 0, which means `STACK_SIZE`).
+
+Tests: `tests/cli-cases/a-webassembly-program-has-a-stack-of-1-mib`; `tests/fixtures/deep-nesting.yo`, which CI builds without optimization and runs on both
+WebAssembly targets; `tests/encoding/parse-depth.test.yo`, which now runs there too.
