@@ -10,7 +10,14 @@
 { println } :: import("std/fmt");
 { String } :: import("std/string");
 T :: trait(go : (fn(self : &mut Self) -> unit));
-impl(String, T(go : (fn(self : &mut Self) -> unit)({ self.* = String.from("x"); })));
+impl(
+  String,
+  T(
+    go : (fn(self : &mut Self) -> unit)({
+      self.* = String.from("x");
+    })
+  )
+);
 f :: (fn(p : &String) -> unit)({
   (z : &mut Dyn(T)) = dyn(&mut p.*);
   z.go();
