@@ -109,6 +109,10 @@ _zeroed :: (fn(capacity : usize) -> ArrayList(u8))({
   b.resize_with_byte(capacity, int(0));
   b
 });
+// The capacity a wrapper works with: at least one byte. With none, a reader
+// could take nothing from its stream and would report its end, and a writer
+// would wait for ever for room.
+_at_least_one :: (fn(capacity : usize) -> usize)(if(capacity == usize(0), usize(1), capacity));
 impl(
   generic(R : Type),
   where(R <: Read),
@@ -117,10 +121,11 @@ impl(
   new : (fn(inner : R) -> Self)(
     Self.with_capacity(inner, usize(4096))
   ),
-  /// Wrap `inner` (moved in) with a `capacity`-byte buffer.
-  with_capacity : (fn(inner : R, capacity : usize) -> Self)(
-    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufReaderState).new(_BufReaderState(_buf : _zeroed(capacity), _pos : usize(0), _filled : usize(0), _capacity : capacity, _filling : false, _waiters : Rc.new(UnsafeCell(ArrayList(Waker)).new(ArrayList(Waker).new()))))))
-  ),
+  /// Wrap `inner` (moved in) with a `capacity`-byte buffer, at least one byte.
+  with_capacity : (fn(inner : R, capacity : usize) -> Self)({
+    cap := _at_least_one(capacity);
+    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufReaderState).new(_BufReaderState(_buf : _zeroed(cap), _pos : usize(0), _filled : usize(0), _capacity : cap, _filling : false, _waiters : Rc.new(UnsafeCell(ArrayList(Waker)).new(ArrayList(Waker).new()))))))
+  }),
   /// The inner reader, lent.
   get_ref : (fn(self : &Self) -> &R)(&self._inner),
   /// Unwrap the reader, giving the inner one back by value (Rust's
@@ -260,10 +265,11 @@ impl(
   new : (fn(inner : W) -> Self)(
     Self.with_capacity(inner, usize(4096))
   ),
-  /// Wrap `inner` (moved in) with a `capacity`-byte buffer.
-  with_capacity : (fn(inner : W, capacity : usize) -> Self)(
-    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufWriterState).new(_BufWriterState(_buf : ArrayList(u8).with_capacity(capacity), _capacity : capacity, _flushing : false, _waiters : Rc.new(UnsafeCell(ArrayList(Waker)).new(ArrayList(Waker).new()))))))
-  ),
+  /// Wrap `inner` (moved in) with a `capacity`-byte buffer, at least one byte.
+  with_capacity : (fn(inner : W, capacity : usize) -> Self)({
+    cap := _at_least_one(capacity);
+    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufWriterState).new(_BufWriterState(_buf : ArrayList(u8).with_capacity(cap), _capacity : cap, _flushing : false, _waiters : Rc.new(UnsafeCell(ArrayList(Waker)).new(ArrayList(Waker).new()))))))
+  }),
   /// The inner writer, lent.
   get_ref : (fn(self : &Self) -> &W)(&self._inner),
   /// Unwrap the writer WITHOUT writing anything: the inner writer by value

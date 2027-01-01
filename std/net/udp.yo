@@ -112,6 +112,9 @@ _recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Res
     .Ok((usize(r), from))
   })
 );
+// Where the bytes of `data` are. An empty datagram is a legal one, and an empty
+// list may have no buffer.
+_bytes_of :: (fn(data : &ArrayList(u8)) -> *u8)(match(data.ptr(), .Some(p) => p, .None => (*u8)("")));
 impl(
   UdpSocket,
   /// Create and bind a UDP socket to the given address.
@@ -174,7 +177,7 @@ impl(
     io.async({ self : &self.*, data : &data.*, addr }(e : Io) => {
       fd := self._cell.*._fd;
       saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
-      r := e.await(unsafe(IO_udp.sendto(fd, data.ptr().unwrap(), data.len(), i32(0), saddr._addr.buf, saddr._addr.len, e)));
+      r := e.await(unsafe(IO_udp.sendto(fd, unsafe(_bytes_of(data)), data.len(), i32(0), saddr._addr.buf, saddr._addr.len, e)));
       .Ok(usize(try(IoError.check(r))))
     })
   ),
@@ -241,7 +244,7 @@ impl(
   send : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, IoError))))(
     io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := self._cell.*._fd;
-      r := e.await(unsafe(IO_udp.send(fd, data.ptr().unwrap(), data.len(), i32(0), e)));
+      r := e.await(unsafe(IO_udp.send(fd, unsafe(_bytes_of(data)), data.len(), i32(0), e)));
       .Ok(usize(try(IoError.check(r))))
     })
   ),
