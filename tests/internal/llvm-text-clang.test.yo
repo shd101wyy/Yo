@@ -18,7 +18,7 @@ fs_file :: import("std/fs/file");
 { Command } :: import("std/process/command");
 { write_text } :: import("../../src/codegen/llvm/text.yo");
 { build_program } :: import("../llvm/program.yo");
-{ clangs, report } :: import("../llvm/clangs.yo");
+{ clangs, with_libm, printed, report } :: import("../llvm/clangs.yo");
 test("llvm text: clang compiles the program, links it with C and it gives C's answers", {
   // The System V functions of the program are for x86-64 outside Windows.
   system_v := ((arch == Arch.X86_64) && (platform != Platform.Windows));
@@ -38,10 +38,10 @@ test("llvm text: clang compiles the program, links it with C and it gives C's an
       if(system_v, {
         cc = cc.arg("-DSYSTEM_V");
       });
-      built := io.await(cc.arg("tests/llvm/program.c").arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
+      built := io.await(with_libm(cc.arg("tests/llvm/program.c").arg(ir.as_str())).arg("-o").arg(exe.as_str()).output(io)).unwrap();
       assert(built.status.success(), report(&what, &built));
       ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
-      answers := String.from_bytes(ran.stdout.clone());
+      answers := printed(&ran);
       assert((ran.status.code() == Option(i32).Some(i32(7))) && (answers == `panic: the sum "overflows" at 42\n`), report(&what, &ran));
       trapped := io.await(Command.new(exe.as_str()).arg("trap").output(io)).unwrap();
       assert((trapped.status.code() == Option(i32).Some(i32(9))) && trapped.stdout.is_empty(), report(&what, &trapped));
