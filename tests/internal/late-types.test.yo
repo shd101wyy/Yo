@@ -11,8 +11,8 @@
 { Emitter } :: import("../../src/emitter.yo");
 { expr_info_table_new } :: import("../../src/expr-info.yo");
 { host_target } :: import("../../src/target.yo");
-{ TypeValue, TypeValueNode, shared_list, no_types } :: import("../../src/types/definitions.yo");
-{ t_i32, t_i64, t_ptr, t_array, t_dyn_simple } :: import("../../src/types/creators.yo");
+{ TypeValue, TypeValueNode, SharedList, shared_list, no_types } :: import("../../src/types/definitions.yo");
+{ t_i32, t_i64, t_ptr, t_array } :: import("../../src/types/creators.yo");
 { CodeGenContext, get_type_string } :: import("../../src/codegen/utils/index.yo");
 { generate_type_declarations } :: import("../../src/codegen/types/generation.yo");
 { register_collect_type } :: import("../../src/codegen/types/collection.yo");
@@ -56,10 +56,10 @@ _struct :: (fn(id : &str, a : TypeValue, b : TypeValue) -> TypeValue)(
 );
 /// `enum(V(a : <a>, b : <b>), W(a : i64, b : i64))`.
 _enum :: (fn(id : &str, a : TypeValue, b : TypeValue) -> TypeValue)({
-  mut(labels) := ArrayList(Rc(ArrayList(String))).new();
+  mut(labels) := ArrayList(SharedList(String)).new();
   labels.push(shared_list(_names(`a`, `b`)));
   labels.push(shared_list(_names(`a`, `b`)));
-  mut(fields) := ArrayList(Rc(ArrayList(TypeValue))).new();
+  mut(fields) := ArrayList(SharedList(TypeValue)).new();
   fields.push(shared_list(_types(a, b)));
   fields.push(shared_list(_types(t_i64(), t_i64())));
   mut(numbers) := ArrayList(i64).new();
@@ -91,6 +91,12 @@ _once :: (fn(text : &String, part : String) -> usize)(
     .None => panic(`no "${part}" in:\n${text}`)
   )
 );
+/// Where the body of the type `name` begins; its names come before the bodies.
+_body :: (fn(text : &String, name : &String) -> usize)({
+  at := _once(text, `struct ${name}_struct {`);
+  assert(_once(text, `typedef struct ${name}_struct ${name};`) < at, `${name} has no name before its body:\n${text}`);
+  at
+});
 test("the types that a late struct holds are declared, each before its holder", {
   mut(context) := _declared();
   inner := _struct("late_inner", t_i32(), t_i64());
@@ -106,6 +112,22 @@ test("the types that a late struct holds are declared, each before its holder", 
   row_name := get_type_string(&row, &mut context);
   behind_name := get_type_string(&behind, &mut context);
   assert(context.emitter.print() == text, "the names of the parts ask for no further declaration");
-  eprintln(text);
-  eprintln(`${inner_name} ${choice_name} ${row_name} ${behind_name} ${outer_name}`);
+  (inner_at, choice_at, row_at, outer_at) := (_body(&text, &inner_name), _body(&text, &choice_name), _body(&text, &row_name), _body(&text, &outer_name));
+  assert((inner_at < choice_at) && (choice_at < row_at) && (row_at < outer_at), `a holder comes before what it holds:\n${text}`);
+  behind_at := _body(&text, &behind_name);
+  assert(_once(&text, `typedef struct ${behind_name}_struct ${behind_name};`) < outer_at, `a pointer's type has no name before the pointer:\n${text}`);
+  assert(behind_at != outer_at, "two types, two bodies");
+});
+test("a late array is declared, and a second late type declares only what is new", {
+  mut(context) := _declared();
+  part := _struct("late_part", t_i32(), t_i32());
+  row := t_array(&part, usize(2));
+  row_name := get_type_string(&row, &mut context);
+  part_name := get_type_string(&part, &mut context);
+  second := _struct("late_second", Rc.clone(row), Rc.clone(part));
+  second_name := get_type_string(&second, &mut context);
+  text := context.emitter.print();
+  // `_body` also refuses a second body.
+  (part_at, row_at, second_at) := (_body(&text, &part_name), _body(&text, &row_name), _body(&text, &second_name));
+  assert((part_at < row_at) && (row_at < second_at), `a holder comes before what it holds:\n${text}`);
 });
