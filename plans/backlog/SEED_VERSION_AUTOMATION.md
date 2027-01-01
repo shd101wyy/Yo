@@ -113,10 +113,13 @@ accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `ra
 (`_build_erases_proved_checks`, `src/evaluator/builtins/build.yo`), and `std/build.yo` passes none. A build file that
 wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-checks`).
 
-**Generation B (parked, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in `std/build.yo` get
-`(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` and
-`FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
-(the repository's own) has to wait for `SEED_VERSION`.
+**The library builtins (v0.2.99):** those of v0.2.98 count at most four arguments and refuse the fifth, which is this one
+(`issues/fixed/2026-12-31-a-library-of-a-build-file-cannot-be-told-to-erase-its-proved-checks.md`).
+
+**Generation B (parked, v0.2.100, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in
+`std/build.yo` get `(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and
+`docs/{en-US,zh-CN}/BUILD_SYSTEM.md` name it. All three get it together, once `SEED_VERSION` is v0.2.99: the builtins of
+v0.2.98 refuse it for the two libraries, the seed evaluates `std/build.yo`, and one refused call fails the whole module.
 
 ## Seed-gated follow-up (2026-12-31): the heap reports' label is a `cond` value (v0.2.99)
 
