@@ -1,0 +1,23 @@
+{ assert } :: import("std/assert");
+// A C callback whose parameters point to `const` is written with `c_type`: the
+// header's `int (*)(const void *, const void *)` is then matched in full.
+{ const_void, qsort } :: c_include(
+  "<stdlib.h>",
+  const_void : c_type("const void"),
+  qsort : (fn(base : *void, n : usize, size : usize, compare : (fn(a : *const_void, b : *const_void) -> i32)) -> unit)
+);
+_ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
+  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  x := unsafe((*i32)(a).*);
+  y := unsafe((*i32)(b).*);
+  cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
+});
+test("a Yo function is the callback of qsort, whose parameters are pointers to const", {
+  mut(xs) := Array(i32, usize(4))(i32(9), i32(-3), i32(5), i32(0));
+  // SAFETY: the array has four elements of four bytes, and `_ascending` keeps neither pointer.
+  unsafe(qsort((*void)(addr_of(xs(usize(0)))), usize(4), usize(4), _ascending));
+  assert(xs(usize(0)) == i32(-3), "the smallest is first");
+  assert(xs(usize(1)) == i32(0), "then the next");
+  assert(xs(usize(2)) == i32(5), "then the next");
+  assert(xs(usize(3)) == i32(9), "the largest is last");
+});
