@@ -12,12 +12,19 @@ U :: enum(A(s : String), B(x : usize, y : usize, z : usize));
 main :: (fn(io : Io) -> unit)({
   m := Mutex(U).new(U.A(String.from("a heap string, which is long enough")));
   io.await(
-    m.with_lock(&mut ({ m : &m }(v) => {
-      match(&v.*, .A(s) => {
-        m.set(U.B(usize(4096), usize(4096), usize(4096)));
-        println(s);
-      }, .B(_, _, _) => ());
-    }), io)
+    m.with_lock(
+      &mut ({ m : &m }(v) => {
+        match(
+          &v.*,
+          .A(s) => {
+            m.set(U.B(usize(4096), usize(4096), usize(4096)));
+            println(s);
+          },
+          .B(_, _, _) => ()
+        );
+      }),
+      io
+    )
   );
 });
 export(main);

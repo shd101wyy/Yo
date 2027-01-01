@@ -335,7 +335,8 @@ impl(
   _DropLog,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      self.drops.*.with_mut(l => l.push(self.id));
+      id := self.id;
+      self.drops.*.with_mut(l => l.push(id));
     })
   )
 );
@@ -346,36 +347,30 @@ test("Test set drops the value it replaces, once", {
     m.set(_DropLog(id : i32(2), drops : Rc.clone(drops)));
     assert(drops.*.with(l => ((l.len() == usize(1)) && (l(usize(0)) == i32(1)))), "the old value is dropped by set");
     io.await(
-      m.with_lock(v => {
-        v.* = _DropLog(id : i32(3), drops : Rc.clone(drops));
+      m.with_lock({ d : &drops }(v) => {
+        v.* = _DropLog(id : i32(3), drops : Rc.clone(d.*));
       }, io)
     );
     assert(drops.*.with(l => ((l.len() == usize(2)) && (l(usize(1)) == i32(2)))), "a store in the body drops too");
   };
   assert(drops.*.with(l => ((l.len() == usize(3)) && (l(usize(2)) == i32(3)))), "and the last with the mutex");
 });
-_SetAgain :: struct(log : Rc(RefCell(ArrayList(i64))), m : Option(Rc(Mutex(i64))));
+_SetAgain :: struct(n : i32, home : Option(Rc(Mutex(Self))));
 impl(
   _SetAgain,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      match(
-        &self.m,
-        .Some(m) => {
-          m.*.set(m.*.get() + i64(1));
-          self.log.*.with_mut(l => l.push(m.*.get()));
-        },
-        .None => ()
-      );
+      match(&self.home, .Some(m) => m.*.*.set(_SetAgain(n : i32(3), home : .None)), .None => ());
     })
   )
 );
 test("Test set runs the old value's Drop outside the guard", {
-  log := Rc.new(RefCell(ArrayList(i64)).new(ArrayList(i64).new()));
-  other := Rc.new(Mutex(i64).new(i64(0)));
-  m := Mutex(_SetAgain).new(_SetAgain(log : Rc.clone(log), m : .Some(Rc.clone(other))));
-  m.set(_SetAgain(log : Rc.clone(log), m : .None));
-  assert(log.*.with(l => ((l.len() == usize(1)) && (l(usize(0)) == i64(1)))), "the Drop ran and used a mutex");
+  m := Rc.new(Mutex(_SetAgain).new(_SetAgain(n : i32(1), home : .None)));
+  m.*.set(_SetAgain(n : i32(1), home : .Some(Rc.clone(m))));
+  // The value that goes stores into the same mutex while it is dropped.
+  m.*.set(_SetAgain(n : i32(2), home : .None));
+  n := io.await(m.*.with_lock(v => v.*.n, io));
+  assert(n == i32(3), "the old value's Drop ran after the store");
 });
 test("Test a mutex over unit, set and get", {
   m := Mutex(unit).new(());
