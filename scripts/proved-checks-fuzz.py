@@ -1480,7 +1480,7 @@ class Turns:
 
         def write():
             v, k = self.value(), self.new('v')
-            w = r.choice([f'{{ {k} := {v}; {to} = {k}; }}', f'{{ {k} := {v}; set_by(&mut {to}, {k}); }}', f'again(&mut {to}, u32({r.randint(0, 3)}))', f'{{ {k} := {to}; {to} = {k}.wrapping_add({v}); }}'])
+            w = r.choice([f'{{ {k} := {v}; {to} = {k}; }}', f'{{ {k} := {v}; set_by(&mut {to}, {k}); }}', f'again(&mut {to}, u32({r.randint(0, 3)}))', f'{{ {k} := {to}.wrapping_add({v}); {to} = {k}; }}'])
             return f'match(&mut {q}, .Some(z) => {{ {w}; }}, .None => ())' if way == 'option' else w
 
         def steps():
