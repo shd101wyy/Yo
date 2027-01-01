@@ -84,6 +84,41 @@ test("a string literal at a Yo function's *char parameter is the C string", {
   assert(unsafe(_lit_len_generic(i32(1), "four")) == usize(4), "a generic function's concrete *char parameter");
   assert(unsafe(_lit_len_generic(true, "")) == usize(0), "the empty literal");
 });
+// ── The literal that is the value of a branch, a block or a function body at
+//    a `*char` slot is the C string too; each was written as a `str` pair
+//    (issues/fixed/2026-12-31-a-branch-over-string-literals-under-a-char-pointer-annotation-emits-c-that-does-not-compile.md).
+_name_of :: (fn(b : bool) -> *char)("body");
+_pick_of :: (fn(b : bool) -> *char)(cond(b => "yes", true => "no"));
+_early :: (fn(b : bool) -> *char)({
+  if(b, {
+    return("early");
+  });
+  "late"
+});
+_generic_name :: (fn(generic(T : Type), x : T) -> *char)("generic");
+_Named :: struct(text : *char);
+test("a branch of string literals at a *char slot is the C string", {
+  (flag : bool) = runtime(true);
+  (from_cond : *char) = cond(flag => "yes", true => "no");
+  (from_if : *char) = if(flag, "yes", "no");
+  (from_match : *char) = match(flag, true => "yes", false => "no");
+  (from_block : *char) = { "block" };
+  (mut(assigned) : *char) = "a";
+  assigned = cond(flag => "yes", true => "no");
+  named := _Named(text : cond(flag => "yes", true => "no"));
+  assert(unsafe(strlen(from_cond)) == usize(3), "cond");
+  assert(unsafe(strlen(from_if)) == usize(3), "if");
+  assert(unsafe(strlen(from_match)) == usize(3), "match");
+  assert(unsafe(strlen(from_block)) == usize(5), "block");
+  assert(unsafe(strlen(assigned)) == usize(3), "an assignment");
+  assert(unsafe(strlen(named.text)) == usize(3), "a field");
+  assert(unsafe(strlen(cond(flag => "yes", true => "no"))) == usize(3), "an extern argument");
+  assert(unsafe(strlen(_name_of(flag))) == usize(4), "a function body");
+  assert(unsafe(strlen(_pick_of(flag))) == usize(3), "a function body that is a cond");
+  assert(unsafe(strlen(_early(flag))) == usize(5), "a return");
+  assert(unsafe(strlen(_early(!flag))) == usize(4), "the tail after a return");
+  assert(unsafe(strlen(_generic_name(i32(1)))) == usize(7), "a generic body");
+});
 // ── A C `...` slot reads C values: a string literal there is the C string,
 //    and a `&str` value (a (pointer, length) pair) is rejected. The pair was
 //    passed as it is, so `%s` read its pointer and the next conversion read

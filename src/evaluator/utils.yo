@@ -155,7 +155,7 @@
   get_where_clause_constraints_for_some_type,
   next_binding_where
 } :: import("../env.yo");
-{ get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
+{ get_value_of_some_type_from_env, get_trait_type_from_env, convert_comptime_type_to_runtime_type_with_expected } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
 { constant_object_key, is_constant_data } :: import("../constant-object.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, CompileTimeValueAt, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context, bindings_sig_text } :: import("./context.yo");
@@ -8351,6 +8351,52 @@ parse_raw_float :: (fn(raw : &String) -> Option(f64))({
     .None => .None
   )
 });
+/// The string literals that are the value of `e` take the type `ty` when `ty`
+/// is a byte pointer (`*char`, `*u8`): such a literal is a C string, and
+/// codegen renders it at the type recorded here, else as a `str` pair. Reaches
+/// what `adopt_never_type` reaches: the tail of a block and the arms of a
+/// `cond`/`match`. A no-op for every other `ty` and every other value.
+adopt_byte_pointer_literal :: (fn(e : &AstExpr, ty : &TypeValue, env : &Environment, ctx : &EvalContext) -> unit)({
+  if(!is_pointer_type(ty), {
+    return(());
+  });
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(nargs), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(nargs.last().cloned(), .Some(tail) => recur(&tail, ty, env, ctx), .None => ()),
+      (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)) => {
+        (ai : usize) = usize(0);
+        while(ai < nargs.len(), ai = (ai + usize(1)), {
+          match(
+            nargs.get(ai).cloned(),
+            .Some(arm) => if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
+              match(
+                arm,
+                Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(arm_args.get(usize(1)).cloned(), .Some(arm_body) => recur(&arm_body, ty, env, ctx), .None => ()),
+                _ => ()
+              );
+            }),
+            .None => ()
+          );
+        });
+      },
+      true => ()
+    ),
+    _ => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+      .Some(info) => if(is_comptime_string_type(&info.ty()), {
+        lowered := convert_comptime_type_to_runtime_type_with_expected(&info.ty(), &Option(TypeValue).Some(Rc.clone(ty)), env);
+        if(is_pointer_type(&lowered), {
+          // The node is a `*char` from here on, so a temporary made for it
+          // is one too.
+          info.set_ty(Rc.clone(lowered));
+          expr_info_set_converted_runtime_type(&info, &Option(TypeValue).Some(lowered));
+        });
+      }),
+      .None => ()
+    )
+  );
+});
 /// Give a `never`-typed expression the type of the context it flows into
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.6). The type checker has already
 /// accepted it there — `never` flows into every type — and codegen needs a
@@ -8403,6 +8449,7 @@ export(
   is_valid_variable_name,
   set_expr_as_consumed,
   adopt_never_type,
+  adopt_byte_pointer_literal,
   note_constant_instance
 );
 /// True when the innermost function body under evaluation belongs to a
