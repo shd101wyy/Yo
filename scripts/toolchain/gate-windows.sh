@@ -87,27 +87,31 @@ case $part in
     ;;
   smoke)
     s0=$(date +%s)
-    yo compile hello.yo --cc bundled --target $own -v -o hello.exe >hello.log
+    yo compile hello.yo -v -o hello.exe >hello.log
     echo "time: hello.yo, -O0: $(($(date +%s) - s0)) s"
     is "yo compile" "$(./hello.exe)" "hello 2 16"
-    yo compile hello-mimalloc.yo --cc bundled --target $own --optimize 2 -v -o hello-mi.exe >mi.log
+    grep -q -- "--target=$llvm " hello.log || { cat hello.log; fail "the default target is not $own"; }
+    echo "ok: with no option it is the bundled toolchain and $own"
+    yo compile hello.yo --cc bundled --target $own -o hello-named.exe >/dev/null
+    is "yo compile, with both named" "$(./hello-named.exe)" "hello 2 16"
+    yo compile hello-mimalloc.yo --optimize 2 -v -o hello-mi.exe >mi.log
     is "yo compile --optimize 2, with mimalloc" "$(./hello-mi.exe)" "hello 2 16"
     grep -q "runtime/$own/mimalloc.o" mi.log || { cat mi.log; fail "the toolchain's mimalloc was not linked"; }
     echo "ok: the toolchain's mimalloc is linked"
-    yo compile hello.yo --cc bundled --target $own --optimize 2 --emit-chunks 2 -v -o hello-chunks.exe >chunks.log
+    yo compile hello.yo --optimize 2 --emit-chunks 2 -v -o hello-chunks.exe >chunks.log
     is "yo compile --emit-chunks 2, with ThinLTO" "$(./hello-chunks.exe)" "hello 2 16"
-    yo compile hello.yo --cc bundled --target $own -g -o hello-g.exe >/dev/null
+    yo compile hello.yo -g -o hello-g.exe >/dev/null
     is "yo compile -g" "$(./hello-g.exe)" "hello 2 16"
     [ -s hello-g.pdb ] || fail "no hello-g.pdb"
     echo "ok: its debug information is in hello-g.pdb"
-    yo compile hello.yo --cc bundled --target $own --static-library -o libhello >/dev/null
+    yo compile hello.yo --static-library -o libhello >/dev/null
     [ -s libhello.a ] || fail "no libhello.a"
     echo "ok: yo compile --static-library"
 
     mkdir project && cd project
     yo init demo >/dev/null 2>&1 || yo init >/dev/null
     cd "$(dirname "$(find . -name build.yo | head -1)")"
-    yo build --cc bundled --target $own >"$o/build.log" 2>&1 || { cat "$o/build.log"; fail "yo build"; }
+    yo build >"$o/build.log" 2>&1 || { cat "$o/build.log"; fail "yo build"; }
     exe=$(find yo-out -path '*/bin/*' -name '*.exe' | head -1)
     "$exe" >/dev/null || fail "the built program"
     echo "ok: yo init, yo build, and the program runs"
@@ -142,8 +146,8 @@ case $part in
   suite)
     for f in tests src std vendor pack scripts yo.toml yo.lock spec-baseline.tsv toolchain.lock; do cp -R "$REPO/$f" .; done
     rc=0
-    yo test ./tests --cc bundled --target $own --exclude tests/internal --exclude tests/cli-cases --std-path ./std --shard "$5" || rc=1
-    yo test ./std --cc bundled --target $own --std-path ./std --shard "$5" || rc=1
+    yo test ./tests --exclude tests/internal --exclude tests/cli-cases --std-path ./std --shard "$5" || rc=1
+    yo test ./std --std-path ./std --shard "$5" || rc=1
     exit $rc
     ;;
   *) fail "no part $part" ;;
