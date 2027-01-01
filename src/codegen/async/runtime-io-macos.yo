@@ -1877,8 +1877,13 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
   ASYNC_DEBUG("[Io] Started async write: fd=%d size=%u offset=%llu (pending=%zu)\\n",
               fd, size, (unsigned long long)offset, __yo_pending_io_count);
 }
+// What an abandoned operation that opened a descriptor does with it.
+static void __yo_io_discard_fd(int32_t fd) {
+  close(fd);
+}
 // Async openat - synchronous open wrapped in immediately-completed future
 static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
   
   // Perform synchronous open
@@ -2083,6 +2088,7 @@ static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_
 
 // Async socket - create socket (non-blocking for async kqueue operations)
 static void __yo_async_socket_op(__yo_io_future_t* future, int32_t domain, int32_t type, int32_t protocol) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
   int result = socket(domain, type, protocol);
   if (result >= 0) __yo_kq_set_nonblocking(result);
@@ -2118,6 +2124,7 @@ static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32
 // (macOS accept inherits the listener's O_NONBLOCK, but a listener created
 // elsewhere may be blocking).
 static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void* addr, uint32_t* addrlen) {
+  future->discard_result = __yo_io_discard_fd;
   __yo_io_init();
   if (!__yo_kq_dir_busy(sockfd, 0)) {
     int r = accept(sockfd, (struct sockaddr*)addr, (socklen_t*)addrlen);
