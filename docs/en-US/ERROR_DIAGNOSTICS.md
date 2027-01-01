@@ -334,11 +334,10 @@ without a family render without a code.
 
 Codes are allocated in bands: E00xx–E02xx syntax, E03xx–E05xx name/scope/
 module resolution, E06xx–E08xx types and traits, E09xx–E10xx ownership and
-async, E11xx–E12xx comptime, E13xx internal errors, E15xx the CLI/build/
+async, E11xx–E12xx comptime, E13xx internal codegen, E15xx the CLI/build/
 dependency toolchain. Two of those bands name failures that have no source
-span. `E1301` is an internal compiler error — a compiler bug, to
-report rather than chase in your program; it names a function when the borrow
-checker has no verdict on its body. The E15xx family is what
+span. `E1301` is the internal-compiler-error wrapper — a compiler bug, to
+report rather than chase in your program. The E15xx family is what
 `yo install` / `yo add` / `yo update` raise — the fetch, manifest and lock
 failures an agent hits on a fresh clone:
 
