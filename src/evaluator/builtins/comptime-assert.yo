@@ -25,7 +25,7 @@
   expr_info_table_get,
   lookup_method_callee_type
 } :: import("../../expr-info.yo");
-{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
+{ Environment, snapshot_env, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { EvalContext, in_untaken_match_arm } :: import("../context.yo");
 {
   EvalValue,
@@ -448,7 +448,15 @@ evaluate_comptime_assert :: (
       return(.Ok(Rc.clone(expr.*)));
     }
   );
-  evaluated_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
+  // The assert of a compile-time function's clause: the clause writes nothing
+  // of the program (E0959).
+  prev_clause_env := ctx.clause_env.clone();
+  if(clause_head_of_check(expr).is_some(), {
+    ctx.clause_env = Option(Environment).Some(snapshot_env(env));
+  });
+  arg_result := evaluate_expression_raw(&arg_expr, env, ctx);
+  ctx.clause_env = prev_clause_env;
+  evaluated_arg := try(arg_result);
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
   arg_info := match(
     arg_info_opt,

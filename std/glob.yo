@@ -74,8 +74,7 @@ _class_matches :: (fn(pb : &ArrayList(u8), ci : usize, end : usize, t : u8) -> b
   });
   false
 });
-// One matching run over pattern bytes `pb` from `pi0` and text bytes `tb`
-// from `ti0`.
+// Whether all of the text bytes `tb` match all of the pattern bytes `pb`.
 //
 // A single `*` (any bytes except `/`) is resolved ITERATIVELY: a mismatch
 // backtracks to the most recent `*` and lets it absorb one more byte, so a
@@ -83,23 +82,26 @@ _class_matches :: (fn(pb : &ArrayList(u8), ci : usize, end : usize, t : u8) -> b
 // the `/` barrier keeps it exact: every literal `/` in the pattern must match
 // a `/` in the text and no `*` may eat one, so the text a later `*` is asked
 // to absorb on backtrack never contains a `/` that an earlier `*` "should
-// have" taken. Only `**` (any bytes, `/` included) recurses — once per
-// candidate resume position — so cost is polynomial in the text and
-// exponential only in the number of `**`s. The previous matcher recursed on
-// EVERY `*` as well (`*a*a*a*a…` against a long run of `a`s never returned)
-// and compared class members literally, so `[a-z]` matched only `a`, `-`
-// and `z` (issues/fixed/glob-ranges-unimplemented-and-star-exponential.md).
+// have" taken.
+//
+// `**` (any bytes, `/` included) is a second place to resume at, tried when no
+// `*` after it can absorb more. Only the most recent `**` counts: what an
+// earlier one would absorb in addition, this one can. So nothing recurses, and
+// a run is polynomial whatever the pattern holds.
 //
 // `?` and `[…]` match one byte that is not `/`; `[!…]` / `[^…]` negate; an
 // unterminated `[` matches nothing.
-_glob_match_impl :: (fn(pb : &ArrayList(u8), pi0 : usize, tb : &ArrayList(u8), ti0 : usize) -> bool)({
+_glob_match_impl :: (fn(pb : &ArrayList(u8), tb : &ArrayList(u8)) -> bool)({
   plen := pb.len();
   tlen := tb.len();
-  (mut(pi) : usize) = pi0;
-  (mut(ti) : usize) = ti0;
+  (mut(pi) : usize) = usize(0);
+  (mut(ti) : usize) = usize(0);
   (mut(has_star) : bool) = false;
   (mut(star_p) : usize) = usize(0);
   (mut(star_t) : usize) = usize(0);
+  (mut(has_deep) : bool) = false;
+  (mut(deep_p) : usize) = usize(0);
+  (mut(deep_t) : usize) = usize(0);
   while(true, {
     (mut(advanced) : bool) = false;
     cond(
@@ -107,25 +109,19 @@ _glob_match_impl :: (fn(pb : &ArrayList(u8), pi0 : usize, tb : &ArrayList(u8), t
         p := pb(pi);
         cond(
           ((p == u8(42)) && ((pi + usize(1)) < plen) && (pb(pi + usize(1)) == u8(42))) => {
-            // `**`, plus an optional `/` right after it: hand every resume
-            // position to a fresh run.
-            (mut(npi) : usize) = (pi + usize(2));
+            // `**`, plus an optional `/` right after it.
+            deep_p = (pi + usize(2));
             cond(
-              ((npi < plen) && (pb(npi) == u8(47))) => {
-                npi = (npi + usize(1));
+              ((deep_p < plen) && (pb(deep_p) == u8(47))) => {
+                deep_p = (deep_p + usize(1));
               },
               true => ()
             );
-            (mut(k) : usize) = ti;
-            while(k <= tlen, k = (k + usize(1)), {
-              cond(
-                recur(pb, npi, tb, k) => {
-                  return(true);
-                },
-                true => ()
-              );
-            });
-            return(false);
+            has_deep = true;
+            deep_t = ti;
+            has_star = false;
+            pi = deep_p;
+            advanced = true;
           },
           (p == u8(42)) => {
             has_star = true;
@@ -201,6 +197,12 @@ _glob_match_impl :: (fn(pb : &ArrayList(u8), pi0 : usize, tb : &ArrayList(u8), t
         ti = star_t;
         pi = star_p;
       },
+      (has_deep && (deep_t < tlen)) => {
+        deep_t = (deep_t + usize(1));
+        ti = deep_t;
+        pi = deep_p;
+        has_star = false;
+      },
       true => {
         return(false);
       }
@@ -214,10 +216,10 @@ _glob_match_impl :: (fn(pb : &ArrayList(u8), pi0 : usize, tb : &ArrayList(u8), t
 /// Nothing is compiled or cached: the pattern is re-scanned on every call, so
 /// a pattern used in a loop is better held as a `GlobPattern` (which today
 /// costs the same, but is where a compiled representation would go). A run
-/// costs O(|pattern| · |text|) per `**`-free segment; see `_glob_match_impl`
-/// for why only `**` recurses.
+/// costs O(|pattern| · |text|) without a `**`, and at most |text| times that
+/// with one; it takes no stack for the length of either.
 glob_match :: (fn(pattern : &str, text : &str) -> bool)(
-  _glob_match_impl(String.from(pattern).into_bytes(), usize(0), String.from(text).into_bytes(), usize(0))
+  _glob_match_impl(String.from(pattern).into_bytes(), String.from(text).into_bytes())
 );
 /// Compiled glob pattern that can be matched against strings.
 GlobPattern :: struct(
@@ -236,7 +238,7 @@ impl(
   /// Whether `text` matches this pattern — identical to `glob_match(p, text)`
   /// and with the same cost, since the pattern is not precompiled.
   matches : (fn(self : &Self, text : &str) -> bool)(
-    _glob_match_impl(self._pattern.to_bytes(), usize(0), String.from(text).into_bytes(), usize(0))
+    _glob_match_impl(self._pattern.to_bytes(), String.from(text).into_bytes())
   )
 );
 export(glob_match, GlobPattern);

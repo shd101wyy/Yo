@@ -52,9 +52,9 @@
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, adopt_receiver_struct_instance, some_resolution, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
 { Environment, make_environment, Variable, find_variable_in_env, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_of, call_function_value_marker, is_contract_signature } :: import("../context.yo");
-{ EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val, value_argument_text, note_argument_value } :: import("../../value.yo");
 { t_binder_slot, t_refine_inner, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names, TYPE_WALK_MAX_DEPTH, origin_parts } :: import("../../types/definitions.yo");
-{ t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
+{ t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len, value_args_beside, is_open_value_argument } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_0, is_type_kind, is_unit_type } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
@@ -90,7 +90,7 @@
 }
 :: import("../../types/utils.yo");
 { reject_reserved_binder } :: import("../memory-safety.yo");
-{ subst_new, subst_add, subst_add_len_var, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
+{ subst_new, subst_add, subst_add_len_var, subst_add_value, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
 {
   get_value_of_some_type_from_env,
   convert_comptime_type_to_runtime_type,
@@ -6640,7 +6640,8 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
   });
   wrapper.clone()
 });
-/// The names of the array lengths `ty` leaves open (`N` of `&[T ; N]`), each once.
+/// The names of the array lengths and of the value arguments that `ty` leaves open (`N`
+/// of `&[T ; N]` and of `Grid(N)`), each once.
 _open_lengths_into :: (fn(ty : &TypeValue, names : &mut ArrayList(String), depth : u32, ensures(names.len() >= old(names.len()))) -> unit)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
@@ -6657,6 +6658,17 @@ _open_lengths_into :: (fn(ty : &TypeValue, names : &mut ArrayList(String), depth
       recur(&t_slot_pointee(call_result), names, depth + u32(1));
     },
     Rc(.FutureTraitT({ output })) => recur(output, names, depth + u32(1)),
+    // The value arguments of an instance over a parameter: `N` of `Grid(N)`.
+    Rc(.Struct({ id, type_arguments }) | .EnumT({ id, type_arguments })) => {
+      recorded := value_args_beside(id, type_arguments);
+      for(
+        &recorded.*.items,
+        text => if(is_open_value_argument(text) && (text.len() > usize(1)), {
+          name := text.substring(usize(1), text.len());
+          if(!names.contains(&name), names.push(name));
+        })
+      );
+    },
     _ => ()
   );
   parts := origin_parts(ty);
@@ -6674,21 +6686,40 @@ _bound_length :: (fn(env : &Environment, name : &String, ensures(length.is_none(
     _ => .None
   )
 });
-/// Adds to `s` each array length that `ty` leaves open and `env` has the number
-/// of. True when there is one.
+/// Adds to `s` the value that `env` binds the value binder `name` to. False when none is
+/// known.
+_add_bound_value :: (fn(s : &mut Substitution, name : &String, env : &Environment, ensures(!added || !name.is_empty())) -> (added : bool))(
+  match(
+    _bound_length(env, name),
+    .Some(length) => {
+      subst_add_len_var(s, name, length);
+      true
+    },
+    .None => match(
+      if(name.is_empty(), Option(EvalValue).None, get_variables_from_env(env, name).last().and_then(v => v.*.*.value().get(usize(0)))),
+      .Some(value) => {
+        text := value_argument_text(&value, true);
+        known := (!text.is_empty() && !is_open_value_argument(&text));
+        if(known, {
+          note_argument_value(&text, &value);
+          subst_add_value(s, name, &text);
+        });
+        known
+      },
+      .None => false
+    )
+  )
+);
+/// Adds to `s` each array length and value argument that `ty` leaves open and `env` has
+/// the value of. True when there is one.
 _add_bound_lengths :: (fn(s : &mut Substitution, ty : &TypeValue, env : &Environment, ensures(match(ty, Rc(.Unit) => !r, _ => true))) -> (r : bool))({
   mut(names) := ArrayList(String).new();
   _open_lengths_into(ty, &mut names, u32(0));
   mut(any) := false;
   for(&names, name => {
-    match(
-      _bound_length(env, name),
-      .Some(length) => {
-        subst_add_len_var(s, name, length);
-        any = true;
-      },
-      .None => ()
-    );
+    if(_add_bound_value(s, name, env), {
+      any = true;
+    });
   });
   any
 });
@@ -7232,7 +7263,7 @@ export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluat
 export(apply_where_clause_constraints);
 export(evaluate_function_parameter_type_again);
 export(evaluate_function_return_type_again);
-export(_collect_type_arg_somes, somes_and_type_args, _open_lengths_into, _bound_length);
+export(_collect_type_arg_somes, somes_and_type_args, _open_lengths_into, _add_bound_value);
 export(collect_wrapper_trait_somes, _substitute_wrapper_carriers, _resolve_wrapper_carriers_from_env);
 export(FuncParam, FuncParamsResult, PendingConstraint, ExtractComptimeResult);
 export(_add_where_clause_constraint, _trait_has_receiver, validate_concrete_type_constraints);

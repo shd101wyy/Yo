@@ -86,6 +86,12 @@ clamp :: (
 A second item in a clause is E0957. `decreases(M1, M2)` is one measure, compared
 lexicographically, so it is written once.
 
+A clause changes nothing. A `requires`, `ensures`, `invariant` or `decreases`
+that assigns a place bound outside it, or lends it `&mut`, is E0959: whether the
+clause runs must not change what the program does. A local that the clause
+declares may be written, and so may the locals of a function that it calls. An
+`assert` is a statement, not a clause, and may write.
+
 ### A message on a `requires`
 
 A `requires` that fails is the caller's mistake, so it may say what was asked.
@@ -717,6 +723,11 @@ step such as `ghost(xs.push(v))` would state a length the program never has. A g
 name. A value that changes across a loop is stated by an `invariant` over the
 loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
+
+`forall` and `exists` take one or more binders `name : Type` and then the condition.
+`forall` is a reserved name. `exists` is an ordinary one (`std/fs/file` exports a
+function `exists`): in a clause and in an `assert`, `exists(...)` is the quantifier
+when its first argument is a binder, and a call of the program's `exists` otherwise.
 
 An `assert` may read a ghost name, quantify or call a `logic` function. It is then
 specification as a whole and nothing of it runs, also where a part of its condition

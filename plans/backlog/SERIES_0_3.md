@@ -124,8 +124,6 @@ answer to that question of VERDICTS-128.
   literal ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-3) only if its eval LH-E shows a gain; the surface ratchet,
   its baseline taken at v0.3.0 ([`AUSTRAL_ADOPTION_CANDIDATES`](AUSTRAL_ADOPTION_CANDIDATES.md) AU16).
 - *std:* [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P3 (owned number formatting and parsing; its two S2s are closed, and it is the first half of [`FREESTANDING`](FREESTANDING.md) F2).
-- *Run time:* MT, `main` runs on the process's main thread with 64 MiB, a root asks for more with `main_stack_size`, and an exhausted stack
-  says so ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §A2).
 - *Build:* NA, the builtins for C sources and frameworks, `build.target`, and link options of `yo test` (VERDICTS-142 §A1).
 
 **Waits for** v0.2.98 and v0.2.99, which print from YIR, for KE; `yo test --timeout` (SK10, in v0.2.93) as the step

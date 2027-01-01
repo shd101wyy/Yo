@@ -10,7 +10,7 @@ Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)
 | 失败 | 例子 | 结果 |
 | --- | --- | --- |
 | 机器故障 | 断电、硬件内存错误 | 程序无能为力 |
-| 栈耗尽 | 无穷递归 | 操作系统结束进程（在 Linux 与 macOS 上是 SIGSEGV，退出状态 139）。没有消息，程序中也不再有任何代码运行 |
+| 栈耗尽 | 无穷递归 | 操作系统结束进程（在 Linux 与 macOS 上是 SIGSEGV，退出状态 139），程序中不再有任何代码运行。在 Linux 与 macOS 上，stderr 中会有一行指出线程：`stack overflow in the main thread, whose stack has 8 MiB`（[调用能有多深](./FUNCTIONS.md#调用能有多深)） |
 | 违反契约 | `requires` 或 `assert` 为假、整数溢出、索引越界、同一线程对同一把锁加锁两次 | panic：消息及其位置写到 stderr，进程中止（在 Linux 与 macOS 上退出状态为 134） |
 | 内存不足 | 分配器拒绝请求 | 能够报告它的操作（`try_push` 及其他 `try_` 方法）返回带 `AllocError.OutOfMemory` 的 `.Err`；不能报告它的操作（`push`、`Box.new`）panic |
 | 操作失败 | 文件不存在、连接已关闭、文本无法解析、键不在映射中 | 一个值：`Result(T, E)`；如果唯一的失败是“不存在”，则为 `Option(T)` |

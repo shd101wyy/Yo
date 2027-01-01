@@ -35,6 +35,7 @@
 { DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { MemberName, TypeShape, can_optimize_as_simple_enum, declared_shape, declared_struct_fields, array_shape, dyn_box_shape, dyn_pointer_shape, slice_pointer_shape, rc_header_shape, register_gen_frame_fields } :: import("../../layout/shape.yo");
 { note_declared_type } :: import("./layout-check.yo");
+{ THREAD_STACK_SIZE } :: import("../functions/stack-runtime.yo");
 /// True when array-wrapper name `a` must be emitted before `b`: shorter
 /// names first (an OUTER wrapper's name is `Array_<child>_<len>` — strictly
 /// longer than its child's name, so length-ascending is dependency order),
@@ -726,7 +727,30 @@ static inline bool __yo_cond_timedwait(__YO_COND_TYPE* c, __YO_THREAD_SYNC_TYPE*
 #endif
   return rc != ETIMEDOUT;
 }
-#define __yo_raw_thread_create(t, func, arg) pthread_create(t, NULL, func, arg)
+// The stack of every thread the program starts, but of one that runs main: a
+// reservation of addresses, not memory. Below it lies a guard of 1 MiB, as the
+// kernel keeps below the main thread's: a frame is often longer than the one
+// page that is the default, and would step over that into other memory.
+#define __YO_THREAD_STACK_SIZE ((size_t)${THREAD_STACK_SIZE})
+#define __YO_THREAD_STACK_GUARD ((size_t)1024 * 1024)
+static inline int __yo_thread_create_sized(pthread_t* t, size_t size, int detach_state, void* (*func)(void*), void* arg) {
+#if defined(__wasm__)
+  (void)size;
+  (void)detach_state;
+  return pthread_create(t, NULL, func, arg);
+#else
+  pthread_attr_t attr;
+  int failed = pthread_attr_init(&attr);
+  if (failed != 0) return failed;
+  failed = pthread_attr_setstacksize(&attr, size);
+  if (failed == 0) failed = pthread_attr_setguardsize(&attr, __YO_THREAD_STACK_GUARD);
+  if (failed == 0) failed = pthread_attr_setdetachstate(&attr, detach_state);
+  if (failed == 0) failed = pthread_create(t, &attr, func, arg);
+  pthread_attr_destroy(&attr);
+  return failed;
+#endif
+}
+#define __yo_raw_thread_create(t, func, arg) __yo_thread_create_sized(t, __YO_THREAD_STACK_SIZE, PTHREAD_CREATE_JOINABLE, func, arg)
 #define __yo_raw_thread_join(t) pthread_join(t, NULL)
 #define __yo_raw_thread_detach(t) pthread_detach(t)
 // See the Windows branch: the zero handle __yo_thread_spawn hands back when

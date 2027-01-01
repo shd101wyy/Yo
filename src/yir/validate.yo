@@ -24,7 +24,8 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, SharedList, t_refine_inner } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type, is_dyn_type, is_future_trait_type } :: import("../types/guards.yo");
-{ type_requires_explicit_copy, type_declares_drop, is_gen_struct_type, kept_mentions_some_type, closure_fn_trait_of, is_closure_capture_struct, is_future_value_type } :: import("../types/utils.yo");
+{ type_requires_explicit_copy, type_declares_drop, is_gen_struct_type, kept_mentions_some_type, closure_fn_trait_of, is_closure_capture_struct, is_future_value_type, value_parameter_names } :: import("../types/utils.yo");
+{ nominal_values_differ } :: import("../types/creators.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -2002,18 +2003,24 @@ _holds_a_callable :: (fn(args : &SharedList(TypeValue), ensures(!r || !args.is_e
   });
   false
 });
+/// Whether `t` holds a value argument that is not known (`Grid(N)`, `Option(Grid(N))`).
+_leaves_a_value_open :: (fn(t : &TypeValue, ensures(!is_bool_type(t) || !open)) -> (open : bool))(!value_parameter_names(t, false).is_empty());
 /// Whether `inst` can be the slot type `def` of a definition's signature
 /// with the binders of `found` bound to its type arguments. The two types
 /// are walked together, so an `&` or a constructor too many is seen
 /// wherever it stands. A part the type arguments do not settle agrees with
 /// anything: a variable with no entry (`Self`'s associated types, an
-/// `Impl(…)`), an array's length bound by name, what a trait object spells,
+/// `Impl(…)`), an array's length and a value argument bound by name, what a trait object spells,
 /// a part that is itself open in `inst` (the trial of a generic body), and the
 /// constructor of a struct read out of itself (`Self` in `N(T)`'s fields), whose
 /// shell records none.
 _is_instance :: (
   fn(body : &Body, found : &FnRef, def : &TypeValue, inst : &TypeValue, ensures(ok || !is_bool_type(def) || !is_bool_type(inst))) -> (ok : bool)
 )({
+  // The slot of a function that is not generic.
+  if(Rc.ptr_eq(def, inst), {
+    return(true);
+  });
   // An `Impl(…)` hides a type of its own in the definition and in each
   // instance (each is the closure of its own body), so the two resolutions
   // are two types and both are right. It is read as written: `step_base`
@@ -2048,14 +2055,14 @@ _is_instance :: (
     Rc(.SliceT(de)) => match(&i, Rc(.SliceT(ie)) => recur(body, found, de, ie), _ => false),
     Rc(.Array(de, d_len, d_var)) => match(&i, Rc(.Array(ie, i_len, _)) => (((d_len.* == i_len.*) || !d_var.is_empty()) && recur(body, found, de, ie)), _ => false),
     Rc(.Tuple(_, dts)) => match(&i, Rc(.Tuple(_, its)) => _are_instances(body, found, dts, its), _ => false),
-    Rc(.Struct({ constructor_func_id : d_ctor, type_arguments : dts })) => match(
+    Rc(.Struct({ id : d_id, constructor_func_id : d_ctor, type_arguments : dts })) => match(
       &i,
-      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond((kept_mentions_some_type(&d) || _holds_a_callable(dts)) => ((d_ctor.is_empty() || i_ctor.is_empty() || (d_ctor.* == i_ctor.*)) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || kept_mentions_some_type(&i))),
+      Rc(.Struct({ id : i_id, constructor_func_id : i_ctor, type_arguments : its })) => cond((kept_mentions_some_type(&d) || _holds_a_callable(dts) || _leaves_a_value_open(&d)) => (!nominal_values_differ(d_id, i_id, false) && (d_ctor.is_empty() || i_ctor.is_empty() || (d_ctor.* == i_ctor.*)) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || kept_mentions_some_type(&i))),
       _ => false
     ),
-    Rc(.EnumT({ type_arguments : dts })) => match(
+    Rc(.EnumT({ id : d_id, type_arguments : dts })) => match(
       &i,
-      Rc(.EnumT({ type_arguments : its })) => cond((kept_mentions_some_type(&d) || _holds_a_callable(dts)) => _are_instances(body, found, dts, its), true => (_same_type(&d, &i) || kept_mentions_some_type(&i))),
+      Rc(.EnumT({ id : i_id, type_arguments : its })) => cond((kept_mentions_some_type(&d) || _holds_a_callable(dts) || _leaves_a_value_open(&d)) => (!nominal_values_differ(d_id, i_id, false) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || kept_mentions_some_type(&i))),
       _ => false
     ),
     // A type constructor applied to a variable, a function type and a trait
