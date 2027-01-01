@@ -26,6 +26,8 @@ export(main);
 
 It was accepted and printed 8. Rust refuses it (E0596): the reference in `h.r` is behind a `&`. The store `h.r.* = i32(8)` was refused (E0908).
 
+The same hole: the reference in a tuple part, a second capture of the capture (`{ h : &h.* }`), the capture of a `&` loop's element, a local borrow (`y := &mut h.r.*`), a `&mut self` method and `std/mem`'s `replace`. Not open: an element of a captured list (`xs(0).r`), which `IndexMut` refuses.
+
 ## Root cause
 
 `local_borrow_require_writable` judged only a place whose root has a row in the table of local borrows. A `&` capture has none, and the rule of a capture (`reject_write_through_shared_reference_binding`) looks at the binding whose own storage the place is, which ends at the `&mut` reference field.
