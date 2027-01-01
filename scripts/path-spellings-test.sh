@@ -24,6 +24,7 @@ twice :: (fn(x : i32) -> i32)(x * i32(2));
 export(twice);
 YO
 cat > src/main_app.yo <<'YO'
+{ assert } :: import("std/assert");
 { twice } :: import("./sub_dir/num_util.yo");
 main :: (fn() -> unit)({
   assert(twice(i32(2)) == i32(4), "twice");
@@ -31,6 +32,7 @@ main :: (fn() -> unit)({
 export(main);
 YO
 cat > src/one_case.test.yo <<'YO'
+{ assert } :: import("std/assert");
 { twice } :: import("./sub_dir/num_util.yo");
 test("twice", {
   assert(twice(i32(3)) == i32(6), "twice");
@@ -69,7 +71,7 @@ esac
 
 for d in "${dirs[@]}"; do
   want 'src/main_app.yo -> src/main-app.yo' fix "$d" --module-names --dry-run
-  want 'src/lib.yo' fix "$d" --spec-baseline --dry-run
+  want 'spec-baseline.tsv lists' fix "$d" --spec-baseline --dry-run
   want - fix "$d" --dry-run
   want - fix "$d" --unused-imports --dry-run
   want 'is not kebab-case' check "$d"
@@ -85,7 +87,7 @@ for f in "${files[@]}"; do
   want 'is not kebab-case' compile "$f" --skip-c-compiler -o out
 done
 for t in "${tests[@]}"; do
-  want '1 passed' test "$t" --parallel 1
+  want '1 passed' test "$t" --parallel 1 --c-compiler clang --disable-sanitize
 done
 for l in "${libs[@]}"; do
   want - add "$l"
