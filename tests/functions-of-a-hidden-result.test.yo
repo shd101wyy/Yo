@@ -1,0 +1,59 @@
+// Each function with an `Impl(...)` result hides a type of its own, so one variable
+// and one `cond` or `match` hold functions of one such type
+// (issues/fixed/2027-01-01-a-function-of-an-opaque-result-reassigned-passes-check-and-has-no-code.md).
+{ assert } :: import("std/assert");
+once :: (fn(x : i32) -> Impl(Fn() -> i32))(() => x);
+thrice :: (fn(x : i32) -> Impl(Fn() -> i32))(() => (x * i32(3)));
+wide :: (fn(x : i32) -> Impl(Fn() -> i64))(() => (i64(x) * i64(3)));
+Num :: trait(get : (fn(self : &Self) -> i32));
+C :: struct(n : i32);
+impl(C, Num(get : (fn(self : &Self) -> i32)(self.n)));
+num :: (fn(n : i32) -> Impl(Num))(C(n : n));
+next_num :: (fn(n : i32) -> Impl(Num))(C(n : (n + i32(1))));
+
+comptime_expect_error({
+  (mut(h) : (fn(x : i32) -> Impl(Fn() -> i32))) = once;
+  h = thrice;
+}, "the result hides a type of its own in each");
+comptime_expect_error({
+  (mut(h) : (fn(x : i32) -> Impl(Fn() -> i32))) = once;
+  h = wide;
+}, "the result hides a type of its own in each");
+comptime_expect_error({
+  mut(h) := num;
+  h = next_num;
+}, "the result hides a type of its own in each");
+
+choose_if :: (fn(b : bool) -> i32)({
+  h := if(b, once, once);
+  h(i32(2))()
+});
+comptime_expect_error({
+  bad :: (fn(b : bool) -> i32)({
+    h := if(b, once, thrice);
+    h(i32(2))()
+  });
+  bad(true)
+}, "the result hides a type of its own in each");
+comptime_expect_error({
+  bad :: (fn(n : i32) -> i32)({
+    h := match(n, 0 => num, _ => next_num);
+    h(i32(2)).get()
+  });
+  bad(i32(1))
+}, "the result hides a type of its own in each");
+
+test("A variable takes the function that it held before", {
+  (mut(h) : (fn(x : i32) -> Impl(Fn() -> i32))) = once;
+  assert(h(i32(5))() == i32(5), "first");
+  h = once;
+  assert(h(i32(6))() == i32(6), "the same function");
+  assert(choose_if(true) == i32(2), "the same function in both arms");
+});
+test("Functions of a written result type are of one type", {
+  a :: (fn(x : i32) -> i32)(x);
+  b :: (fn(x : i32) -> i32)(x * i32(2));
+  (mut(h) : (fn(x : i32) -> i32)) = a;
+  h = b;
+  assert(h(i32(4)) == i32(8), "reassigned");
+});

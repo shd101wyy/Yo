@@ -1,0 +1,28 @@
+{ println } :: import("std/fmt");
+{ Thread } :: import("std/thread");
+Counter :: trait(bump : (fn(self : &mut Self) -> unit), read : (fn(self : &Self) -> i64));
+P :: struct(n : i64);
+impl(
+  P,
+  Counter(
+    bump : (
+      self -> {
+        self.n = (self.n + i64(1));
+      }
+    ),
+    read : (self -> self.n)
+  )
+);
+SharedCounter :: Arc(Dyn(Counter, Send, Sync));
+many :: (fn(h : SharedCounter) -> unit)({
+  for(i32(0) .. i32(1000000), _i => h.*.bump());
+});
+main :: (fn() -> unit)({
+  (h : SharedCounter) = dyn(Arc.new(P(n : i64(0))));
+  a := Thread(unit).spawn({ h : Arc.clone(&h) }(_io : Io) => many(h));
+  b := Thread(unit).spawn({ h : Arc.clone(&h) }(_io : Io) => many(h));
+  a.join();
+  b.join();
+  println(`${h.*.read()}`);
+});
+export(main);

@@ -38,6 +38,7 @@ static YoCtState yo_ct_states[2] = {
 #define yo_ct_current yo_ct_states[1]
 #define yo_ct_chosen yo_ct_states + 1
 static const char *yo_ct_text = "abc";
+static const char yo_ct_letters[] = "bcd";
 static int (*yo_ct_next)(int) = yo_ct_step;
 
 static inline YoCtState yo_ct_state(void) { return yo_ct_states[1]; }

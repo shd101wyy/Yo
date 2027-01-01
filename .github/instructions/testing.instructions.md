@@ -361,7 +361,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
   rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
   `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
-  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  (the same for generated programs, with `--shape nested` for values inside values and `--shape integers` for the ends of the ten integer types;
+  run it after a change to the obligations or the prover; 100 of them every night, and on a branch
   with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
   must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
   kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
@@ -369,8 +370,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   seed `check ./src` takes about 35-40 min under load.
 - **`check` misses codegen-enforced rules** (the hollow-`io.async`-body rule E0905): gate those with
   `yo compile src/main.yo --skip-c-compiler --std-path ./std`.
-- **Errors in `test(...)` bodies are swallowed unless `--test-bodies` is passed**
-  (`src/evaluator/exprs/test.yo`). Gate an edited `*.test.yo` with `yo check <file> --test-bodies`
+- **An error in a `test(...)` body ends the judging of that body, and `check` says only that** (`tests: 2 test bodies not
+  judged past an error`, with their places) unless `--test-bodies` is passed (`src/evaluator/exprs/test.yo`). Gate an edited `*.test.yo` with `yo check <file> --test-bodies`
   (its trial has known false positives: it takes a different generic-inference path than the real batch).
   A tree-wide sweep or oracle that runs `check` over test files needs `--test-bodies` too, one file per
   call: without it, every site inside a `test(...)` body is skipped.
@@ -1062,8 +1063,11 @@ yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --togethe
 - Build-system and CLI subsystems are tested here too (`build-runner`, `lock-file`, `resolver`,
   `manifest`, `toml-edit`, `target`, `fetch`, `install-command`, `cache`, `init`, `version`
   `.test.yo`); end-to-end CLI behaviour is in `tests/cli-cases/`.
-- **Stack:** every emitted binary runs `main` on a worker thread with a 1 GiB stack (`__yo_main_stack`;
-  `YO_MAIN_STACK_MB` overrides; a no-op on WASM). Big evaluator frames (`evaluate_match`,
+- **Stack:** a test file that imports from `src/` declares `main_stack_size :: usize(1073741824);` (1 GiB), since
+  the evaluator then runs in the test's binary and a program's `main` has the 8 MiB of the main thread
+  otherwise. A batch of several files (`--together`) has the largest stack that one of them asks for, and
+  `YO_MAIN_STACK_MB` replaces the size. `stack overflow in the main thread` on stderr (a program without a
+  sanitizer) or ASan's `stack-overflow` says that the line is missing. Big evaluator frames (`evaluate_match`,
   `evaluate_function_call`) are several MB at `-O0` and larger under ASan, so keep recursive comptime
   test inputs small (`fib(1)`, `countdown(1)`). `ASAN_OPTIONS=stack_size=N` sets the fake stack, not the
   real one.
@@ -1094,7 +1098,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
 - `tests/internal/uring-runtime.test.yo` pins the emitted Linux and macOS runtime text (call the emitters,
   assert on the C, like `gc-runtime-atomics.test.yo`). An emit-diff of the runtime must pin `YO_STD` (see
   "Comparing emitted C"); all hunks must then sit between `Platform-specific sync helpers (Linux)` and
-  `__yo_main_thread_entry`.
+  `__yo_main_body`.
 - Performance: `scripts/io-budget-check.sh` is the hard gate (syscall counts);
   `scripts/bench-io-backends.sh` and `scripts/bench-vs-libuv.sh` (needs libuv headers;
   `LIBUV_CFLAGS`/`LIBUV_LIBS` without pkg-config) are informational. Take medians (`REPS=7`) on a shared

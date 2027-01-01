@@ -616,7 +616,9 @@ _address_in_c :: (fn(p : &mut Printer, object : &COutside, requires(p.mixed), en
 _copy_from_c :: (fn(p : &mut Printer, object : &COutside, ty : &TypeValue, requires(p.mixed), ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
   l := try(layout_at(p, ty));
   at := p.w.emit_alloca(l.size, l.align);
-  name := p.c_function(&String.from("void"), &ArrayList(String).from([String.from("void*"),]), &`*(${object.c_type}*)a0 = ${object.spelling};`);
+  // The header's object may be a `const T*`, or an array of `const T`.
+  value := if(object.c_type.ends_with("*"), `(${object.c_type})(${object.spelling})`, object.spelling.clone());
+  name := p.c_function(&String.from("void"), &ArrayList(String).from([String.from("void*"),]), &`*(${object.c_type}*)a0 = ${value};`);
   sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Void), false);
   f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
   p.w.emit_call(f, &ArrayList(IrValue).from([at,]));

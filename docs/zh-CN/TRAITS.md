@@ -284,6 +284,12 @@ use_t2(point); // 20
 或在它的 `impl` 里，`Self.K` 也是如此。在类型上，`Point.K` 是该类型自己的常量，否则是它的各个 trait
 一致给出的那个值；如果其中两个给出不同的值，就是 E0616，此时用 `(Point <: T1).K` 指明 trait。
 
+类型自己的方法优先于 trait 的同名方法：在上面两个 impl 之外再写 `impl(Point, get_number : ...)`，
+`p.get_number()`、`Point.get_number(p)` 与 `Self.get_number(self)` 调用的都是它，
+`(Point <: T1).get_number(p)` 调用 trait 的那个。`impl` 内部的函数体看到的候选与外部代码相同，
+与成员的书写位置无关：在 `T2` 为 `Point` 写的 impl 里，`self.get_number()` 是 E0616，
+`(Self <: T2).get_number(self)` 是该 impl 的成员。
+
 ## trait 作为接口：处理器与契约
 
 trait 也是函数接收一种它没有对应类型的能力的方式：trait 是接口，操作是方法，**处理器**是实现它的类型的值，

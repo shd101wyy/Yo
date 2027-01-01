@@ -25,6 +25,7 @@
 { current_exe, current_dir : process_current_dir } :: import("std/env");
 env_mod :: import("std/env");
 { record_input_file, input_hashing_enabled, set_input_hashing, module_load_begin, module_load_end, module_cache_hit, module_cycle_hit } :: import("./input-record.yo");
+{ get_build_target, host_target } :: import("./target.yo");
 { std_image_modules, note_image_size, write_std_image, use_std_image, std_image_to_write, std_image_to_use, std_image_files } :: import("./std-image.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { Instant } :: import("std/time/instant");
@@ -57,6 +58,7 @@ env_mod :: import("std/env");
   stored_stmt_hash,
   stored_def_count,
   classify_pending_def,
+  module_statements,
   PendingDef,
   def_key,
   def_key_module,
@@ -780,7 +782,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   _parse_capturing_error(&src, walk_key.clone(), &mut parse_out);
   mod_exprs := match(
     parse_out.get(usize(0)).cloned(),
-    .Some(es) => es,
+    .Some(es) => module_statements(&es),
     .None => {
       _take_load_error();
       return(Option(DefDiff).None)
@@ -3106,9 +3108,8 @@ _reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
 /// `main` MUST return `unit` — the rule the docs and `yo init` have always
 /// stated, now enforced.
 ///
-/// The entry point's result has nowhere to go: the program body runs on a
-/// worker thread for its 1 GiB stack and the C `main` wrapper returns a
-/// literal 0, so a value returned from Yo's `main` was computed and dropped.
+/// The entry point's result has nowhere to go: the C `main`
+/// wrapper returns a literal 0, so a value returned from Yo's `main` was computed and dropped.
 /// That silence was the defect — a CLI reporting failure through its exit
 /// status always succeeded, and eight `issues/repros/*.yo` signalled pass/fail
 /// that way and could never fail
@@ -3512,8 +3513,10 @@ mm_std_image_files :: (fn(std_path : &String, ensures(files.is_empty() || std_im
 /// (`src/std-image.yo`), ahead of `mm_preload_prelude`, which evaluates the
 /// prelude when there is none or it does not fit. A command that proves a module
 /// of std takes none: a module registers its functions while it is evaluated.
+/// Neither does `yo build --target` for another machine: `build.target` is a value of `std/build`, and the image holds
+/// this machine's.
 mm_take_std_image :: (fn(std_path : &String, verbose : bool, ensures(!taken || mm_has_prelude_env())) -> (taken : bool))({
-  if(mm_has_prelude_env(), {
+  if(mm_has_prelude_env() || (get_build_target() != host_target().triple), {
     return(false);
   });
   image := match(std_image_to_use(std_path), .Some(path) => path, .None => return(false));

@@ -186,8 +186,16 @@ jobs:
           # A claim that fails aborts its program, some hundred times a program: no core dumps, and no handler that asks for one.
           sudo sysctl -q kernel.core_pattern=core
           ulimit -c 0
-          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --keep generated --jobs 3 --erased \
-            --programs "$PROGRAMS" --seed "$(( ${SEED:-$(( GITHUB_RUN_NUMBER * 1000 ))} + ${{ matrix.shard }} * PROGRAMS ))" && rc=0 || rc=$?
+          FIRST=$(( ${SEED:-$(( GITHUB_RUN_NUMBER * 1000 ))} + ${{ matrix.shard }} * PROGRAMS ))
+          rc=0
+          # Of the programs of proved_checks_shapes.py a fifth as many, each shape in a directory of its own.
+          for shape in bodies nested integers; do
+            n=$PROGRAMS; [ "$shape" = bodies ] || n=$(( PROGRAMS / 5 + 1 ))
+            python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --keep "generated/$shape" --jobs 3 --erased \
+              --shape "$shape" --programs "$n" --seed "$FIRST" && one=0 || one=$?
+            # 3, a wrong proof, goes before the others.
+            if [ "$rc" = 0 ] || [ "$one" = 3 ]; then rc=$one; fi
+          done
           case $rc in
             0) ;;
             3) echo "::error title=Wrong proof::a proved check failed, or a build without its proved checks does something else" ;;
@@ -201,7 +209,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: generated-programs-${{ matrix.shard }}
-          path: generated/*.yo
+          path: generated/*/*.yo
           if-no-files-found: ignore
           retention-days: 30
 
