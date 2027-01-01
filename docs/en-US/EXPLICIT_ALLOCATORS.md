@@ -893,6 +893,11 @@ recording the cell's size and alignment for its release, so its prefix is
 reads, writes and frees go inside `unsafe(...)`. Using an allocator, through an
 `alloc` argument, needs no wrap, and neither does `Allocator.from`.
 
+An allocator promises that every block it returns is valid memory of its own.
+The compiler does not check this. The `impl` of `AllocOps` or `GlobalAlloc` may
+be written inside `unsafe(...)`, `unsafe(impl(T, AllocOps(...)))`, which says so
+in the code; from v0.3.1 on the wrap is required.
+
 A counting allocator that forwards to the global allocator, over a local
 state:
 

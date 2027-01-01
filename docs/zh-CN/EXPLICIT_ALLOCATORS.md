@@ -792,6 +792,10 @@ AllocOps :: trait(
 所以其中的读取、写入和释放要写在 `unsafe(...)` 里；通过 `alloc` 参数*使用*分配器则不需要，
 `Allocator.from` 也不需要。
 
+分配器承诺它返回的每个块都是归它自己所有的有效内存，编译器不检查这一点。`AllocOps` 或
+`GlobalAlloc` 的 `impl` 可以写在 `unsafe(...)` 里，即 `unsafe(impl(T, AllocOps(...)))`，
+以此在代码中说明；从 v0.3.1 起必须这样写。
+
 一个转发给全局分配器、状态为局部变量的计数分配器：
 
 ```yo

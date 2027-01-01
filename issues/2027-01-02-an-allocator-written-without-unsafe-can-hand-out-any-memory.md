@@ -2,7 +2,7 @@
 
 **Severity:** S1: a program without `unsafe` writes to memory that is not its own. v0.2.99 was not run.
 
-**Status: OPEN.** Found 2027-01-02 in the audit of std's safe functions over `unsafe` bodies. It needs a decision: see "What could change".
+**Status: OPEN.** Found 2027-01-02 in the audit of std's safe functions over `unsafe` bodies. The wrap is accepted in v0.2.100 and required in v0.3.1.
 
 ```yo ignore
 K :: struct();
@@ -28,9 +28,15 @@ AddressSanitizer: SEGV
 
 `GlobalAlloc` (`std/heap`) has the same shape and the same promise. It was not run.
 
-## What could change
+## Decision
 
-1. `impl(T, AllocOps(...))` and `impl(T, GlobalAlloc(...))` are written inside `unsafe(...)`, as `unsafe(impl(T, Send()))` is. The writer of the allocator says so once, and its users write nothing. Rust's `unsafe trait GlobalAlloc` is this.
-2. `Allocator.from` needs `unsafe(...)`, as `Allocator.from_raw` does. It puts the word at the user's place, where the promise is not known.
+An `impl` of `AllocOps` or `GlobalAlloc` is written inside `unsafe(...)`, as `unsafe(impl(T, Send()))` is. The writer of the allocator says once that the promise holds, and its users write nothing. Rust's `unsafe trait GlobalAlloc` is this. (`unsafe(...)` at the call of `Allocator.from` was the other way; it puts the word where the promise is not known.)
 
-The first is the better one: the word stands where the promise is made.
+**v0.2.100 accepts the wrap and asks for nothing.** v0.2.99 refuses it with E1002, around a generic `impl` too, so neither std nor `src/` can write it while that is the seed.
+
+**v0.3.1 requires it**, once `SEED_VERSION` is v0.2.100: `_throw_if_unimplementable_marker_impl` (`src/evaluator/values/impl.yo`) asks `unsafe_claim_gate` for the two traits as well, with an E1001 that names the line to write, `yo explain`, and both manuals. No module needs an exception then, because each of these can write the wrap:
+
+- `std/heap`: `arena`, `debug`, `failing`, `fixed-buffer`, `logging`, `mimalloc`, `page`, `stack-fallback`, `system`, `tlsf`, and the tests of `pool` and `stack-fallback-raw`; then `std/unsafe-baseline.tsv`.
+- `src/image-heap.yo`, the examples of E0962 in `src/diagnostics-registry.yo`, and its help in `src/evaluator/exprs/initialization-assignment.yo`.
+- `tests/`: `explicit-allocators`, `arc`, `rc`, `yo-cell`, `handle-constructors`, `async/join-handle`, `async/box-future`, `collections/{array-list,deque,hash-map,hash-set}`, `string/{string,string-builder}`, `fixtures/counting-allocator.yo`, `prove-yir/{program-code,own-heap}.yo`, `internal/{prove-growth,yir-growth}`, and the CLI fixtures that hold `GlobalAlloc(` or `AllocOps(`.
+- `docs/{en-US,zh-CN}/EXPLICIT_ALLOCATORS.md`, `plans/reference/ALLOCATOR_PLACEMENT.md`, `plans/backlog/ZIG_STYLE_ALLOCATORS.md`, `scripts/proved-checks-fuzz.py`.
