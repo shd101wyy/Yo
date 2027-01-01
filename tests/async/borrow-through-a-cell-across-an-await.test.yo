@@ -1,25 +1,121 @@
-//! Two borrows that something can write under: of a `mut(G)` module-level place across a
-//! call, and through a handle that is moved. Their twins, which nothing can write, are
-//! tests/origins/unsound/rc-payload-*-pos.yo and immutable-module-place-*-pos.yo: only the
-//! loan-facts pass accepts those (plans/backlog/LOAN_FACTS_PASS.md §5.3 rule 3, §8.5 item 2a),
-//! so they are refused until it decides alone. A `mut(G)` place across an `await` is
-//! tests/cli-cases/*-across-an-await-*-a-mutable-module-place-is-e0911.
+//! Two borrows that need no ban, since nothing can write what they reach
+//! (plans/backlog/LOAN_FACTS_PASS.md §5.3, rule 3): one through a handle the
+//! task owns, across an `await`, and one of a module-level place declared
+//! without `mut`, across a call and across an `await`. A `mut(G)` place is
+//! still refused in both: `comptime_expect_error` below for the call,
+//! tests/cli-cases/*-across-an-await-*-a-mutable-module-place-is-e0911 for the
+//! `await`.
 { assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ Stream } :: import("std/async/stream");
 { String } :: import("std/string");
 Counter :: struct(n : i32, name : Option(String));
+Limits :: struct(low : i32, high : i32);
+g_limits := Limits(low : i32(3), high : i32(9));
 (mut(g_hits) : i32) = i32(0);
 _hit :: (fn() -> i32)({
   g_hits = (g_hits + i32(1));
   g_hits
 });
+Countdown :: struct(_n : i32);
+impl(
+  Countdown,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self._n <= i32(0)) => Option(i32).None,
+          true => {
+            v := self._n;
+            self._n = (self._n - i32(1));
+            Option(i32).Some(v)
+          }
+        ))
+    )
+  )
+);
 _counter :: (fn(n : i32) -> Rc(Counter))(
   Rc.new(Counter(n : n, name : Option(String).Some(String.from("a name on the heap"))))
 );
-test("a payload is read before its handle is moved", {
+test("a borrow through an Rc's payload lives across an await", {
+  got := io.await(
+    io.async((io : Io) => {
+      c := _counter(i32(4));
+      n := &c.*.n;
+      io.await(yield_now(io));
+      n.*
+    })
+  );
+  assert(got == i32(4), "the payload");
+});
+test("the payload outlives the other handles of it", {
   c := _counter(i32(4));
-  n := c.*.n;
-  _gone := c;
-  assert((n + _hit()) == i32(5), "the value, and one call");
+  t := io.async({ c : Rc.clone(&c) }(io : Io) => {
+    s := &c.*.name;
+    io.await(yield_now(io));
+    match(s, .Some(name) => name.len(), .None => usize(0))
+  });
+  {
+    _gone := c;
+  };
+  assert(io.await(t) == usize(18), "the task's own handle keeps the payload");
+});
+test("a match place in an Rc's payload lives across an await", {
+  got := io.await(
+    io.async((io : Io) => {
+      c := _counter(i32(4));
+      name := &c.*.name;
+      match(
+        name,
+        .Some(s) => {
+          io.await(yield_now(io));
+          s.len()
+        },
+        .None => usize(0)
+      )
+    })
+  );
+  assert(got == usize(18), "the name");
+});
+test("a borrow through an Rc's payload lives across the awaits of a loop", {
+  got := io.await(
+    io.async((io : Io) => {
+      c := _counter(i32(4));
+      n := &c.*.n;
+      mut(s) := Countdown(_n : i32(3));
+      mut(sum) := i32(0);
+      while(true, {
+        match(
+          io.await(s.next(io)),
+          .Some(v) => {
+            sum = (sum + v);
+          },
+          .None => {
+            break;
+          }
+        );
+      });
+      sum + n.*
+    })
+  );
+  assert(got == i32(10), "3 + 2 + 1 + 4");
+});
+test("a borrow of an immutable module-level place lives across a call", {
+  low := &g_limits.low;
+  hits := _hit();
+  assert(low.* == i32(3), "nothing can write it");
+  assert(hits == i32(1), "the call ran");
+});
+test("a borrow of an immutable module-level place lives across an await", {
+  got := io.await(
+    io.async((io : Io) => {
+      high := &g_limits.high;
+      io.await(yield_now(io));
+      high.*
+    })
+  );
+  assert(got == i32(9), "nothing can write it");
 });
 comptime_expect_error(
   mutable_module_place_across_a_call_rejected :: (fn() -> i32)({

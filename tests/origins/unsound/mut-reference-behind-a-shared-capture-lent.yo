@@ -1,0 +1,19 @@
+// expect: E0908
+// The closure captures `h` by `&`, so two of its calls could hold the exclusive
+// lend of `c` at once.
+// issues/fixed/2027-01-01-a-mut-reference-is-lent-through-a-shared-capture.md
+{ println } :: import("std/fmt");
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+set :: (fn(x : &mut i32) -> unit)({
+  x.* = i32(8);
+});
+main :: (fn() -> unit)({
+  mut(c) := i32(7);
+  h := H(c)(r : &mut c);
+  (g : Impl(Fn() -> unit)) = ({ h : &h }() => {
+    set(&mut h.r.*);
+  });
+  g();
+  println(`${c}`);
+});
+export(main);
