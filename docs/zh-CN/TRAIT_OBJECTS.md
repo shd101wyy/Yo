@@ -236,6 +236,11 @@ Rust 也是这样实现 `dyn Sub -> dyn Super` 的，对结果做 `downcast` 仍
 - **`Box(Dyn(T))`** 独占其载荷。除非 trait 列表含有 `Clone`，否则它是仅移动的；含 `Clone` 时，`b.clone()` 会在放置源值的分配器中生成一份独立的载荷。
 - **`Rc(Dyn(T))` 和 `Arc(Dyn(T, Send, Sync))`** 共享同一份载荷；`Rc.clone(h)` 递增计数，通过句柄载荷是只读的。
 - **`&Dyn(T)` 和 `&mut Dyn(T)`** 借用，遵循引用规则（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
+  引用背后的值自身可以持有借用：`dyn(&k)` 也借用 `k` 所借用的东西。有三种值只能持有与程序同寿的借用（E0912），
+  因为类型 `&Dyn(T)` 说不出之后会放进去什么：借用位于 cell 中或 `&mut` 之后的值、生成器，以及对 `&mut Dyn(T)` 而言
+  持有两个来源的借用的值。这时请改用 `&Impl(T)` 或 `&mut Impl(T)` 参数。
+  当 `V` 持有借用时，通过 `&mut Dyn(T)` 的 `downcast(d, V)` 会被拒绝（E0912、E0923）：类型 id 中没有来源，
+  所以没有什么能说明存进去的借用必须活多久。通过 `&Dyn(T)` 得到的是只读的视图。
 
 ```yo
 { println } :: import("std/fmt");
