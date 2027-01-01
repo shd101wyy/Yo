@@ -186,11 +186,11 @@ jobs:
           # A claim that fails aborts its program, some hundred times a program: no core dumps, and no handler that asks for one.
           sudo sysctl -q kernel.core_pattern=core
           ulimit -c 0
-          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --keep generated --jobs 3 \
+          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --keep generated --jobs 3 --erased \
             --programs "$PROGRAMS" --seed "$(( ${SEED:-$(( GITHUB_RUN_NUMBER * 1000 ))} + ${{ matrix.shard }} * PROGRAMS ))" && rc=0 || rc=$?
           case $rc in
             0) ;;
-            3) echo "::error title=Wrong proof::a proved check failed" ;;
+            3) echo "::error title=Wrong proof::a proved check failed, or a build without its proved checks does something else" ;;
             4) echo "::error title=Programs::a program did not compile, or ended without naming a check" ;;
             5) echo "::error title=Report::a check that failed is not in the report; no proved check failed" ;;
             *) echo "::error title=Script::the script ended with $rc" ;;
@@ -214,7 +214,7 @@ jobs:
       fail-fast: false
       matrix:
         # Each patch of scripts/planted-faults/, with a compiler of its own.
-        fault: [drop-after-ensures, member-of-another-trait, a-wait-forgets-nothing, a-loan-starts-where-it-is-written, a-copied-loan-is-nobodys, a-creation-runs-nothing, a-name-runs-nothing]
+        fault: [drop-after-ensures, member-of-another-trait, a-wait-forgets-nothing, a-loan-starts-where-it-is-written, a-copied-loan-is-nobodys, a-creation-runs-nothing, a-name-runs-nothing, a-loop-stops-early]
     steps:
       - name: Checkout develop, or the branch of a run by hand
         uses: actions/checkout@v4
@@ -249,7 +249,12 @@ jobs:
         run: |
           sudo sysctl -q kernel.core_pattern=core
           ulimit -c 0
-          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --jobs 3 --programs 9 --seed 30000 --behind 20 --called 40 --read 12 && rc=0 || rc=$?
+          case "${{ matrix.fault }}" in
+            # Only loops find it, about one in fifty of them.
+            a-loop-stops-early) set -- --programs 24 --seed 81000 --functions 0 --behind 0 --called 0 --read 0 --turns 25 ;;
+            *) set -- --programs 9 --seed 30000 --behind 20 --called 40 --read 12 ;;
+          esac
+          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --jobs 3 "$@" && rc=0 || rc=$?
           [ "$rc" = 3 ] || { echo "::error::the planted fault was not found (the script ended with $rc)"; exit 1; }
 
   erased-compiler:

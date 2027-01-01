@@ -23,6 +23,7 @@
 { t_str } :: import("../../types/creators.yo");
 { is_gen_struct_type } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
+{ type_key } :: import("../../types/type-key.yo");
 { AggregateKind, Body, Callee, CastKind, FnRef, Operand, OperandList, PrimOp, Rvalue, StmtId, linkage_is_extern, rvalue_operands, stmt_token } :: import("../../yir/body.yo");
 { step_base, part_type, place_type, operand_type, callee_sig, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { has_no_bytes } :: import("./core.yo");
@@ -46,6 +47,9 @@ _hides :: (fn(ty : &TypeValue, ensures(!hides || !is_dyn_type(ty))) -> (hides : 
 _is_made :: (fn(ty : &TypeValue, ensures(!made || !is_dyn_type(ty))) -> (made : bool))(
   match(ty, Rc(.Reference(..)) => true, Rc(.Pointer(_)) => true, Rc(.SliceT(_)) => true, Rc(.Array(..)) => true, Rc(.Tuple(..)) => true, Rc(.Func({ result : _ })) => true, _ => false)
 );
+/// `ty` has a declaration in C, which naming it may write. The name of a number
+/// is a word that costs less than its key.
+_is_declared :: (fn(ty : &TypeValue, ensures(!declared || !_is_made(ty))) -> (declared : bool))(match(ty, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, Rc(.Union(..)) => true, _ => false));
 /// What two types that are typedefs of what they hold are compared by: the one
 /// field of two instances of one newtype (`Box(T)` over `F` and over the capture
 /// record that `F` hides are one pointer), and the pointer that two instances of
@@ -102,7 +106,11 @@ _agree_at :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, dep
     (Rc(.Func({ result : hr })), Rc(.Func({ result : wr }))) => (_all_agree(n, &sig_params(&h), &sig_params(&w), depth + u32(1)) && recur(n, hr, wr, depth + u32(1))),
     _ => cond(
       (_is_made(&h) || _is_made(&w)) => false,
-      ((has_no_bytes(&h) && has_no_bytes(&w)) || (n.type_c_name(&h) == n.type_c_name(&w))) => true,
+      (has_no_bytes(&h) && has_no_bytes(&w)) => true,
+      // Two types of one key have one name. It is not asked for: naming a type
+      // that no C of the program uses declares it, without the types it holds.
+      (_is_declared(&h) && _is_declared(&w) && (type_key(&h) == type_key(&w))) => true,
+      (n.type_c_name(&h) == n.type_c_name(&w)) => true,
       (depth > u32(100)) => false,
       true => match(_held_by(&pair), .Some((hf, wf)) => recur(n, &hf, &wf, depth + u32(1)), .None => false)
     )

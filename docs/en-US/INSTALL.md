@@ -69,7 +69,9 @@ $ sudo pacman -S pkgconf
 Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over).
 
 To compile with a C compiler of the system, with its own headers and libraries,
-name it: `--cc clang`, `--cc gcc` or `--cc zig`.
+name it: `--cc clang`, `--cc gcc` or `--cc zig`. On Windows arm64, use `clang` or
+the bundled toolchain: zig 0.16 crashes there, and it cannot build an unoptimized
+program for that platform.
 
 With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
 these versions (the points-to analysis) can make wrong code of a correct program

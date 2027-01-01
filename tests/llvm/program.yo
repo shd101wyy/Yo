@@ -93,10 +93,10 @@ _sum :: (fn(w : &mut Writer) -> unit)({
 });
 /// `void yo_make(ptr sret, i64 a, i8 signext b)` writes the C struct
 /// `{ int64_t a; int32_t b; int64_t c; }` with `c` the sum of the others, by
-/// way of a zeroed local.
-_make :: (fn(w : &mut Writer) -> unit)({
+/// way of a zeroed local. `signext` where C widens a small integer.
+_make :: (fn(w : &mut Writer, widens : bool) -> unit)({
   out := Slot(ty : IrType.Ptr, abi : AbiAttr.SRet(usize(24), usize(8)));
-  small := Slot(ty : I8, abi : AbiAttr.SignExt);
+  small := Slot(ty : I8, abi : if(widens, AbiAttr.SignExt, AbiAttr.None));
   sig := w.signature(&ArrayList(Slot).from([out, _plain(I64), small]), _plain(IrType.Void), false);
   f := w.declare_fn("yo_make", sig, &_no_attrs());
   w.begin_fn(f);
@@ -277,11 +277,11 @@ _conversions :: (fn(w : &mut Writer) -> unit)({
   w.emit_ret(q);
   w.end_fn();
 });
-/// Calls: `zeroext` and `signext` both ways, an indirect one, a variadic one,
+/// Calls: `zeroext` and `signext` both ways where C `widens`, an indirect one, a variadic one,
 /// one that returns a struct in registers, and a C object by its symbol.
-_calls :: (fn(w : &mut Writer) -> unit)({
-  zero_ext := Slot(ty : I1, abi : AbiAttr.ZeroExt);
-  sign_ext := Slot(ty : I16, abi : AbiAttr.SignExt);
+_calls :: (fn(w : &mut Writer, widens : bool) -> unit)({
+  zero_ext := Slot(ty : I1, abi : if(widens, AbiAttr.ZeroExt, AbiAttr.None));
+  sign_ext := Slot(ty : I16, abi : if(widens, AbiAttr.SignExt, AbiAttr.None));
   less := w.signature(&ArrayList(Slot).from([sign_ext, sign_ext]), zero_ext, false);
   yo_less := w.declare_fn("yo_less", less, &_no_attrs());
   w.begin_fn(yo_less);
@@ -360,15 +360,16 @@ _system_v :: (fn(w : &mut Writer) -> unit)({
   w.end_fn();
 });
 /// The whole module. `system_v` adds the functions whose ABI is System V
-/// x86-64's alone.
-build_program :: (fn(system_v : bool) -> Writer)({
+/// x86-64's alone. `widens` says that C passes a small integer as an `int` that
+/// has its value: on arm64 only macOS does.
+build_program :: (fn(system_v : bool, widens : bool) -> Writer)({
   mut(w) := Writer.new();
   _sum(&mut w);
-  _make(&mut w);
+  _make(&mut w, widens);
   _classify(&mut w);
   _operators(&mut w);
   _conversions(&mut w);
-  _calls(&mut w);
+  _calls(&mut w, widens);
   if(system_v, {
     _system_v(&mut w);
   });
