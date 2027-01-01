@@ -2729,6 +2729,23 @@ _evaluate_property_access_node :: (
           },
           .None => ()
         );
+        // A trait that does not declare the member hands the question to its
+        // supertraits, which join the list for a function
+        // (`members_of_type_parameter_bounds`).
+        st_declared := candidate_traits.len();
+        (st_up : usize) = usize(0);
+        while(st_up < candidate_traits.len(), st_up = (st_up + usize(1)), {
+          match(
+            candidate_traits.get(st_up).cloned(),
+            .Some(Rc(.TraitT({ body }))) => if(!body.field_labels().contains(&st_prop_name), {
+              for(body.self_constraints(), sup => {
+                sup_id := type_id_or_empty(&sup);
+                if(!candidate_traits.iter().any(t => (type_id_or_empty(t) == sup_id)), candidate_traits.push(sup));
+              });
+            }),
+            _ => ()
+          );
+        });
         (st_found : bool) = false;
         (st_idx : usize) = usize(0);
         st_n := candidate_traits.len();
@@ -2745,7 +2762,7 @@ _evaluate_property_access_node :: (
               Rc(.TraitT(_, types_body3, _, _, _, _)) => types_body3.field_types(),
               _ => ArrayList(TypeValue).new()
             );
-            st_fidx := find_first_field_index(&st_labels, st_prop_name.clone());
+            st_fidx := find_first_field_index(&st_labels, st_prop_name.clone()).filter(at => ((st_idx < st_declared) || st_types.get(at.*).is_some_and(t => is_function_type(t))));
             match(
               st_fidx,
               .Some(st_fi) => {
