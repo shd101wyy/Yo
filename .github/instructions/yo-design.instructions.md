@@ -175,7 +175,7 @@ A literal converts to any runtime integer type at argument positions (`xs.push(1
 
 ## A new build builtin
 
-Any use of it in `std/build.yo` (a `::` value or a wrapper body) fails the whole module under the seed (E0401, in `check ./std` and `yo build`). Land the builtin first (build files call `__yo_build_*` directly; a cli-case covers it), park the std wrapper in `plans/backlog/SEED_VERSION_AUTOMATION.md`, add it once `SEED_VERSION` carries the builtin. The repo's own `build.yo` waits for the seed too.
+Any use of it in `std/build.yo` (a `::` value or a wrapper body) fails the whole module under the seed (E0401, in `check ./std` and `yo build`). Land the builtin first (build files call `__yo_build_*` directly; a cli-case covers it), park the std wrapper in `plans/backlog/SEED_VERSION_AUTOMATION.md`, add it once `SEED_VERSION` carries the builtin. The repo's own `build.yo` waits for the seed too. **Without waiting for a seed:** a wrapper may call a builtin the seed knows with more arguments. The body of a wrapper that nobody calls is evaluated without a look at the builtin's arguments, so the seed reads the file, and a call fails there. A `comptime_assert` before the builtin makes that failure a sentence (`c_library`, `framework` and `platform_of` in `std/build.yo`).
 
 ## API stability: no backward compatibility, in the language or in `std`
 

@@ -175,6 +175,10 @@ json :: import("std/encoding/json");
   E_BACKEND_OPTION,
   E_BACKEND_FUNCTION,
   E_BODY_TYPES,
+  E_C_LIBRARY_SOURCE,
+  E_OBJECTIVE_C,
+  E_FRAMEWORK_TARGET,
+  E_MODULE_LINKS_A_YO_LIBRARY,
   suggest_name
 } :: import("./diagnostics.yo");
 /// One registry entry: a code, its bilingual prose, and one bad→good
@@ -2599,6 +2603,66 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "$ yo compile app.yo   # after the call is written with one type for both values",
       "A workaround is often to give the two values one type of the program's own, or to call a function that is not generic.",
       "常见的绕过方法是让两个值使用程序自己定义的同一种类型，或调用一个非泛型函数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_C_LIBRARY_SOURCE,
+      "not a source of a C library",
+      "不是 C 库的源文件",
+      "A source of build.c_library is a .c or a .m file, and its path stays inside the package.",
+      "build.c_library 的源文件是 .c 或 .m 文件，并且其路径在包内。",
+      "The C toolchain of yo brings no C++ library for a program, so C++ and Objective-C++ are not built here: build such a library with its own build system, give it a C interface (extern \"C\"), and link the archive with build.system_library. Assembly and headers are no sources either: a header is found through include_dirs. A path is relative to the directory of build.yo and has no `..`, so that all the C which a package brings is in the package and can be read there.",
+      "yo 的 C 工具链不为程序提供 C++ 库，因此这里不构建 C++ 和 Objective-C++：请用该库自己的构建系统构建它，给它一个 C 接口（extern \"C\"），再用 build.system_library 链接归档文件。汇编文件和头文件也不是源文件：头文件通过 include_dirs 找到。路径相对于 build.yo 所在目录，并且不含 `..`，这样一个包带来的所有 C 代码都在包内，可以在那里阅读。",
+      "shell :: build.c_library(.{\n  name : \"shell\",\n  sources : comptime_list(\"native/shell.cpp\")\n});",
+      "shell :: build.c_library(.{\n  name : \"shell\",\n  sources : comptime_list(\"native/shell.c\"),\n  include_dirs : comptime_list(\"native\")\n});",
+      "Every source is C or Objective-C, and lies below build.yo.",
+      "每个源文件都是 C 或 Objective-C，并位于 build.yo 之下。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_OBJECTIVE_C,
+      "Objective-C needs a macOS target and Apple's SDK",
+      "Objective-C 需要 macOS 目标和 Apple 的 SDK",
+      "A .m file is compiled for macOS alone, on a Mac that has Apple's SDK.",
+      ".m 文件只为 macOS 编译，并且只能在装有 Apple SDK 的 Mac 上编译。",
+      "Objective-C is used for Apple's frameworks, whose headers are in the SDK of Xcode or of the Command Line Tools. yo brings nothing of that SDK, so a .m file cannot be built on another system either. Choose the sources by build.target, which is the triple of --target, or this machine's without it; `platform` in a build file is always this machine's.",
+      "Objective-C 用于 Apple 的框架，这些框架的头文件在 Xcode 或 Command Line Tools 的 SDK 中。yo 不附带该 SDK 的任何内容，因此在其他系统上也不能构建 .m 文件。请按 build.target 选择源文件：它是 --target 的三元组，没有该选项时是本机的三元组；构建文件中的 `platform` 始终是本机平台。",
+      "shell :: build.c_library(.{\n  name : \"shell\",\n  sources : comptime_list(\"native/shell_mac.m\")\n});\n$ yo build                     # on Linux\nerror[E1513]: native/shell_mac.m is Objective-C, which is built for macOS alone, and the target is x86_64-unknown-linux-gnu",
+      "macos :: (build.platform_of(build.target) == Platform.Macos);\nshell :: build.c_library(.{\n  name : \"shell\",\n  sources : cond(macos => comptime_list(\"native/shell_mac.m\"), true => comptime_list(\"native/shell_linux.c\"))\n});",
+      "Each target gets the sources that are for it.",
+      "每个目标得到适合它的源文件。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_FRAMEWORK_TARGET,
+      "a macOS framework for another target",
+      "为其他目标链接 macOS 框架",
+      "build.framework names a framework of macOS, and the artifact that links it is built for another system.",
+      "build.framework 指定 macOS 的框架，而链接它的产物是为其他系统构建的。",
+      "Frameworks such as AppKit and Metal are a part of macOS, and no other linker knows them. Link one only where build.target is a macOS target. An artifact with a `target` of its own takes that one into account, and --target on the command line goes before it.",
+      "AppKit 和 Metal 等框架是 macOS 的一部分，其他系统的链接器不认识它们。只在 build.target 是 macOS 目标时链接框架。有自己的 `target` 的产物按该目标处理，而命令行上的 --target 优先于它。",
+      "app.link(build.framework(\"AppKit\"));\n$ yo build --target x86_64-unknown-linux-gnu\nerror[E1514]: \"app\" links the framework AppKit, and its target is x86_64-unknown-linux-gnu",
+      "macos :: (build.platform_of(build.target) == Platform.Macos);\ncond(macos => app.link(build.framework(\"AppKit\")), true => ());",
+      "The framework is linked for macOS alone.",
+      "框架只为 macOS 链接。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_MODULE_LINKS_A_YO_LIBRARY,
+      "a Yo library linked to a module",
+      "把 Yo 库链接到模块",
+      "A module links C: a C library, a system library or a framework. The library here is made from Yo.",
+      "模块链接的是 C：C 库、系统库或框架。这里的库由 Yo 构建。",
+      "A module is compiled into every program that imports it, and mod.link names the C that it calls. What another Yo module has is imported, not linked: write import(\"<package>/<module>\"), or a path. To call the exports of a Yo library through extern(\"Yo\", ...), link the library to the program itself: app.link(lib).",
+      "模块会编译进每个导入它的程序，而 mod.link 指明它所调用的 C。另一个 Yo 模块的内容是导入的，不是链接的：请写 import(\"<package>/<module>\") 或路径。要通过 extern(\"Yo\", ...) 调用 Yo 库的导出，请把库链接到程序本身：app.link(lib)。",
+      "lib :: build.static_library(.{ name : \"lib\", root : \"./src/lib.yo\" });\nmod :: build.module(.{ name : \"default\" });\nmod.link(lib);",
+      "lib :: build.static_library(.{ name : \"lib\", root : \"./src/lib.yo\" });\napp :: build.executable(.{ name : \"app\", root : \"./src/main.yo\" });\napp.link(lib);",
+      "The program links the library, whatever modules it imports.",
+      "无论导入哪些模块，都由程序链接该库。"
     )
   );
   out

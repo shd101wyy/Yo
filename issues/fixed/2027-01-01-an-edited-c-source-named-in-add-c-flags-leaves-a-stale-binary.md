@@ -2,6 +2,8 @@
 
 **Severity:** S2 — `yo build` prints "cached: inputs unchanged" and keeps the old program after the C file was edited. It exits 0, and `yo build --no-cache` is the way around it.
 
+**Status: FIXED** (2027-01-01, VERDICTS-142 A1). `--emit-deps` lists each input that `--cflags` names, and the headers that a source of them opens. Test: `tests/cli-cases/build-sees-an-edited-c-source-in-c-flags`. A static library with such a source is an error that names `build.c_library`.
+
 **Found:** 2027-01-01, for the ruling on issue #3137 (`plans/verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md`).
 
 ## Reproducer

@@ -2,11 +2,13 @@
 
 **Severity:** S3 — `app.add_c_flags("native/shell.m")` fails in every Debug build with an error of clang that names neither the file nor the flag; a `.c` file works.
 
+**Status: FIXED** (2027-01-01, VERDICTS-142 A1). The sources of C, Objective-C, C++ and assembly are inputs, and the argument of an option is none (`cflag_inputs`, `src/c-library.yo`); `-framework <name>` goes to the link alone. Test: `tests/internal/c-library.test.yo`.
+
 **Found:** 2027-01-01, for the ruling on issue #3137.
 
 ## Reproducer
 
-The project of `issues/2027-01-01-an-edited-c-source-named-in-add-c-flags-leaves-a-stale-binary.md`, with the source renamed to `shell.m`:
+The project of `issues/fixed/2027-01-01-an-edited-c-source-named-in-add-c-flags-leaves-a-stale-binary.md`, with the source renamed to `shell.m`:
 
 ```text
 clang: error: cannot specify -o when generating multiple output files

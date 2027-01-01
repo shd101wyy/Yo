@@ -122,6 +122,20 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
 | `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
+### `CLibrary`
+
+What `build.c_library` takes (see [C and Objective-C sources](#c-and-objective-c-sources)). Paths are relative to the directory of `build.yo`.
+
+| Field          | Type                         | Default          | Description                 |
+| -------------- | ---------------------------- | ---------------- | --------------------------- |
+| `name`         | `comptime_str`               | _(required)_     | Artifact name               |
+| `sources`      | `ComptimeList(comptime_str)` | _(required)_     | The `.c` and `.m` files, each inside the package |
+| `include_dirs` | `ComptimeList(comptime_str)` | none             | Directories of its headers, for its own sources and for what links it |
+| `defines`      | `ComptimeList(comptime_str)` | none             | Macros, `"NAME"` or `"NAME=value"`, for its own sources |
+| `c_flags`      | `comptime_str`               | `""`             | More C compiler options for its own sources, separated by spaces |
+| `target`       | `comptime_str`               | `target_host`    | Target triple               |
+| `optimize`     | `Optimize`                   | `Optimize.Debug` | Optimization level          |
+
 ### `SharedLibrary`
 
 | Field      | Type           | Default          | Description                 |
@@ -248,7 +262,7 @@ those tools. This is our reading of the licences, not legal advice.
 | `CompilationTarget.Wasm32_Unknown_Emscripten`    | `wasm32-unknown-emscripten`    | WebAssembly (Emscripten)      |
 | `CompilationTarget.Wasm32_Wasip1`          | `wasm32-wasip1`          | WebAssembly (standalone WASI) |
 
-The host target is also available as `build.target_host`.
+The host target is also available as `build.target_host`. `build.target` is the triple that this build is for: the one of `--target`, or the host's without it. `build.platform_of(triple)` is its platform (see [Platform Detection in Code](#platform-detection-in-code)).
 
 ## Build Steps
 
@@ -321,7 +335,7 @@ Concurrent nodes interleave their output, the way `make -j` does — the `--summ
 | Method                          | Description                                                            |
 | ------------------------------- | ---------------------------------------------------------------------- |
 | `step.depend_on(other)`         | Add a dependency — `other` is built (or run) before `step`, of any kind |
-| `step.link(library)`            | Link a library to an artifact (static, shared, or system lib)          |
+| `step.link(library)`            | Link a library to an artifact: static, shared, C or system library, or a framework |
 | `step.add_c_flags(flags)`       | Add custom C compiler/linker flags (space-separated string)            |
 
 ### `StepKind`
@@ -329,9 +343,9 @@ Concurrent nodes interleave their output, the way `make -j` does — the `--summ
 | Value           | Description                          |
 | --------------- | ------------------------------------ |
 | `Executable`    | Returned by `build.executable()`     |
-| `StaticLibrary` | Returned by `build.static_library()` |
+| `StaticLibrary` | Returned by `build.static_library()` and `build.c_library()` |
 | `SharedLibrary` | Returned by `build.shared_library()` |
-| `SystemLibrary` | Returned by `build.system_library()` |
+| `SystemLibrary` | Returned by `build.system_library()` and `build.framework()` |
 | `TestSuite`     | Returned by `build.test()`           |
 | `Run`           | Returned by `build.run()`            |
 | `Custom`        | Returned by `build.step()`           |
@@ -381,7 +395,7 @@ default = "src/lib.yo"
 shapes  = "src/shapes.yo"
 ```
 
-`build.yo` refers to a module when it needs to attach system libraries to it. Every artifact that imports the module, directly or through other modules, then compiles and links with those libraries: an artifact of this package, and one of a package that depends on it, whose build file says nothing about them:
+`build.yo` refers to a module when it needs to attach libraries to it: [C libraries](#c-and-objective-c-sources), system libraries and frameworks. Every program and every test suite that imports the module, directly or through other modules, then compiles and links with those libraries: one of this package, and one of a package that depends on it, whose build file says nothing about them:
 
 ```yo
 build :: import("std/build");
@@ -408,7 +422,9 @@ Returned by `build.module()` and `dep.module()`. Has one method:
 
 | Method          | Description                                          |
 | --------------- | ---------------------------------------------------- |
-| `mod.link(lib)` | Declare that this module depends on a system library |
+| `mod.link(lib)` | Declare that this module needs a C library, a system library or a framework |
+
+A library made from Yo (`build.static_library`, `build.shared_library`) is linked to a program and not to a module (E1515): another Yo module is imported.
 
 ### `ModuleConfig`
 
@@ -429,7 +445,7 @@ This works in every command — `yo build`, `yo compile`, `yo check`, `yo test`,
 
 ## Linking Libraries
 
-Use `step.link()` to link any library to an artifact — works with static, shared, and system libraries. Similar to Zig's `exe.linkLibrary(lib)`:
+Use `step.link()` to link any library to an artifact — works with static, shared, C and system libraries. Similar to Zig's `exe.linkLibrary(lib)`:
 
 ```yo
 build :: import("std/build");
@@ -461,8 +477,41 @@ install.depend_on(lib);
 
 `step.link()` automatically determines the library type:
 
-- **Static/shared libraries** — compiled first, output passed to the linker
+- **Static/shared/C libraries** — compiled first, output passed to the linker
 - **System libraries** — resolved via `pkg-config` at build time, flags applied to the artifact
+
+### C and Objective-C sources
+
+`build.c_library` makes a static library of C files of the package, and on macOS of Objective-C files too. A program, a module or another C library links it like any other library:
+
+```yo
+build :: import("std/build");
+{ Platform } :: import("std/process");
+
+macos :: (build.platform_of(build.target) == Platform.Macos);
+
+shell :: build.c_library(.{
+  name : "shell",
+  sources : cond(macos => comptime_list("native/shell_mac.m"), true => comptime_list("native/shell_linux.c")),
+  include_dirs : comptime_list("native"),
+  c_flags : cond(macos => "-fobjc-arc", true => "")
+});
+cond(macos => shell.link(build.framework("AppKit")), true => ());
+
+// Whoever imports the module links the library: the program, its tests, and a dependent.
+mod :: build.module(.{ name : "default" });
+mod.link(shell);
+```
+
+The module declares the functions with `c_include` ([FFI.md](./FFI.md)) and finds the header by the library's `include_dirs`, as every C unit of a program that links the library does. `defines` and `c_flags` are for the library's own sources alone.
+
+- **Each source is compiled by itself**, at the library's own `optimize`, and again only when the file, a header that it includes or its flags change. The result is `yo-out/<target>/lib/lib<name>.a`.
+- **The sources are `.c` and `.m` files inside the package**; an absolute path or a `..` is an error (E1512). So is C++: build it with its own build system, give it a C interface, and link the archive with `build.system_library`.
+- **Objective-C needs macOS as the target, and Apple's SDK**, which comes with Xcode and with Apple's Command Line Tools. Without one of them the build stops with E1513.
+- **C is cross-compiled like a program**, with the C compiler and the C library of the target ([Cross-Compilation](#cross-compilation)).
+- A sanitizer of the program does not reach the library: `-fsanitize=address` in its `c_flags` does.
+
+`build.framework("AppKit")` is a framework of macOS. Linked to a C library or to a module, it comes with them to whatever links those. A program of another target that links one is an error (E1514), so the build file asks for the platform first, as above.
 
 ### Cross-Module Linking with `extern "Yo"`
 
@@ -708,7 +757,18 @@ cond(
 ```
 
 When cross-compiling, `platform` and `arch` return the **target** platform, not the host. In `build.yo` itself they are the host's: the
-build file runs there, whatever `--target` says.
+build file runs there, whatever `--target` says. A build file asks `build.target`, the triple this build is for, and
+`build.platform_of(triple)`, the `Platform` of a triple:
+
+```yo
+build :: import("std/build");
+{ Platform } :: import("std/process");
+
+windows :: (build.platform_of(build.target) == Platform.Windows);
+app :: build.executable(.{ name : cond(windows => "viewer-windows", true => "viewer"), root : "./src/main.yo" });
+```
+
+An artifact with a `target` of its own is for that one, unless `--target` is given: `build.target` is the command's.
 
 ## `yo build` Reference
 
@@ -748,8 +808,8 @@ are the files the previous compile actually opened — every `.yo` module it
 reached and every C header of the project, and nothing else — plus the compile's own argument list, the compiler
 version, the compiler binary itself (its path, size and modification time),
 the project's `yo.toml` and `yo.lock`, and the bytes of everything the artifact
-links: each C source and static-library archive it is handed, and each shared
-library it links. An edit to a linked library's source rebuilds the library,
+links: each C source that its C flags name, with the headers of the project that it opens, each
+static-library archive it is handed, and each shared library it links. An edit to a linked library's source rebuilds the library,
 and the changed archive relinks every executable that links it.
 
 The child compile records that list with `yo compile --emit-deps <file>`, which
@@ -1219,7 +1279,7 @@ Each dependency's own `yo.toml` is read in turn, so its dependencies are importa
 
 ### Dependency artifacts and `build.dependency`
 
-`build.dependency("name")` returns the handle of a dependency declared in `yo.toml` — the name must be one the manifest declares, or the build fails. Its `.module("x")` names one of the dependency's modules (to propagate the system libraries it links) and `.artifact("lib")` names a static library the dependency's `build.yo` defines:
+`build.dependency("name")` returns the handle of a dependency declared in `yo.toml` — the name must be one the manifest declares, or the build fails. Its `.module("x")` names one of the dependency's modules (to propagate the libraries it links) and `.artifact("lib")` names a static library or a C library the dependency's `build.yo` defines:
 
 ```yo
 build :: import("std/build");
@@ -1237,9 +1297,9 @@ Building dep_lib → yo-out/<target>/deps/dep_lib/lib/libadd.a
 Building demo    → yo-out/<target>/bin/demo
 ```
 
-A dependency's artifact is built from the DEPENDENCY's directory: its `root` is relative to that package, it compiles against that package's own `yo.toml` closure (its modules and its dependencies, not yours), and its output lands under `deps/<package>/` so two packages may define a library of the same name. `-D<dep>.<name>=<value>` on your command line reaches that dependency's `build.option("<name>")` with the prefix stripped; your own `-D` options are not visible to it. A dependency that has no `build.yo`, or whose build file defines no artifact of that name, fails the build saying so; `.artifact()` accepts a static library only.
+A dependency's artifact is built from the DEPENDENCY's directory: its `root` is relative to that package, it compiles against that package's own `yo.toml` closure (its modules and its dependencies, not yours), and its output lands under `deps/<package>/` so two packages may define a library of the same name. `-D<dep>.<name>=<value>` on your command line reaches that dependency's `build.option("<name>")` with the prefix stripped; your own `-D` options are not visible to it. A dependency that has no `build.yo`, or whose build file defines no artifact of that name, fails the build saying so; `.artifact()` accepts a static library and a C library.
 
-The system libraries that the dependency's own build file attached to a module come with the import of that module, and nothing is written for them here. `.module("x").link(sys)` attaches one more, declared in this build file, to the dependency's module `x`. A static library's are linked by the artifact that links the library.
+The libraries that the dependency's own build file attached to a module come with the import of that module, its C libraries built under `deps/<package>/` too, and nothing is written for them here. `.module("x").link(sys)` attaches one more, declared in this build file, to the dependency's module `x`. A static library's are linked by the artifact that links the library.
 
 ### Global Cache
 

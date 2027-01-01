@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a build file that asks for a cross-target test run silently tests on the host instead; the field is documented ("Compilation target triple (defaults to host)") and does nothing. A second, smaller defect rides along: `parallel` is forwarded to a runner that ignores it (found by the 2026-12-02 build-system audit).
 
+**Status: FIXED** (2027-01-01, VERDICTS-142 A1). `run_test_suite` passes `--target` when it is not the host's, the suite's own or the one of `yo build --target`. `parallel` stays: it is documented as accepted and without effect. Test: `tests/cli-cases/build-test-suite-target`.
+
 ## Reproducer
 
 ```toml
