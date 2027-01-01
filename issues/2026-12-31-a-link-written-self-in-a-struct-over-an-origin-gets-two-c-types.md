@@ -31,4 +31,4 @@ With `--backend llvm` it prints `1`. A field that is no reference does not chang
 
 ## Root cause
 
-Not traced. The two C types are two `Box`es of one struct: one holds the instance the program names, the other what `Self` stood for while the struct was built. `issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md` is the enum's twin, repaired in `type_key` (`src/types/type-key.yo`).
+Read from the C, not traced. The two C types are two `Box`es of one struct. One holds the instance that the constructor's call made (`struct_<file>_L_r0c50_n0`), the other the struct of the constructor's own check (`struct_decl_<file>_L_r0c50`), which should not reach a program. With `comptime(T) : Type` in place of the origin the program compiles; with an origin that no field names it does not. So an origin parameter alone leaves the declaration's struct looking like a finished type. `issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md` is the enum's twin.

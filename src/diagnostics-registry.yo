@@ -89,6 +89,7 @@ json :: import("std/encoding/json");
   E_IMPL_INSIDE_A_TYPE,
   E_TRAIT_MEMBER_FORM,
   E_TYPED_BINDING_FORM,
+  E_IMPL_HOLDS_ITSELF,
   E_TYPE_PARAMETER_ON_A_CLOSURE_TYPE,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
@@ -158,6 +159,7 @@ json :: import("std/encoding/json");
   E_CALLER_LOCATION_POSITION,
   E_COMPTIME_REQUIRES_FALSE,
   E_FIELD_DEFAULT_CYCLE,
+  E_RUNTIME_CONSTANT,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -1753,6 +1755,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_RUNTIME_CONSTANT,
+      "constant whose value is known only when the program runs",
+      "值要到程序运行时才知道的常量",
+      "A `::` binding, a constant of an `impl` or the result of a function that returns `comptime(T)` is given a value that the compiler does not know.",
+      "`::` 绑定、`impl` 的常量或返回 `comptime(T)` 的函数的结果得到了一个编译器不知道的值。",
+      "A `::` binding and a member of an `impl` are evaluated while compiling, and every use is folded to the value. A call of a function that runs, a variable, and a constant of a C header (`c_include`: its value is the C compiler's) are known only when the program runs, and so is a struct, an enum or a tuple that holds one. Bind the value with `:=` where it is used. In an `impl`, write a function that returns it and call that: `limit : (fn() -> f64)(HUGE_VAL)`, then `Meters.limit()`.",
+      "`::` 绑定与 `impl` 的成员在编译时求值，每次使用都折叠为该值。运行时函数的调用、变量，以及 C 头文件的常量（`c_include`：它的值由 C 编译器决定）都要到程序运行时才知道；包含这种值的结构体、枚举或元组也是如此。请在使用处用 `:=` 绑定该值。在 `impl` 中，请写一个返回该值的函数并调用它：`limit : (fn() -> f64)(HUGE_VAL)`，然后 `Meters.limit()`。",
+      "{ HUGE_VAL } :: import(\"std/libc/math\");\nMeters :: struct(n : f64);\nimpl(Meters, limit : HUGE_VAL);\n",
+      "{ HUGE_VAL } :: import(\"std/libc/math\");\nMeters :: struct(n : f64);\nimpl(Meters, limit : (fn() -> f64)(HUGE_VAL));\n",
+      "`HUGE_VAL` is C's; the function reads it when the program calls `Meters.limit()`.",
+      "`HUGE_VAL` 属于 C；程序调用 `Meters.limit()` 时该函数读取它。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_MATCH_NOT_EXHAUSTIVE,
       "match is not exhaustive",
       "match 未覆盖所有情况",
@@ -2319,6 +2336,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "(comptime(LIMIT) : usize) = 64;\nRing :: struct((comptime(size) : usize) = 8, head : usize);\nSPARE :: usize(LIMIT - Ring.size);\n",
       "`LIMIT` and `Ring.size` are constants of the type `usize`.",
       "`LIMIT` 和 `Ring.size` 是类型为 `usize` 的常量。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_IMPL_HOLDS_ITSELF,
+      "an `Impl(...)` result whose type would contain itself",
+      "一个 `Impl(...)` 结果的类型会包含它自己",
+      "A function declared `-> Impl(...)` returns a value that holds what the function itself returns, or returns nothing but its own result.",
+      "声明为 `-> Impl(...)` 的函数返回的值持有该函数自身的返回值，或者除自身的结果外什么也不返回。",
+      "`Impl(Trait)` as a result is one type, chosen at compile time: the type of the value that the body returns. A closure's type holds its captures by value. So a closure that captures the result of a call of the same function (or a struct, a tuple or an `Option` that holds it) would have a type that contains itself, which has no finite size. Two functions that capture each other's results are the same case. The body may call the result of such a call, but it may not pass it to a generic function either: that is compiled for the types of its arguments, and this one is known only when the whole body has been read. Box the value: `Rc(Dyn(Fn(x : i64) -> i64))` is one pointer pair for every closure of that signature, built with `dyn(Rc.new(f))` and called with `f.*(x)`. A function that returns its own result in one branch and a value in another, `cond((n > i64(0)) => pick(n - i64(1)), true => f)`, is fine: the other branch names the type.",
+      "作为结果的 `Impl(Trait)` 是一个在编译期选定的类型：函数体返回的值的类型。闭包的类型按值持有它的捕获。因此，如果闭包捕获了对同一函数的调用结果（或者捕获了持有该结果的结构体、元组或 `Option`），它的类型就会包含自己，而这样的类型没有有限的大小。两个函数互相捕获对方的结果也是同样的情况。函数体可以调用这种调用的结果，但也不能把它传给泛型函数：泛型函数按实参的类型编译，而这个类型要读完整个函数体才知道。请把值装箱：`Rc(Dyn(Fn(x : i64) -> i64))` 对该签名的所有闭包都是同一对指针，用 `dyn(Rc.new(f))` 构造，用 `f.*(x)` 调用。如果函数在一个分支返回自身的结果、在另一个分支返回一个值，例如 `cond((n > i64(0)) => pick(n - i64(1)), true => f)`，则没有问题：另一个分支给出了类型。",
+      "inc :: (fn(x : i64) -> i64)(x + i64(1));\nrepeated :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))({\n  rest := repeated(n - i64(1));\n  { rest }(x : i64) => inc(rest(x))\n});\n",
+      "inc :: (fn(x : i64) -> i64)(x + i64(1));\nrepeated :: (fn(n : i64) -> Rc(Dyn(Fn(x : i64) -> i64)))({\n  if(n == i64(0), {\n    return(dyn(Rc.new((x : i64) => x)));\n  });\n  rest := repeated(n - i64(1));\n  dyn(Rc.new({ rest }(x : i64) => inc(rest.*(x))))\n});\n",
+      "The closure captures `rest`, a closure of the type that `repeated` returns; boxed, `rest` is a pointer.",
+      "闭包捕获了 `rest`，它正是 `repeated` 返回的那个类型的闭包；装箱后 `rest` 是一个指针。"
     )
   );
   // ── Internal errors (E13xx) and CLI/build/deps (E15xx) ──────────────────

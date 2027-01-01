@@ -12,12 +12,16 @@
 //!   import, a rename, a re-export and `m.C` only name one;
 //! - a `::` in a generic function is one object for each instance, and a
 //!   `comptime` parameter one for each value;
-//! - `C.f`, `C.0` and `C(i)` are places inside `C`'s object.
+//! - `C.f`, `C.0` and `C(i)` are places inside `C`'s object;
+//! - a compile-time field has no storage in the values of its struct, so it is an
+//!   object of its own: one for the type when its declaration gives the value
+//!   (`tag :: i32(7)`), one for each constant that holds it when a construction
+//!   does (`comptime(n) : i32`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
-{ TypeValue, TypeValueNode, t_slot_is_borrow, t_slot_pointee } :: import("./types/definitions.yo");
+{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, t_slot_is_borrow, t_slot_pointee } :: import("./types/definitions.yo");
 { is_array_type, is_module_type, is_comptime_int_type, is_comptime_float_type } :: import("./types/guards.yo");
 { t_i32, t_f64 } :: import("./types/creators.yo");
 { type_key } :: import("./types/type-key.yo");
@@ -59,7 +63,8 @@ is_constant_data :: (fn(value : &EvalValue, ensures(!r || !is_unknown_val(value)
   !(is_unknown_val(value) || is_type_val(value) || is_func_val(value) || is_module_val(value))
 );
 /// The objects behind the exported constants: `<module value's id>.<name>`
-/// to the object's key.
+/// to the object's key. Also the fields of a struct whose declaration gives their
+/// value (`tag :: i32(7)`): `<the struct's id>.<name>` to the name.
 (g_member_objects : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Record that the member `label` of the module value `sns_id` names the
 /// object `key`.
@@ -77,6 +82,17 @@ member_object :: (fn(module_type : &TypeValue, label : &String, ensures(r.is_non
       g_member_objects.with({ member : &member }(m) => m.get(member).cloned())
     },
     _ => .None
+  )
+);
+/// Whether the declaration of the struct `ty` gives its field `label` a value.
+_is_declared_field :: (fn(ty : &TypeValue, label : &String, ensures(match(ty, Rc(.Struct(..)) => true, _ => !r))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.Struct({ id, is_source_namespace : false })) => {
+      member := `${id}.${label}`;
+      g_member_objects.with({ member : &member }(m) => m.contains_key(member))
+    },
+    _ => false
   )
 );
 /// Whether `ty` is the type of an untyped number, or of an array of them.
@@ -104,6 +120,12 @@ _cell_of :: (fn(value : &EvalValue, ensures(cell.len() == usize(1))) -> (cell : 
 _referent_type :: (fn(ty : &TypeValue, ensures(t_slot_is_borrow(ty) || (is_array_type(&r) == is_array_type(ty)))) -> (r : TypeValue))(
   if(t_slot_is_borrow(ty), t_slot_pointee(ty), Rc.clone(ty.*))
 );
+/// The path of the place: `<object>.<index>.<index>`.
+_place_path :: (fn(place : &Rc(ConstantPlace), ensures(path.starts_with(place.*.*.object.as_str()))) -> (path : String))({
+  mut(path) := place.*.*.object.clone();
+  for(&place.*.*.steps, step => path.push_str(`.${step.*.index}`.as_str()));
+  path
+});
 /// The compile-time index `e` is.
 _index_of :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(r.is_none() || _info_of(e, infos).is_some())) -> (r : Option(usize)))(
   match(
@@ -132,6 +154,19 @@ _part_index :: (
     },
     Rc(.Tuple(..)) => match(parse_raw_int(label), .Some(n) => .Some(usize(n)), .None => .None),
     _ => .None
+  )
+);
+/// Whether the field `label` of the struct `ty` is a compile-time one, which has
+/// no storage in a value.
+_is_compile_time_field :: (fn(ty : &TypeValue, label : &String, ensures(match(ty, Rc(.Struct(..)) => true, _ => !r))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.Struct({ id })) => match(
+      _part_index(ty, label),
+      .Some(i) => match(get_struct_field_comptime_flags(id), .Some(flags) => flags.get(i).copied().unwrap_or(false), .None => false),
+      .None => false
+    ),
+    _ => false
   )
 );
 /// The info of `e`, through `unsafe(...)`.
@@ -217,6 +252,10 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r,
       owner_ty := _referent_type(&owner.ty());
       member := cond(
         is_module_type(&owner_ty) => member_object(&owner_ty, &label),
+        _is_compile_time_field(&owner_ty, &label) => cond(
+          _is_declared_field(&owner_ty, &label) => Option(String).Some(`${type_key(&owner_ty)}.${label}`),
+          true => match(recur(&args(usize(0)), infos), .Some(whole) => Option(String).Some(`${_place_path(&whole)}.${label}`), .None => return(.None))
+        ),
         true => match(owner.value(), .Some(Rc(.TypeVal(t))) => Option(String).Some(`${type_key(&t)}.${label}`), _ => Option(String).None)
       );
       match(
@@ -274,11 +313,7 @@ lent_slot_value :: (fn(value : Option(EvalValue), arg : &AstExpr, infos : &ExprI
 /// a body made for `addr_of(A)` is not the one for an equal `B`. Empty for a
 /// value that addresses no constant.
 constant_identity_text :: (fn(value : &EvalValue, ensures(r.is_empty() || r.starts_with("_at_"))) -> (r : String))({
-  at_place := (fn(place : &Rc(ConstantPlace)) -> String)({
-    mut(path) := place.*.*.object.clone();
-    for(&place.*.*.steps, step => path.push_str(`.${step.*.index}`.as_str()));
-    `_at_${fnv1a64(&path)}`
-  });
+  at_place := (fn(place : &Rc(ConstantPlace)) -> String)(`_at_${fnv1a64(&_place_path(place))}`);
   mut(out) := String.new();
   cells := match(
     value,
