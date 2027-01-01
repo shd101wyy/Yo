@@ -229,8 +229,9 @@ _borrowed_root_walk :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalContex
       // the one `is_ref` binding that is not reassignable: it is a read-only
       // borrow (decision 35).
       (v.*.is_owning_the_rc_value() || (v.*.is_ref() && v.*.is_reassignable()) || v.*.is_compile_time_only() || v.*.is_module_level()) => Option(Variable).None,
-      // `t.0.*` with a `&mut` reference in `t.0`: the write lands in what it refers to.
-      _goes_through_mut_reference_field(lhs) => Option(Variable).None,
+      // `t.0.*` with a `&mut` reference in `t.0`: the write lands in what it refers to,
+      // and is refused behind a `&T` parameter all the same.
+      (_goes_through_mut_reference_field(lhs) && (!v.*.is_imm_borrow() || v.*.is_value_rebind())) => Option(Variable).None,
       true => Option(Variable).Some(v)
     ),
     .None => Option(Variable).None
