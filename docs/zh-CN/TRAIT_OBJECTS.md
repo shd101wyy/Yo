@@ -114,7 +114,7 @@ int32_t r = d.vtable->speak(d.data);
 Sp :: trait(speak : (fn(self : &Self) -> i32), me : (fn(self : &Self) -> Self));
 (d : Box(Dyn(Sp))) = dyn(Box.new(Cat(n : i32(3))));
 d.*.speak(); // OK: `Self` only as the receiver
-d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (dyn(Sp)): it returns Self, which the Dyn erases.
+d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (Dyn(Sp)): it returns Self, which the Dyn erases.
 ```
 
 基于 trait 约束的一揽子固有方法（`impl(generic(E : ?Sized), where(E <: Named), E, shout : ...)`）同样接受 `Dyn(Named)` 接收者。绑定者写作 `?Sized`，因为 `Dyn` 没有大小。它不是 trait 成员，没有虚表槽位：这个调用是对该方法（针对 `Dyn` 特化）的普通调用，而方法内部的 `self.name()` 通过虚表分派。

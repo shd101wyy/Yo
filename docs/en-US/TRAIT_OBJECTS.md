@@ -149,7 +149,7 @@ are kept as `ArrayList(BoxFuture(T))`. Several different running tasks are kept 
 Sp :: trait(speak : (fn(self : &Self) -> i32), me : (fn(self : &Self) -> Self));
 (d : Box(Dyn(Sp))) = dyn(Box.new(Cat(n : i32(3))));
 d.*.speak(); // OK: `Self` only as the receiver
-d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (dyn(Sp)): it returns Self, which the Dyn erases.
+d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (Dyn(Sp)): it returns Self, which the Dyn erases.
 ```
 
 A blanket inherent method over a trait bound (`impl(generic(E : ?Sized), where(E <: Named), E, shout : ...)`)

@@ -1054,7 +1054,7 @@ file, `spec-baseline.tsv`, beside its `yo.toml`:
 yo fix . --spec-baseline
 ```
 
-writes the file, with one line for every function that has no written spec yet.
+writes the file, with one line for every function that has no written spec.
 From then on `yo check`, `yo compile` and `yo build` report E0953 for a function
 that has none and that no line names. There is no flag. A package with no
 baseline file, and a file with no `yo.toml` above it, owe nothing.
