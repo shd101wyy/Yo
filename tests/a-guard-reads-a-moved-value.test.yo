@@ -1,0 +1,55 @@
+//! A value that one arm of a branch moves and another keeps is dropped in the
+//! arm that keeps it, also where the condition is a `match` whose guard reads
+//! the value
+//! (issues/fixed/2027-01-01-a-value-that-a-guard-reads-is-refused-as-moved-in-some-arms.md).
+{ assert } :: import("std/assert");
+/// The numbers of the values in the order of their drops, as decimal digits.
+(mut(g_drops) : i32) = i32(0);
+Tok :: struct(v : i32);
+impl(
+  Tok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = ((g_drops * i32(10)) + self.v);
+    })
+  )
+);
+Sh :: enum(Line(n : i32), Dot);
+lend :: (fn(t : &Tok) -> i32)(t.v);
+take :: (fn(t : Tok) -> i32)(t.v);
+in_the_condition :: (fn(a : i32) -> i32)({
+  t := Tok(v : a);
+  if(match(Sh.Line(a), (.Line(_) && (lend(&t) > i32(1))) => true, _ => false), {
+    _ := take(t);
+    g_drops = (g_drops * i32(10));
+  });
+  a
+});
+test("a guard in the condition reads the value that the branch moves", {
+  g_drops = i32(0);
+  assert(in_the_condition(i32(5)) == i32(5), "the result");
+  assert(g_drops == i32(50), "dropped by the callee, once");
+  g_drops = i32(0);
+  assert(in_the_condition(i32(1)) == i32(1), "the result");
+  assert(g_drops == i32(1), "dropped where it is kept, once");
+});
+in_the_arm :: (fn(sh : Sh) -> i32)({
+  t := Tok(v : i32(7));
+  match(sh, (.Line(n) && (n > lend(&t))) => take(t), .Line(n) => n, .Dot => i32(0))
+});
+test("the guard of an arm reads the value that the arm moves", {
+  g_drops = i32(0);
+  assert(in_the_arm(.Line(i32(9))) == i32(7), "moved");
+  assert(in_the_arm(.Line(i32(3))) == i32(3), "kept");
+  assert(in_the_arm(.Dot) == i32(0), "kept in the last arm");
+  assert(g_drops == i32(777), "one drop each time");
+});
+only_read :: (fn() -> i32)({
+  t := Tok(v : i32(2));
+  match(Sh.Line(i32(1)), (.Line(_) && (lend(&t) > i32(5))) => i32(1), (.Line(_) && (lend(&t) > i32(1))) => i32(2), _ => i32(3))
+});
+test("a value that the guards only read is dropped once", {
+  g_drops = i32(0);
+  assert(only_read() == i32(2), "the second guard");
+  assert(g_drops == i32(2), "one drop");
+});
