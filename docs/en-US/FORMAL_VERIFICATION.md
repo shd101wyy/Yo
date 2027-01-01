@@ -9,9 +9,10 @@ report which ones they proved ([What is proved](#what-is-proved)); a proved
 check still runs. A clause that cannot run is counted
 ([What runs and what is counted](#what-runs-and-what-is-counted)).
 
-What a section below says a proof owes is what the clause states: the
-verifier that reads the clauses so runs only in the compiler's own CI, over
-std and the language's tests.
+Where a section below says what a proof owes, it says what the clause means.
+`--report` proves only checks that run. A lemma, a law and a clause that cannot
+run are proved nowhere but in the compiler's own CI, over std and the language's
+tests.
 
 ## Contracts
 
@@ -68,7 +69,10 @@ apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(
 What a call may change besides its result is its **frame**, and the frame
 of a call is its `&mut` arguments: every other value the caller owns or
 borrows keeps what it was before the call, because a value has one owner, so
-a callee that is not passed it cannot reach it.
+a callee that is not passed it cannot reach it. Two kinds of place are the
+exception. What a `Cell`, a `RefCell`, a `Mutex` or an atomic holds may change in any
+call that can reach it, through a `&`, a handle such as `Rc`, or a module's
+binding. A module's `mut` variable may change in any call.
 
 ### One condition per clause
 
@@ -92,6 +96,10 @@ clause runs must not change what the program does. A local that the clause
 declares may be written, and so may the locals of a function that it calls. An
 `assert` is a statement, not a clause, and may write.
 
+The compiler reads the clause itself, not the functions that the clause calls. A
+function that writes a module's `mut` variable is accepted in a clause, and it
+writes whenever the clause runs: call only functions that change nothing.
+
 ### A message on a `requires`
 
 A `requires` that fails is the caller's mistake, so it may say what was asked.
@@ -100,7 +108,7 @@ Its second argument is its message, a `&str`, as in `assert(cond, msg)`:
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
-// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:42)
+// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:56)
 average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average of nothing")) -> i32)({
   mut(sum) := i32(0);
   for(xs, x => {
@@ -356,7 +364,7 @@ loop gets there: on entry, before the condition is tested, and after every
 turn. A failure ends the process with the clause that is false:
 
 ```text
-invariant failed: i <= n (at sum.yo:14:15)
+invariant failed: i <= n (at sum.yo:14:17)
 ```
 
 | Where a turn goes | What is checked |
@@ -474,9 +482,9 @@ is a definition; a recursive one owes its termination, from its body's own
 guards.
 
 A lemma's body is a proof, and a proof ends normally on every path: `panic`
-and an early `return` are `E0930` (an impossible case is `assert(false)`), and
-each `while` in it needs `decreases(...)`. A lemma must claim something, so it
-has an `ensures`. An axiom is a lemma marked `assumed()`, and its body is `()`.
+and an early `return` are `E0930` (an impossible case is `assert(false)`). A
+`while` in it owes a `decreases(...)`; the compiler does not report one that is
+missing. A lemma must claim something, so it has an `ensures`. An axiom is a lemma marked `assumed()`, and its body is `()`.
 
 A lemma returns `unit`, or what it found: a labelled ghost value, which its
 `ensures` names. A use binds the value, `ghost(k := half_witness(x));`, proves
@@ -499,12 +507,18 @@ each is counted `unchecked` ([What runs and what is counted](#what-runs-and-what
 ```yo
 append :: (
   fn(
-    a : ArrayList(i32),
-    b : ArrayList(i32),
+    a : &ArrayList(i32),
+    b : &ArrayList(i32),
     requires((a.len() + b.len()) >= a.len()),
-    ensures(seq_of(r) == seq_append(seq_of(a), seq_of(b)))
+    ensures(seq_of(r) == seq_append(seq_of(a.*), seq_of(b.*)))
   ) -> (r : ArrayList(i32))
-)({ ... });
+)({
+  mut(out) := a.clone();
+  for(b.iter(), x => {
+    out.push(x.*);
+  });
+  out
+});
 ```
 
 Equality between two lists, or two list-backed Seqs, is extensional: the
@@ -549,8 +563,8 @@ bind is E0949, and the fix is to rename one of them. An invariant that can run
 is checked before each element is taken, the last time included, when there is
 none left. One that names what the binder binds is checked at the start of each
 turn, about that turn's element, and not at the end, where there is no element.
-The read walk
-`for(&xs, x => …)` reads the same way, the element read as `x.*`.
+Lend the list, `for(&xs, x => …)`, and read the element as `x.*`: `for(xs, …)` moves
+the list into the loop, so `produced(xs)` in its clause is E0901.
 
 ### Two lists: `distinct`
 
@@ -580,8 +594,8 @@ append_all :: (
 ```
 
 Passing one list as both is a compile error (`append_all(&xs, &mut xs)` is
-E0910). `distinct` is legal only in a `requires`, and it never runs: the
-clause is counted `unchecked`.
+E0910). Write `distinct` in a `requires`, where it tells the body something about
+its arguments. It never runs: the clause is counted `unchecked`.
 
 ### A generator's items: `yields`
 
@@ -762,8 +776,9 @@ dispatch and lower exactly as the plain type — while the refinement
 rides the function's signature. The predicate is a one-parameter
 `logic` function, so it never runs: a function may rely on the refinement
 of every refined parameter, every call site owes it for the argument it
-passes, and nothing checks either at run time. Each refined parameter is
-counted `unchecked`:
+passes, and nothing checks either at run time. A plain `T` is accepted where the
+refined type is written, a literal that breaks the predicate included. Each refined
+parameter is counted `unchecked`:
 
 ```yo
 non_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));
@@ -781,9 +796,10 @@ inline in the parameter annotation or through a NAMED alias —
 `NonZeroI32 :: refine(i32, non_zero)` then `d : NonZeroI32` (the alias
 binds the refinement type itself).
 
-**The std/spec families are real refinements.** `NonZero(T)`,
-`Bounded(T, lo, hi)`, `Positive(T)`, `Even(T)`, … attach concrete
-predicates by spelling the predicate ghost INSIDE the alias body — the
+**std has ready-made refinements.** `std/spec/refine` has `NonZero(T)` and
+`Bounded(T, lo, hi)`; `std/spec/numeric` has `Positive(T)`, `Negative(T)`,
+`NonNegative(T)`, `NonPositive(T)`, `Even(T)` and `Odd(T)`. `Odd` says `(x % 2) == 1`,
+which no negative number satisfies. They attach concrete predicates by spelling the predicate ghost INSIDE the alias body — the
 alias's comptime parameters are in scope at ghost creation, so each
 `NonZero(i32)` evaluation creates a fully concrete predicate. Each family
 and its gate declare the bound their predicate needs: `NonZero`, `Positive`,
@@ -802,9 +818,12 @@ type keeps the refinements of its parameters and its result.
 
 Composition — `refine(refine(T, p), q)` — acts as the conjunction of
 every predicate in the chain (the type itself stays nested-distinct).
-Values are constructed through the runtime gates — `check_non_zero(x)` / `check_bounded(x, lo, hi)` return
-`Option(Refined)` — or the trusted casts `unchecked_non_zero(x)` /
-`unchecked(p, x)`, called inside `unsafe(...)`. A
+A value is made by a gate that runs: `check_non_zero(&x)` and
+`check_bounded(&x, lo, hi)` return an `Option` of the refined type, and each family
+of `std/spec/numeric` has its own, such as `check_positive(&x)`. A trusted cast
+checks nothing: `unsafe(unchecked_non_zero(&x, addr_of(x)))`, and `unchecked_bounded`
+and `unchecked(p, …)` in the same way. The pointer is not read; it is there so that only
+unsafe code can call the cast. A
 comptime-returning function requires all parameters comptime, so the
 general wrapper spells its predicate parameter `comptime(p)`; a
 comptime predicate can never be *called* at runtime, which is why the
@@ -843,8 +862,8 @@ A clause that cannot run never becomes an assert: one that quantifies
 function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
 `decreases` measure, and an impl's contract against its
-trait's. A call whose callee's `requires` cannot run owes that clause
-unchecked too. An `assert` in a body follows the same rule, and one that
+trait's. A `requires` that cannot run is counted at each call of its function,
+not at the function: a function that nothing calls adds nothing. An `assert` in a body follows the same rule, and one that
 reads a ghost name cannot run either. Each of these is type-checked, and the run counts it and
 names the first five by function (file and line) and clause, an `assert` by its own place and
 the reason too:
@@ -897,7 +916,7 @@ src/table.yo:1:58: at_least: ensures: proved
 src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
+contracts: 5 check(s): 3 proved (set 3fe81093), 2 not proved; every check still runs
 ```
 
 `second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
@@ -981,17 +1000,19 @@ An extra branch that returns some value where "this cannot happen" does get the 
 it proved, and it turns a mistake into a wrong answer. Write the clause that says why it cannot happen, or a `panic`.
 
 A call that may write through a raw pointer, `out.push(x)` for one, may have changed what any
-reference points at, the length of a list behind a `&ArrayList(T)` included. The length of a
-slice is a part of the reference itself and stays known. So a loop that reads one list and
-fills another is proved to stay in bounds when it reads through `xs.as_slice()`:
+reference points at, the length of a list behind a `&ArrayList(T)` included. A loop that tests
+`i < xs.len()` on every turn learns the length again, so `out.push(xs(i))` in it is proved. A loop
+that keeps the length in a local, `n := xs.len()`, does not. The length of a slice is a part
+of the reference itself and stays known, so there read through `xs.as_slice()`:
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
 copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
   bytes := xs.as_slice();
+  n := bytes.len();
   mut(i) := usize(0);
-  while(i < bytes.len(), i = (i + usize(1)), {
+  while(i < n, i = (i + usize(1)), {
     out.push(bytes(i));
   });
 });
@@ -1055,7 +1076,7 @@ count_even :: (fn(xs : &ArrayList(i32), ensures(r <= xs.len())) -> (r : usize))(
   n
 });
 // By its trait: the clause on the trait's method is every `impl`'s.
-Sized :: trait(
+Measured :: trait(
   size : (fn(self : &Self, ensures(r <= usize(100))) -> (r : usize))
 );
 ```
