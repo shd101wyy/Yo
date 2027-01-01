@@ -290,6 +290,10 @@ use_t2(point); // 20
 与成员的书写位置无关：在 `T2` 为 `Point` 写的 impl 里，`self.get_number()` 是 E0616，
 `(Self <: T2).get_number(self)` 是该 impl 的成员。
 
+通过类型参数写出的名字指的是约束的成员，与具体类型自己声明了什么无关：在 `where(T <: T1)` 之下，
+`T.get_number(x)` 与 `x.get_number()` 对 `Point` 调用的也是 `T1` 的那个；`T1` 的默认实现里的
+`Self.get_number(self)` 与 `self.get_number()` 同样如此。约束的父 trait 的成员也以同样的方式取得。
+
 ## trait 作为接口：处理器与契约
 
 trait 也是函数接收一种它没有对应类型的能力的方式：trait 是接口，操作是方法，**处理器**是实现它的类型的值，

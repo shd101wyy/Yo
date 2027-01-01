@@ -98,6 +98,10 @@ Widened 2026-12-25 (v0.2.95). One rule decides which impl a member comes from: a
   declare the member calls neither: `x.m()` and `T.m()` are E0616 at the body, and `(T <: A).m(x)` names one. The order
   of the bounds, like the order of the impls, is no meaning. A specialization keeps the trait the body's check found for
   each call site (`g_bound_method_sites`), so bounds of two parameters do not meet at one concrete type.
+- **The bound's member before the type's own** (2027-01-02, v0.2.100). A name that goes through a type parameter means
+  the member of its bound, or of a supertrait of the bound, in every instance; the type's own member of that name answers
+  only through the concrete type. `T.f` keeps the trait that the body's check found (`note_trait_member_site`), and the
+  read asks that trait first. Two bounds that declare the function leave it to the call.
 - **A bound over the impl's own parameter** (`where(T <: Eq(T))`) is judged with the parameter substituted, wherever a
   trait predicate asks whether the impl covers a type.
 
