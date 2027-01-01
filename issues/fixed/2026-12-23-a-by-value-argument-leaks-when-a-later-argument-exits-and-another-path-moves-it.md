@@ -3,7 +3,8 @@
 **Severity:** S2 — a leak on the error path of ordinary code; no use after free and no double drop.
 
 - Filed: 2026-12-23, found by the lane `v0293/try-exit-drops-lent-local`, whose fix does not cover it.
-- Affects: develop `1386e0a9a5` (run), v0.2.93's tree with that fix (run). Status: open, cause traced.
+- Affects: develop `1386e0a9a5` (run), v0.2.93's tree with that fix (run).
+- **Status: FIXED** (v0.2.99), see [Fix](#fix).
 
 ## Reproducer
 
@@ -42,7 +43,7 @@ written_between :: (fn(fail : bool) -> Result(i32, i32))({
 });
 ```
 
-`written_between(true)` makes two tokens and drops one; `written_between(false)` drops both. Its cause is not traced.
+`written_between(true)` makes two tokens and drops one; `written_between(false)` drops both.
 
 ## Root cause
 
@@ -55,8 +56,17 @@ the `if`.
 
 ## Fix
 
-While the walk is inside an argument after the one that moves the local, do not count that recorded move. The codegen
-side keeps its own span for such an argument (`note_arg_move_region`), also for the last move only, and needs the same.
-The test is the table above as rows of `tests/return-operand-exit-drops.test.yo`.
+The walk that attaches the drops of an exit (`_m3_attach_to_returns`, `_m3_attach_to_loop_exits`) carries the moves an
+exit is ordered against (`_PathMoves`): the last one, and those of the arms that leave. Inside an argument after the
+one that moves the local it leaves out the move the call makes, whichever of the two it is.
+
+The last row is the lowered form's: the first value waits in a temporary of the operand list (`Lower.settled`). An exit
+now drops that temporary beside the value the local has been given since (`place_drop`,
+`src/evaluator/yir-build/drops.yo`).
+
+The printer that works from the tree (`YO_EMIT_VIA=tree`) decides a second time by position and still leaves these drops
+out. It is not repaired: it goes with v0.2.99.
+
+Tests: `tests/return-operand-exit-drops.test.yo`.
 
 Related: `issues/2026-12-09-a-try-argument-leaks-when-a-later-argument-returns.md`, the same exit with a temporary.
