@@ -68,6 +68,10 @@
   GlobalAllocatorDecl,
   global_allocator_entry,
   set_global_allocator_decl,
+  MainStackSizeDecl,
+  add_main_stack_size,
+  main_stack_size_decl,
+  is_root_module,
   register_extern_c_global_alias,
   yield_reference_mode,
   register_mut_constant
@@ -122,10 +126,10 @@
 } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string, register_type_display_name, type_display_name } :: import("../../types/string.yo");
-{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
+{ is_usize_type, is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, format_error_messages, _span_of_token, TokenAndError, with_code } :: import("../../error.yo");
-{ E_COMPTIME_RUNTIME_BINDING, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT, E_RUNTIME_CONSTANT } :: import("../../diagnostics.yo");
+{ E_COMPTIME_RUNTIME_BINDING, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT, E_RUNTIME_CONSTANT, E_MAIN_STACK_SIZE } :: import("../../diagnostics.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { canonical_module_path, display_module_path } :: import("../../utils.yo");
 { typed_binding_error, marked_constant_error } :: import("../utils.yo");
@@ -2378,6 +2382,31 @@ _evaluate_lending_destructuring :: (fn(expr : &AstExpr, lhs : &AstExpr, rhs : &A
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
   .Ok(Rc.clone(expr.*))
 });
+/// Record a root module's `main_stack_size :: usize(n);`, bound just now as a
+/// `::` constant. It stays an ordinary constant for what reads it. A library
+/// build is refused by the compile driver, which knows the build kind.
+_declare_main_stack_size :: (fn(tok : &Token, env : &Environment, ensures(r.is_err() || main_stack_size_decl().is_some() || find_variable_in_env(env, String.from("main_stack_size")).is_none())) -> (r : Result(unit, AnyError)))({
+  decl_path := canonical_module_path(&tok.*.*.module_path.*);
+  if(!is_root_module(&decl_path), {
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`\`main_stack_size\` is declared in ${display_module_path(&decl_path)}, which is not the root module of this program: only the root chooses the stack of \`main\``, Option(String).Some(String.from("move the declaration into the root module"))), E_MAIN_STACK_SIZE)))));
+  });
+  size_var := match(find_variable_in_env(env, String.from("main_stack_size")), .Some(v) => v, .None => return(.Ok(())));
+  size_ty := variable_value_type(&size_var);
+  bytes := match(
+    size_var.*.value().get(usize(0)),
+    .Some(Rc(.IntLit(raw))) => if(is_usize_type(&size_ty), raw.parse(u64).ok(), Option(u64).None),
+    _ => Option(u64).None
+  );
+  match(
+    bytes,
+    .Some(n) => if(n > u64(0), {
+      add_main_stack_size(&MainStackSizeDecl(token : Rc.clone(tok), bytes : n));
+      return(.Ok(()));
+    }),
+    .None => ()
+  );
+  .Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`\`main_stack_size\` is a number of bytes, a \`usize\` above 0, and this is ${if(is_usize_type(&size_ty), String.from("0"), `a \`${type_to_string(&size_ty)}\``)}`, Option(String).Some(String.from("write `main_stack_size :: usize(67108864);` for 64 MiB"))), E_MAIN_STACK_SIZE))))
+});
 /// The part of a `global_allocator` value that no C static initializer can
 /// hold, described for E0961, or `.None` when the whole value can be emitted:
 /// a part not known at compile time, or a pointer that is not null, a
@@ -3172,7 +3201,9 @@ ${expr_str}`
     // The root module's `global_allocator :: <value>;`
     // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1). Its value is asked below
     // what the heap needs of it, which a run-time part fails too (E0961).
-    declares_heap := (is_const && (ast_expr_token(&actual_lhs).*.value.* == "global_allocator") && !ctx.is_evaluating_function_body_or_async_block.is_some() && !ctx.is_inside_impl_block && !in_compile_time_fn_body(ctx));
+    at_module_level := (is_const && !ctx.is_evaluating_function_body_or_async_block.is_some() && !ctx.is_inside_impl_block && !in_compile_time_fn_body(ctx));
+    declares_heap := (at_module_level && (ast_expr_token(&actual_lhs).*.value.* == "global_allocator"));
+    declares_stack := (at_module_level && (ast_expr_token(&actual_lhs).*.value.* == "main_stack_size"));
     if(rhs_has_no_ct_value && effective_is_compile_time_only && !(declares_heap && rhs_value_opt.is_some()), {
       lhs_tok_val := ast_expr_token(&actual_lhs).*.value.*.clone();
       rhs_str := ast_expr_to_string(&rhs);
@@ -3605,6 +3636,7 @@ Use \`::\` for compile-time definitions inside impl.`
     if(declares_heap, {
       try(_declare_global_allocator(&actual_lhs_tok, &env, ctx));
     });
+    if(declares_stack, try(_declare_main_stack_size(&actual_lhs_tok, &env)));
     // Set ExprInfo on the whole :: / := expression.
     expr_info := new_expr_info(&env, t_unit());
     expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));

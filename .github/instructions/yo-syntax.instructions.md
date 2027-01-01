@@ -1378,6 +1378,8 @@ all the same (`yo check --report`; `docs/en-US/FORMAL_VERIFICATION.md`).
   written once. Zero-argument `requires()` / `ensures()` is an error — omit the clause.
 - `requires(cond, msg)`: the second argument is the `&str` a failed check prints, by position; only a `requires`
   takes one (E0956). A condition or a message of another type is E0601, a `bool` message E0957.
+- A clause changes nothing: one that assigns a place bound outside it, or lends it `&mut` (`invariant(bump(&mut k))`), is E0959.
+  It may write its own locals and call a function that writes its own. An `assert` is a statement and may write.
 - In `ensures`, the return value is the name a LABELED return binds (`-> (result : i32)`); there is no magic
   `result` (E0401 with a "label the return" hint). `old(expr)` is `expr` at entry.
 - `where(...)` holds only trait bounds (`T <: Tr`); a `bool` predicate is the form error at definition, and

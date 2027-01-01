@@ -190,6 +190,128 @@ scan_unicode_escape :: (fn(runes : &ArrayList(rune), at : usize) -> UnicodeEscap
 surrogate_escape_error_message :: (fn() -> String)(
   String.from("unicode escape names a surrogate, which is not a character; write the astral code point itself")
 );
+/// How a character literal scanned (`char_literal_at`).
+CharLiteral :: enum(
+  /// The code point it is, and the runes it takes with both quotes.
+  Ok(code : u32, consumed : usize),
+  /// Not one character. Carries the diagnostic to report.
+  Bad(reason : String)
+);
+/// The code point of the one-letter escape `\e`, in a character literal.
+_char_escape_code :: (fn(e : u32) -> Option(u32))(
+  cond(
+    (e == 'n') => .Some('\n'),
+    (e == 't') => .Some('\t'),
+    (e == 'r') => .Some('\r'),
+    (e == '0') => .Some('\0'),
+    (e == 'a') => .Some('\a'),
+    (e == 'b') => .Some('\b'),
+    (e == 'f') => .Some('\f'),
+    (e == 'v') => .Some('\v'),
+    ((e == '\\') || (e == '\'') || (e == '"')) => .Some(e),
+    true => .None
+  )
+);
+/// The rune at `at`, or a line feed at the end of the text: both end a
+/// character literal that has no closing quote.
+_rune_or_line_end :: (fn(runes : &ArrayList(rune), at : usize) -> u32)(
+  match(runes.get(at).copied(), .Some(r) => r.char, .None => '\n')
+);
+/// Why the literal whose opening quote sits at `at` is not one character,
+/// when its first character is well formed: it has no closing quote on its
+/// line, or holds more. The code points are named because two of them can
+/// look like one (`e` and a combining accent).
+_char_literal_excess :: (fn(runes : &ArrayList(rune), at : usize, ensures(reason.len() > usize(0))) -> (reason : String))({
+  mut(points) := String.new();
+  (mut(count) : usize) = usize(0);
+  (mut(plain) : bool) = true;
+  (mut(j) : usize) = (at + usize(1));
+  while(_rune_or_line_end(runes, j) != '\'', {
+    c := _rune_or_line_end(runes, j);
+    if(c == '\n', {
+      return(String.from("unterminated char literal: the line or file ended before the closing quote"));
+    });
+    if(c == '\\', {
+      plain = false;
+      j = (j + usize(1));
+    });
+    points.push_str(` U+${c:04X}`.as_str());
+    count = (count + usize(1));
+    j = (j + usize(1));
+  });
+  if(
+    plain && (count <= usize(8)),
+    `a char literal is one code point, and this one holds ${count}:${points}; write a string`,
+    String.from("a char literal is one code point, and this one holds more; write a string")
+  )
+});
+/// Scan the character literal whose opening `'` sits at `at`: one code point,
+/// or one escape. The escapes are those of a string literal, and `\a`. The
+/// lexer validates with it and the evaluator reads the value with it.
+char_literal_at :: (
+  fn(
+    runes : &ArrayList(rune),
+    at : usize,
+    ensures(match(&r, .Ok(code, consumed) => ((code.* <= u32(0x10FFFF)) && (consumed.* >= usize(3))), .Bad(_) => true))
+  ) -> (r : CharLiteral)
+)({
+  first := _rune_or_line_end(runes, at + usize(1));
+  if(first == '\'', {
+    return(.Bad(String.from("empty char literal: write one character between the quotes (the quote itself is '\\'')")));
+  });
+  (mut(code) : u32) = first;
+  // The index where the closing quote must be.
+  (mut(close) : usize) = (at + usize(2));
+  if(first == '\\', {
+    escape := _rune_or_line_end(runes, close);
+    if(escape == 'u', {
+      match(
+        scan_unicode_escape(runes, close),
+        .Bad(reason) => {
+          return(.Bad(reason));
+        },
+        .Ok(half, consumed) => {
+          code = half;
+          close = (close + consumed);
+        }
+      );
+      if((code >= u32(0xD800)) && (code <= u32(0xDFFF)), {
+        // `\uXXXX` names a character above U+FFFF as two halves (JSON's rule).
+        low := match(
+          scan_unicode_escape(runes, close + usize(1)),
+          .Ok(half, _) => half,
+          .Bad(_) => u32(0)
+        );
+        paired := (
+          (code <= u32(0xDBFF)) && (_rune_or_line_end(runes, close) == '\\') && (_rune_or_line_end(runes, close + usize(1)) == 'u') &&
+            (low >= u32(0xDC00)) && (low <= u32(0xDFFF))
+        );
+        if(!paired, {
+          return(.Bad(surrogate_escape_error_message()));
+        });
+        code = (u32(0x10000) + ((code - u32(0xD800)) * u32(0x400)) + (low - u32(0xDC00)));
+        close = (close + usize(6));
+      });
+    }, {
+      match(
+        _char_escape_code(escape),
+        .Some(c) => {
+          code = c;
+          close = (close + usize(1));
+        },
+        .None => {
+          if(escape != '\n', {
+            return(.Bad(`unknown escape \\${rune(escape)} in a char literal: write the code point as \\u{...}`));
+          });
+        }
+      );
+    });
+  });
+  if((first == '\n') || (_rune_or_line_end(runes, close) != '\''), {
+    return(.Bad(_char_literal_excess(runes, at)));
+  });
+  .Ok(code, (close + usize(1)) - at)
+});
 // ---------------------------------------------------------------------------
 // Position-stable IDs and temp variable name generation (Phase 2,
 // plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §5)
@@ -1768,7 +1890,7 @@ export(
   comptime_int_text,
   comptime_int_display
 );
-export(hex_digit_value, UnicodeEscape, scan_unicode_escape, surrogate_escape_error_message, interpolation_body_end);
+export(hex_digit_value, UnicodeEscape, scan_unicode_escape, surrogate_escape_error_message, CharLiteral, char_literal_at, interpolation_body_end);
 export(
   generate_temp_variable_name_prefix,
   generate_new_temp_variable_name,

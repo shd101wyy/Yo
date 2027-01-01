@@ -31,7 +31,7 @@
   expr_info_set_case_executed,
   expr_info_adopt_env
 } :: import("../../expr-info.yo");
-{ Environment, env_adopt } :: import("../../env.yo");
+{ Environment, env_adopt, snapshot_env } :: import("../../env.yo");
 { Variable } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { EvalContext, ExpectedTypeCtx, enter_run_time_region, fn_ctx_returns_comptime } :: import("../context.yo");
@@ -198,14 +198,22 @@ evaluate_cond :: (
     // Evaluate condition with expected type = bool.
     old_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : t_bool(), env : Rc.clone(case_env))));
     cond_log_start := branch_init_log_len();
-    evaluated_cond_expr := cond(
+    // The condition of a spliced check is the clause, which writes nothing of
+    // the program (E0959).
+    prev_clause_env := ctx.clause_env.clone();
+    if((ec_i == usize(0)) && clause_head_of_check(expr).is_some(), {
+      ctx.clause_env = Option(Environment).Some(snapshot_env(&case_env));
+    });
+    evaluated_cond := cond(
       // Raw, like the begin arm below: an atom condition's own error (an
       // unbound name) is the diagnostic, not "Failed to evaluate condition".
       ast_expr_is_atom(&cond_expr) =>
-        try(evaluate_expression_raw(&cond_expr, &case_env, ctx)),
+        evaluate_expression_raw(&cond_expr, &case_env, ctx),
       true =>
-        try(evaluate_begin_expression(&cond_expr, &case_env, ctx, ArrayList(Variable).new(), false))
+        evaluate_begin_expression(&cond_expr, &case_env, ctx, ArrayList(Variable).new(), false)
     );
+    ctx.clause_env = prev_clause_env;
+    evaluated_cond_expr := try(evaluated_cond);
     cond_moves.push(if(ec_i > usize(0), cond_condition_moves(&case_env, cond_log_start), ArrayList(CondConditionMove).new()));
     ctx.expected_type = old_expected;
     // Require that the evaluator produced ExprInfo.

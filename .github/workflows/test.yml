@@ -1648,6 +1648,9 @@ jobs:
         run: |
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
+      - name: The answer of check does not depend on an order
+        if: matrix.part == 'gates'
+        run: python3 scripts/check-orders.py /tmp/yo-stage1 --jobs 4
       - name: G-A corpus (today)
         if: matrix.part == 'gates'
         run: JOBS=4 YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
@@ -2337,8 +2340,8 @@ jobs:
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
 
-      # YO_MAIN_STACK_MB: compiled Yo programs run main on a worker thread whose
-      # stack defaults to 1 GiB; the self-hosted compiler's deep comptime
+      # YO_MAIN_STACK_MB: the compiler declares a stack of 1 GiB for its main
+      # (`main_stack_size`, src/main.yo); its deep comptime
       # recursion needs more headroom (see the stack-ceiling note in AGENTS.md).
       - name: "Tier-1 gates via the self-hosted binary (`test` + corpus + check)"
         env:
@@ -3009,6 +3012,13 @@ jobs:
             --parallel 2 --bail --verbose --c-compiler emcc --profile \
             --shard ${{ matrix.shard }}/2
 
+      # The stack of a program that was built without options of its own.
+      - name: Deep calls without optimization
+        if: matrix.shard == 0
+        run: |
+          "$S1" compile tests/fixtures/deep-nesting.yo --target wasm32-unknown-emscripten -o /tmp/deep.js
+          node /tmp/deep.js | grep -x "128 levels"
+
   # The WASM build-system smoke, split out of the emscripten matrix so the
   # test shards start on stage 1 while this leg waits for the stage-2
   # candidate (phase 2 of plans/CI_ONE_HOUR.md).
@@ -3210,6 +3220,13 @@ jobs:
           "$S1" test ./tests --exclude tests/internal --exclude tests/cli-cases \
             --parallel 2 --bail --verbose --target wasm32-wasip1 --profile \
             --shard ${{ matrix.shard }}/2
+
+      # The test runner asks for 16 MiB of stack; a program has 1 MiB.
+      - name: Deep calls without optimization
+        if: matrix.shard == 0
+        run: |
+          "$S1" compile tests/fixtures/deep-nesting.yo --target wasm32-wasip1 -o /tmp/deep.wasm
+          wasmtime /tmp/deep.wasm | grep -x "128 levels"
 
   # ── The single required check ──────────────────────────────────────────────
   #

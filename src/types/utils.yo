@@ -46,7 +46,7 @@
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { bump_type_walk_epoch, note_type_fact_missing, type_fact_added, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
-{ type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
+{ type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, value_args_beside, is_open_value_argument } :: import("./creators.yo");
 { is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type } :: import("./guards.yo");
 { Token } :: import("../token.yo");
 { Abi, Arch, Os, TargetInfo, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
@@ -4606,7 +4606,7 @@ derive(_Mention, Copy, Clone);
 /// `Grid(u8, N)`)? Asked for `_Mention.Unknown` only: the record tells such an
 /// argument from a known one, which `type_arguments` does not.
 _holds_unknown_value :: (fn(id : &String, what : _Mention, ensures(!r || (nominal_value_args(id).len() > usize(0)))) -> (r : bool))(
-  match(what, .Unknown => nominal_value_args(id).*.items.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), _ => false)
+  match(what, .Unknown => nominal_value_args(id).*.items.iter().any(v => is_open_value_argument(v)), _ => false)
 );
 _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what : _Mention, visited_ids : &mut _SeenTypes) -> bool)({
   // Same shell/refine conventions and cycle guards as
@@ -6729,7 +6729,8 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
 });
 export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
 export(deref_miss_note, unknown_field_through_deref_message);
-/// The names in `ty` that a value parameter can have: a length (`Array(u8, N)`) and,
+/// The names in `ty` that a value parameter can have: a length (`Array(u8, N)`), a value
+/// argument that is not known (`Grid(N)`; an empty name when no parameter gives it) and,
 /// with `variables`, a type variable (the `N` of `_Grid(T, N)`, and `T` too). Not in the
 /// fields of a struct or an enum, which keep their constructor's names, nor in a
 /// function type, which can bind its own.
@@ -6752,7 +6753,11 @@ value_parameter_names :: (fn(ty : &TypeValue, variables : bool, ensures(!is_some
       Rc(.Reference(pointee : p)) => pending.push(Rc.clone(p)),
       Rc(.ValueSlot(p)) => pending.push(Rc.clone(p)),
       Rc(.Tuple(_, field_types : parts)) => for(&parts.*.*.items, f => pending.push(Rc.clone(f))),
-      Rc(.Struct({ type_arguments : parts }) | .EnumT({ type_arguments : parts })) => for(&parts.*.*.items, f => pending.push(Rc.clone(f))),
+      Rc(.Struct({ id, type_arguments : parts }) | .EnumT({ id, type_arguments : parts })) => {
+        given := value_args_beside(id, parts);
+        for(&given.*.items, v => if(is_open_value_argument(v), out.push(v.substring(usize(1), v.len()))));
+        for(&parts.*.*.items, f => pending.push(Rc.clone(f)));
+      },
       _ => ()
     );
   });

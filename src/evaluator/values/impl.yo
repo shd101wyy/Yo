@@ -111,7 +111,7 @@
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided, fn_result_pointee } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
-{ type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind } :: import("../../types/creators.yo");
+{ type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind, is_open_value_argument } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact, are_member_types_identical } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
@@ -144,6 +144,7 @@
   outermost_walk_number,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
+  impl_in_flight_own_member,
   ImplInFlightHeader,
   impl_in_flight_clone_at,
   impl_in_flight_header_at,
@@ -1340,8 +1341,8 @@ _root_shape_class :: (fn(t : &TypeValue) -> i32)(
 _instances_over_other_values :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || (type_id_or_empty(a) != type_id_or_empty(b)))) -> (r : bool))(
   match(
     a,
-    Rc(.Struct({ id : a_id, constructor_func_id : a_ctor })) => match(b, Rc(.Struct({ id : b_id, constructor_func_id : b_ctor })) => ((a_ctor.* == b_ctor.*) && nominal_values_differ(a_id, b_id)), _ => false),
-    Rc(.EnumT({ id : a_id })) => match(b, Rc(.EnumT({ id : b_id })) => (!enum_decls_differ(a_id, b_id) && nominal_values_differ(a_id, b_id)), _ => false),
+    Rc(.Struct({ id : a_id, constructor_func_id : a_ctor })) => match(b, Rc(.Struct({ id : b_id, constructor_func_id : b_ctor })) => ((a_ctor.* == b_ctor.*) && nominal_values_differ(a_id, b_id, false)), _ => false),
+    Rc(.EnumT({ id : a_id })) => match(b, Rc(.EnumT({ id : b_id })) => (!enum_decls_differ(a_id, b_id) && nominal_values_differ(a_id, b_id, false)), _ => false),
     _ => false
   )
 );
@@ -1733,7 +1734,7 @@ _any_type_has_some_type :: (fn(tys : &ArrayList(TypeValue)) -> bool)({
 });
 /// Whether one of a trait's value arguments (`lookup_trait_value_args`) is open:
 /// a parameter whose value is not known.
-_has_open_value :: (fn(values : &ArrayList(String)) -> bool)(values.contains(&String.from(OPEN_VALUE_ARGUMENT)));
+_has_open_value :: (fn(values : &ArrayList(String)) -> bool)(values.iter().any(v => is_open_value_argument(v)));
 /// The value arguments of the trait instance `ty` (`Cap(N)`), the parameters
 /// that `bound` gives a value written as that value.
 _trait_values_under :: (fn(ty : &TypeValue, bound : &ValueBindings, ensures(!bound.names.is_empty() || (r.len() == lookup_trait_value_args(&type_id_or_empty(ty)).len()))) -> (r : ArrayList(String)))({
@@ -9625,6 +9626,7 @@ _c3_eval_colon_pair :: (
                 register_impl_variance_task(
                   type_id_or_empty(&__var_tt.*),
                   method_name.clone(),
+                  &expected_method_ty,
                   __var_fvd.*.func_id.clone(),
                   &name_tok,
                   &fi.ty(),
@@ -10424,58 +10426,81 @@ _has_member_of_trait :: (fn(receiver_id : &String, label : &String, trait_id : &
 /// The trait members being materialized from their defaults, as
 /// `receiver::trait::label`: a default that calls itself is not asked again.
 (g_defaults_in_flight : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-/// env.yo's hook for a method lookup on `receiver` that found `known`. While
-/// `impl(receiver, Tr(A)(…))` is evaluated, a member of `Tr(A)` that is not
-/// registered yet (it is written after the member being evaluated, or left to
-/// its default) hides behind the same member of an earlier `Tr(B)`:
-/// `self.ok(&idx)` in `Tr(usize)`'s member found `Tr(bool)`'s alone. And a
-/// generic impl takes the trait's defaults only after its written members, so
-/// the lookup finds nothing where those are evaluated at the definition: an
-/// impl generic over an origin alone has no open type to wait for. The
-/// result is `Tr(A)`'s member, evaluated here if it has to be, when `known`
-/// lacks it and it is a candidate: `bound_traits` names `Tr(A)`, or, with none
-/// named, `known` is empty or holds the member of another instance of `Tr`.
+/// The member `label` of the in-flight impl `stack_idx` (header `hdr`), its field
+/// `field_idx`, of the trait `trait_id` or, with an empty one, the type's own:
+/// evaluated here if it has to be.
+_in_flight_member :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFlightHeader, label : &String, trait_id : &String, ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry)))({
+  mut(own) := ArrayList(MethodEntry).new();
+  _force_member_at(stack_idx, field_idx, hdr);
+  if(!hdr.is_generic, {
+    registered := get_type_trait_methods_by_name(&hdr.recv_id, label);
+    for(
+      registered,
+      m => if(m.source_trait_id == trait_id.*, {
+        own.push(m);
+      })
+    );
+    return(own);
+  });
+  pf := match(impl_in_flight_field_clone_at(stack_idx, field_idx), .Some(f) => f, .None => return(own));
+  (ty, value) := cond(
+    pf.result_ty.is_some() => (pf.result_ty.clone(), pf.result_value.clone()),
+    true => (pf.def.*.phase_a_type(), pf.def.*.phase_a_value())
+  );
+  match(
+    (ty, value),
+    (.Some(member_ty), .Some(member_value)) => own.push(_trait_member_entry(label, &member_ty, &member_value, trait_id)),
+    _ => ()
+  );
+  own
+});
+/// env.yo's hook for a method lookup on `receiver` that found `known`. While an
+/// `impl(receiver, …)` is evaluated, a member of it that is not registered yet
+/// (it is written after the member being evaluated, is being evaluated itself,
+/// or is left to its default) hides behind a registered member of that name:
+/// `self.val()` found another trait's `val`, and which one depended on the order
+/// of the members. And a generic impl takes the trait's defaults only after its
+/// written members, so the lookup finds nothing where those are evaluated at the
+/// definition: an impl generic over an origin alone has no open type to wait
+/// for. The result is the member of the impl at hand, evaluated here if it has to
+/// be, when `known` lacks it and it is a candidate: the type's own, which the
+/// caller prefers to any trait's, or that of the trait entry being evaluated,
+/// which stands beside the other traits'. With `bound_traits` named, theirs alone
+/// are candidates.
 in_flight_instance_members :: (
   fn(receiver : &TypeValue, label : &String, known : &ArrayList(MethodEntry), bound_traits : &ArrayList(String), ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry))
 )({
   mut(own) := ArrayList(MethodEntry).new();
+  // The type's own member is known: no trait's is a candidate beside it.
+  if(bound_traits.is_empty() && known.iter().any(m => m.source_trait_id.is_empty()), {
+    return(own);
+  });
+  if(bound_traits.is_empty(), {
+    match(
+      impl_in_flight_own_member(receiver, label),
+      .Some((at, field_idx)) => match(
+        impl_in_flight_header_at(at),
+        .Some(h) => {
+          own = _in_flight_member(at, field_idx, &h, label, &String.new());
+          if(!own.is_empty(), {
+            return(own);
+          });
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
   stack_idx := match(impl_in_flight_index_declaring(receiver, label, true), .Some(i) => i, .None => return(own));
   hdr := match(impl_in_flight_header_at(stack_idx), .Some(h) => h, .None => return(own));
   trait_id := hdr.current_trait_type_id.clone();
-  ctor := lookup_trait_ctor_fid(&trait_id);
-  (is_candidate : bool) = (bound_traits.contains(&trait_id) || (known.is_empty() && bound_traits.is_empty()));
-  for(&known, m => {
-    if((m.source_trait_id == trait_id) || (m.source_trait_id.is_empty() && bound_traits.is_empty()), {
-      return(own);
-    });
-    // A generic impl's member carries the constructor's id itself.
-    if(bound_traits.is_empty(), {
-      is_candidate = (is_candidate || match(&ctor, .Some(c) => ((m.source_trait_id == c.*) || match(&lookup_trait_ctor_fid(&m.source_trait_id), .Some(mc) => (mc.* == c.*), .None => false)), .None => false));
-    });
-  });
-  if(!is_candidate, {
+  if((!bound_traits.is_empty() && !bound_traits.contains(&trait_id)) || known.iter().any({ &trait_id }(m) => (m.source_trait_id == trait_id.*)), {
     return(own);
   });
   of_trait := single_trait_id(&trait_id);
   match(
     impl_inner_field_index_at(stack_idx, hdr.current_top_index, label),
-    .Some(field_idx) => {
-      _force_member_at(stack_idx, field_idx, &hdr);
-      if(!hdr.is_generic, {
-        return(methods_of_traits(&get_type_trait_methods_by_name(&hdr.recv_id, label), &of_trait));
-      });
-      pf := match(impl_in_flight_field_clone_at(stack_idx, field_idx), .Some(f) => f, .None => return(own));
-      (ty, value) := cond(
-        pf.result_ty.is_some() => (pf.result_ty.clone(), pf.result_value.clone()),
-        true => (pf.def.*.phase_a_type(), pf.def.*.phase_a_value())
-      );
-      match(
-        (ty, value),
-        (.Some(member_ty), .Some(member_value)) => own.push(_trait_member_entry(label, &member_ty, &member_value, &trait_id)),
-        _ => ()
-      );
-      own
-    },
+    .Some(field_idx) => _in_flight_member(stack_idx, field_idx, &hdr, label, &trait_id),
     .None => {
       rec := match(impl_in_flight_clone_at(stack_idx), .Some(r) => r, .None => return(own));
       trait_ty := match(&rec.current_trait_ty, .Some(tt) => Rc.clone(tt.*), .None => return(own));
@@ -13121,7 +13146,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
-export(instance_function_type, find_methods_from_generic_impls, find_generic_impl_method_entries, force_in_flight_field, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
+export(instance_function_type, find_methods_from_generic_impls, find_generic_impl_method_entries, force_in_flight_field, in_flight_instance_members, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
 export(find_associated_type_from_generic_impls, find_associated_type_in_impls);
 export(is_concrete_impl_being_registered, concrete_impls_being_registered, any_generic_impl);
 export(mark_concrete_impl_being_registered);

@@ -16,9 +16,10 @@
 //! use the same split-emit idiom for the same reason.
 import("std/string");
 { Emitter } :: import("../../emitter.yo");
+{ stack_enter_line } :: import("../functions/stack-runtime.yo");
 { TargetInfo, is_target_macos, is_target_linux, is_target_windows } :: import("../../target.yo");
 generate_parallelism_runtime :: (
-  fn(emitter : &mut Emitter, debug_parallelism : bool, target_info : &TargetInfo, uses_async : bool, debug_alloc : bool) -> unit
+  fn(emitter : &mut Emitter, debug_parallelism : bool, target_info : &TargetInfo, uses_async : bool, debug_alloc : bool, watch_stack : bool) -> unit
 )({
   debug_parallelism;
   // `yo test --allocator debug`: the program's threads are counted, so the exit
@@ -30,6 +31,9 @@ generate_parallelism_runtime :: (
   creation_failed_leave_line := if(debug_alloc, `    __yo_debug_alloc_thread_leave();\n`, ``);
   worker_enter_line := if(debug_alloc, `    __yo_debug_alloc_thread_enter();\n`, ``);
   worker_failed_leave_line := if(debug_alloc, `      __yo_debug_alloc_thread_leave();\n`, ``);
+  // A program reports a thread whose stack is used up (`functions/stack-runtime.yo`).
+  thread_stack_line := if(watch_stack, stack_enter_line("a Thread"), ``);
+  worker_stack_line := if(watch_stack, stack_enter_line("a ThreadPool worker"), ``);
   is_windows := is_target_windows(target_info);
   _is_linux := is_target_linux(target_info);
   _is_macos := is_target_macos(target_info);
@@ -114,6 +118,7 @@ typedef struct __yo_thread_entry_args_t {
 // Thread entry point`
   );
   emitter.emit_string_line(&thread_entry_signature);
+  emitter.emit_string(&thread_stack_line);
   emitter.emit_string_line(
     `  __yo_thread_entry_args_t* args = (__yo_thread_entry_args_t*)arg;
 
@@ -288,6 +293,7 @@ static inline void __yo_worker_pool_wake(struct __yo_worker_pool_s* pool, size_t
 `
   );
   emitter.emit_string_line(&worker_entry_signature);
+  emitter.emit_string(&worker_stack_line);
   emitter.emit_string_line(
     `  __yo_worker_slot_t* self = (__yo_worker_slot_t*)arg;
   struct __yo_worker_pool_s* pool = self->pool;

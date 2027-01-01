@@ -1,0 +1,62 @@
+//! The parsers of std that read text from others take 128 levels, and answer
+//! the 129th with an error (issues/fixed/2027-01-01-json-and-toml-parse-recurse-without-a-limit.md).
+//! That 128 fit a thread is `parse-depth-thread.test.yo`.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+json :: import("std/encoding/json");
+toml :: import("std/encoding/toml");
+{ Regex } :: import("std/regex");
+/// `text`, `n` times.
+times :: (fn(text : &str, n : usize) -> String)({
+  mut(s) := String.new();
+  for(usize(0) .. n, _i => s.push_str(text));
+  s
+});
+/// `open` and `close` around `inner`, `n` times.
+around :: (fn(open : &str, inner : &str, close : &str, n : usize) -> String)(
+  `${times(open, n)}${inner}${times(close, n)}`
+);
+json_error :: (fn(text : String) -> String)(
+  match(json.parse(text.as_str()), .Ok(_) => `parsed`, .Err(e) => e.to_string())
+);
+toml_error :: (fn(text : String) -> String)(
+  match(toml.parse(text.as_str()), .Ok(_) => `parsed`, .Err(e) => e.to_string())
+);
+regex_error :: (fn(text : String) -> String)(
+  match(Regex.new(text.as_str()), .Ok(_) => `compiled`, .Err(e) => e.to_string())
+);
+test("128 levels are accepted", {
+  assert(json_error(around("[", "1", "]", usize(128))) == `parsed`, "JSON arrays");
+  assert(json_error(around("{\"a\":", "1", "}", usize(128))) == `parsed`, "JSON objects");
+  assert(toml_error(`a = ${around("{b = ", "1", "}", usize(128))}`) == `parsed`, "TOML tables");
+  assert(regex_error(around("(", "a", ")", usize(128))) == `compiled`, "regex groups");
+});
+test("JSON refuses the 129th level and says where it opens", {
+  limit := "arrays and objects nested more than 128 deep at position ";
+  assert(json_error(around("[", "1", "]", usize(129))) == `${limit}128`, "arrays");
+  assert(json_error(around("{\"a\":", "1", "}", usize(129))) == `${limit}640`, "objects");
+  assert(json_error(times("[", usize(300000))) == `${limit}128`, "nothing but open brackets");
+});
+test("JSON counts what is open, not what was", {
+  assert(json_error(`[${times("[[]],{\"a\":[1]},", usize(200))}1]`) == `parsed`, "200 neighbours");
+});
+test("TOML refuses the 129th level, however it is written", {
+  limit := "TOML error: arrays and tables nested more than 128 deep at byte ";
+  assert(toml_error(`a = ${around("[", "1", "]", usize(129))}`) == `${limit}132`, "arrays");
+  assert(toml_error(`a = ${around("{b=", "1", "}", usize(129))}`) == `${limit}388`, "inline tables");
+  assert(toml_error(`${times("a.", usize(129))}a = 1`) == `${limit}0`, "a dotted key");
+  assert(toml_error(`[${times("a.", usize(128))}a]`) == `${limit}0`, "a header");
+  assert(toml_error(`[[${times("a.", usize(127))}a]]`) == `${limit}0`, "an array of tables is two levels");
+  assert(toml_error(`[${times("a.", usize(127))}a]\nx = 1`) == `parsed`, "a header of 128 keys");
+  assert(toml_error(`[a]\nb.c = ${around("[", "1", "]", usize(127))}`) == `${limit}136`, "all of them together");
+  assert(toml_error(`[a]\nb.c = ${around("[", "1", "]", usize(126))}`) == `parsed`, "one less");
+  assert(toml_error(`a = {b.c = ${around("[", "1", "]", usize(127))}}`) == `${limit}137`, "a dotted key of an inline table");
+  assert(toml_error(`a = ${times("[", usize(300000))}`) == `${limit}132`, "nothing but open brackets");
+  assert(toml_error(`a = [${times("[[]],{b.c=[1]},", usize(200))}1]\nb = [[1]]`) == `parsed`, "200 neighbours");
+});
+test("a regex refuses the 129th group and says where it opens", {
+  limit := "regex error: groups nested more than 128 deep at byte ";
+  assert(regex_error(around("(", "a", ")", usize(129))) == `${limit}128`, "groups");
+  assert(regex_error(around("(?:", "a", ")", usize(129))) == `${limit}384`, "groups without a capture");
+  assert(regex_error(times("(a)", usize(200))) == `compiled`, "200 neighbours");
+});

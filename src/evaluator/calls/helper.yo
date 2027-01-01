@@ -48,7 +48,7 @@
 { instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_by_value, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, resolve_struct_shell, resolve_enum_shell, t_without_resolution } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, resolve_struct_shell, resolve_enum_shell, t_without_resolution, nominal_value_args, is_open_value_argument } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { comptime_int_value_misfit, comptime_aggregate_misfit, comptime_value_at_type, comptime_numeric_slot_type, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
@@ -357,6 +357,10 @@ CheckParamResult :: struct(
 // ---------------------------------------------------------------------------
 // check_if_function_parameter_matches_argument
 // ---------------------------------------------------------------------------
+/// Does the instance `id` have a value argument that is not known (`H(N)`)?
+_has_open_value_argument :: (fn(id : &String, ensures(!r || (nominal_value_args(id).len() > usize(0)))) -> (r : bool))(
+  nominal_value_args(id).*.items.iter().any(v => is_open_value_argument(v))
+);
 /// TRUE when the type (shallowly recursively) contains an Array with an
 /// UNRESOLVED length variable (`Array(i32, n)` — a value-generic length).
 /// Such a type is generic for codegen even though it carries NO SomeT, so
@@ -378,8 +382,8 @@ _type_has_array_len_var_d :: (fn(t : &TypeValue, d : usize) -> bool)(
         true => recur(&alv_elem.*, d + usize(1))
       ),
       Rc(.Pointer(alv_p)) => recur(&alv_p.*, d + usize(1)),
-      Rc(.Struct({ field_types : alv_fts })) => {
-        (alv_found : bool) = false;
+      Rc(.Struct({ id : alv_id, field_types : alv_fts })) => {
+        (alv_found : bool) = _has_open_value_argument(alv_id);
         (alv_i2 : usize) = usize(0);
         while((alv_i2 < alv_fts.len()) && !alv_found, {
           match(
@@ -393,8 +397,8 @@ _type_has_array_len_var_d :: (fn(t : &TypeValue, d : usize) -> bool)(
         });
         alv_found
       },
-      Rc(.EnumT({ variant_fields : alv_vfs })) => {
-        (alv_found2 : bool) = false;
+      Rc(.EnumT({ id : alv_eid, variant_fields : alv_vfs })) => {
+        (alv_found2 : bool) = _has_open_value_argument(alv_eid);
         (alv_vi : usize) = usize(0);
         while((alv_vi < alv_vfs.len()) && !alv_found2, {
           alv_vf := match(alv_vfs.get(alv_vi), .Some(f) => f, .None => no_types());
@@ -6099,8 +6103,10 @@ create_specialized_function_inline :: (
           // (issues/fixed/2026-12-14-a-generic-callee-first-specialized-inside-an-assert-is-checked-as-a-specification.md).
           // A closure keeps the context it is written in.
           prev_spec_context := ctx.spec_context;
+          prev_clause_env := ctx.clause_env.clone();
           if(!spec_is_closure, {
             ctx.spec_context = own_spec_context_of(&func_id);
+            ctx.clause_env = .None;
           });
           prev_captures_owned := ctx.captures_owned_by_body;
           ctx.captures_owned_by_body = (spec_is_closure && prev_captures_owned);
@@ -6129,6 +6135,7 @@ create_specialized_function_inline :: (
           spec_recorded_caps := if(spec_is_closure, _clone_captured_variables(&ctx.captured_variables), Option(HashMap(String, CapturedVarInfo)).None);
           // Restore context
           ctx.spec_context = prev_spec_context;
+          ctx.clause_env = prev_clause_env;
           ctx.self_type = prev_self_type_spec;
           swap(&mut ctx.function_return_impl_concrete_type, &mut prev_fri);
           ctx.expected_type = prev_expected;
