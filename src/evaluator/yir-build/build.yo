@@ -76,6 +76,7 @@
 { pass_reports, loan_errors_add, loan_errors_kept, loan_errors_past, loan_errors_are_swallowed, note_no_verdict, note_verdict } :: import("../loans/verdicts.yo");
 { ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
 { YoError, error_message_text } :: import("../../error.yo");
+{ in_unsafe_region } :: import("../memory-safety.yo");
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
@@ -1580,9 +1581,12 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
   });
   false
 });
+/// The code at `tok` stands in an `unsafe(...)` of the program. Code that the compiler
+/// wrote does not.
+_vouched :: (fn(tok : &Token) -> bool)(!tok.*.*.module_path.*.starts_with("auto-generated://") && in_unsafe_region(tok));
 /// What the pass asks about the body `spec`, whose literals ask for `literals`.
 _given :: (fn(spec : &BodySpec, literals : &ArrayList(LiteralStores), ensures(given.literals.len() == literals.len())) -> (given : Given))(
-  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), judged_per_call : g_per_call)
+  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), judged_per_call : g_per_call, vouched : .Some(_vouched))
 );
 /// The loans pass on the lowered body `body` of `spec`: its errors are kept for
 /// the body, and under `YO_BORROW_FACTS` they are printed instead.
