@@ -1,0 +1,122 @@
+// A struct that a C header defines and a Yo struct names: the Yo text does not
+// say where the fields lie, nor how many bits they have (PROOF_KERNEL section
+// 11.3, "A struct of C's"). By a reader who had only the rules. To run it, tell
+// the C compiler where adopted.h is:
+// `yo compile tests/prove-yir/adopted.yo --cflags -Itests/prove-yir`. The marks are
+// those of straight.yo; `main` runs one program, by its number, and each stops at the check
+// that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Bits :: struct(low : u32, high : u32);
+Mixed :: struct(tag : u32, a : u32, b : u32);
+Both :: struct(x : u32, y : u32);
+Counted :: struct(n : u32, calls : u32);
+c_include("\"adopted.h\"", Bits : Type, Mixed : Type, Both : Type, Counted : Type, counted : (fn() -> Counted));
+// A bit-field keeps three bits.
+stored_wrong :: (
+  fn(
+    ensures(r == u32(9)) // wrong
+  ) -> (r : u32)
+)({
+  mut(s) := Bits(low : u32(1), high : u32(2));
+  s.low = u32(9);
+  s.low
+});
+made_wrong :: (
+  fn(
+    ensures(r == u32(9)) // wrong
+  ) -> (r : u32)
+)({
+  s := Bits(low : u32(9), high : u32(2));
+  s.low
+});
+// Two members of a union.
+member_wrong :: (
+  fn(
+    ensures(r == u32(1)) // wrong
+  ) -> (r : u32)
+)({
+  mut(s) := Mixed(tag : u32(0), a : u32(1), b : u32(1));
+  s.b = u32(7);
+  s.a
+});
+union_wrong :: (
+  fn(
+    ensures(r == u32(1)) // wrong
+  ) -> (r : u32)
+)({
+  mut(s) := Both(x : u32(1), y : u32(1));
+  s.y = u32(7);
+  s.x
+});
+// Inside values of Yo's own types.
+Outer :: struct(head : u32, bits : Bits);
+in_a_struct_wrong :: (
+  fn(
+    ensures(r == u32(9)) // wrong
+  ) -> (r : u32)
+)({
+  o := Outer(head : u32(1), bits : Bits(low : u32(9), high : u32(2)));
+  o.bits.low
+});
+in_an_array_wrong :: (
+  fn(
+    ensures(r == u32(9)) // wrong
+  ) -> (r : u32)
+)({
+  xs := [Bits(low : u32(9), high : u32(2)), Bits(low : u32(1), high : u32(2))];
+  xs(usize(0)).low
+});
+in_an_option_wrong :: (
+  fn(
+    n : u32,
+    ensures(r == n) // wrong
+  ) -> (r : u32)
+)({
+  o := Option(Bits).Some(Bits(low : n, high : u32(2)));
+  match(o, .Some(b) => b.low, .None => n)
+});
+behind_a_reference_wrong :: (
+  fn(
+    b : &mut Bits,
+    ensures(r == u32(9)) // wrong
+  ) -> (r : u32)
+)({
+  b.low = u32(9);
+  b.low
+});
+// The name of a field is a macro, and two uses of it are two values.
+twice_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  c := unsafe(counted());
+  c.calls == c.calls
+});
+// What is beside it keeps its value.
+beside :: (fn(ensures(r == u32(1))) -> (r : u32))({
+  mut(o) := Outer(head : u32(1), bits : Bits(low : u32(9), high : u32(2)));
+  o.bits.low = u32(3);
+  o.head
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  cond(
+    (which == "0") => println(`${stored_wrong()}`),
+    (which == "1") => println(`${made_wrong()}`),
+    (which == "2") => println(`${member_wrong()}`),
+    (which == "3") => println(`${union_wrong()}`),
+    (which == "4") => println(`${in_a_struct_wrong()}`),
+    (which == "5") => println(`${in_an_array_wrong()}`),
+    (which == "6") => println(`${in_an_option_wrong(u32(9))}`),
+    (which == "7") => {
+      mut(b) := Bits(low : u32(1), high : u32(2));
+      println(`${behind_a_reference_wrong(&mut b)}`);
+    },
+    (which == "8") => println(`${twice_wrong()}`),
+    true => println(`${beside()}`)
+  );
+});
+export(main);

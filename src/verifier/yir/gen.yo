@@ -86,7 +86,8 @@
   same_term,
   same_val,
   variant_payloads,
-  nullable_variant
+  nullable_variant,
+  is_foreign_type
 } :: import("./value.yo");
 { Moving, Side, claim_term, claims_of } :: import("./guess.yo");
 { Contract, contract_of } :: import("./contract.yo");
@@ -691,7 +692,7 @@ impl(
         _ => path_step_type(body, &ty, &named)
       );
       ty = try(next);
-      overlaps := (is_unsafe_cell_type(&base) || match(&base, Rc(.Union(..)) => true, _ => false));
+      overlaps := (is_unsafe_cell_type(&base) || is_foreign_type(&base) || match(&base, Rc(.Union(..)) => true, _ => false));
       match(
         step,
         .DerefRef(_) => {
@@ -960,6 +961,10 @@ impl(
   // -------------------------------------------------------------------------
   /// The index of the variant an enum value has.
   discriminant : (fn(self : &mut Self, v : &Val, ty : &TypeValue, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))({
+    // A header says which numbers its constants are.
+    if(is_foreign_type(ty), {
+      return(.None);
+    });
     match(
       nullable_variant(ty),
       .Some(w) => if(match(v, Rc(.Variant(known, _)) => (known.* == w), Rc(.Sym(_)) => true, _ => false), {
@@ -1515,8 +1520,20 @@ _name_runs_code :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.local
     (.Param | .Named | .Temp | .Hidden | .Old | .Captures | .Result | .Frame) => false
   )
 });
+/// `place` is a value of a struct or an enum that a C header defines
+/// (`is_foreign_type`), or a part of one.
+_reaches_into_c :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(into || !is_foreign_type(&body.locals(usize(body.places(usize(place)).local)).ty))) -> (into : bool))({
+  pl := body.places(usize(place));
+  (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
+  mut(into) := is_foreign_type(&ty);
+  for(usize(0) .. usize(pl.step_count), i => {
+    ty = match(step_type(body, &ty, body.steps(usize(pl.first_step) + i)), .Ok(next) => next, .Err(_) => return(true));
+    into = (into || is_foreign_type(&ty));
+  });
+  into
+});
 /// Statement `s` does what YIR does not show: it names such a local, in whatever
-/// way, or a function of C's as a value; or it loads or stores a value of a type that only C knows. That
+/// way, or a part of a struct of C's, whose fields may be macros and atomics, or a function of C's as a value; or it loads or stores a value of a type that only C knows. That
 /// type may be an atomic, and then C makes the load an acquire: what other
 /// threads wrote before is seen from there on.
 _runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!unseen || (body.stmts.len() > usize(0)))) -> (unseen : bool))({
@@ -1526,7 +1543,8 @@ _runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ens
   for(&touched, a => {
     by_value := match(a.*.kind, (.Copy | .Move | .Read | .Assign) => true, (.Index | .Ref(_) | .AddrOf | .Drop(_) | .StorageDead) => false);
     of_c := (by_value && match(place_type(body, a.*.place), .Ok(t) => match(step_base(&t), Rc(.ExternOpaqueT(..)) => true, _ => false), .Err(_) => true));
-    unseen = (unseen || of_c || _name_runs_code(body, body.places(usize(a.*.place)).local));
+    used := match(a.*.kind, .StorageDead => false, _ => true);
+    unseen = (unseen || of_c || (used && _reaches_into_c(body, a.*.place)) || _name_runs_code(body, body.places(usize(a.*.place)).local));
   });
   mut(operands) := ArrayList(Operand).new();
   match(&body.stmts(s), .Assign(_, rv) => rvalue_operands(body, rv, &mut operands), _ => ());
@@ -3261,7 +3279,7 @@ _constant_val :: (fn(text : &String, ty : &TypeValue, depth : u32, ensures(v.is_
     step_base(ty),
     Rc(.EnumT({ variant_names : names, variant_fields : payloads, is_reference_semantics : is_ref })) => {
       (mut(i) : usize) = usize(0);
-      while(!is_ref && (i < names.len()), i = (i + usize(1)), {
+      while(!is_ref && !is_foreign_type(ty) && (i < names.len()), i = (i + usize(1)), {
         fields := try(payloads.get(i));
         bare := ((names(i) == text.*) || (`.${names(i)}` == text.*));
         mut(parts) := ArrayList(Val).new();
