@@ -1,0 +1,100 @@
+// Neither `match` nor a pattern reads through a raw pointer: `.*` is the only
+// dereference, written inside `unsafe(...)`
+// (issues/fixed/2026-10-30-a-match-on-a-raw-pointer-in-safe-code-reaches-the-c-compiler.md).
+{ assert } :: import("std/assert");
+E :: enum(A, B(v : i32));
+P :: struct(x : i32, y : i32);
+W :: enum(K(p : *E), N);
+H :: struct(p : *E);
+comptime_expect_error(
+  variant_arms_rejected :: (fn(p : *E) -> i32)(
+    match(
+      p,
+      .A => i32(0),
+      .B(v) => v
+    )
+  ),
+  "a raw pointer, and neither `match` nor a pattern reads through one"
+);
+comptime_expect_error(
+  inside_unsafe_rejected :: (fn(p : *E) -> i32)(
+    unsafe(
+      match(
+        p,
+        .A => i32(0),
+        .B(v) => v
+      )
+    )
+  ),
+  "a raw pointer"
+);
+comptime_expect_error(
+  struct_pattern_rejected :: (fn(q : *P) -> i32)(
+    match(q, { x, y } => (x + y))
+  ),
+  "a raw pointer"
+);
+comptime_expect_error(
+  payload_position_rejected :: (fn(w : W) -> i32)(
+    match(
+      w,
+      .K(.A) => i32(0),
+      .K(_) => i32(1),
+      .N => i32(2)
+    )
+  ),
+  "The value this pattern looks inside has type `*(E)`"
+);
+comptime_expect_error(
+  field_position_rejected :: (fn(h : H) -> i32)(
+    match(h, { p : .A } => i32(0), _ => i32(1))
+  ),
+  "a raw pointer"
+);
+comptime_expect_error(
+  tuple_position_rejected :: (fn(p : *E) -> i32)(
+    match(
+      (p, i32(1)),
+      (.A, _) => i32(0),
+      _ => i32(1)
+    )
+  ),
+  "a raw pointer"
+);
+_value :: (fn(p : *E) -> i32)(
+  unsafe(
+    match(
+      &p.*,
+      .A => i32(0),
+      .B(v) => v.*
+    )
+  )
+);
+_bound :: (fn(w : W) -> bool)(
+  match(
+    w,
+    .K(_) => true,
+    .N => false
+  )
+);
+// A lone binding or `_` reads nothing, at the scrutinee as at a position.
+_ignored :: (fn(p : *E) -> i32)(match(p, _ => i32(1)));
+_taken :: (fn(p : *E) -> *E)(match(p, q => q));
+_make :: (fn(x : &mut i32) -> *i32)(unsafe(addr_of(x.*)));
+test("a lone binding or `_` takes a raw pointer scrutinee as it is", {
+  e := E.B(i32(3));
+  raw := unsafe(addr_of(e));
+  assert(unsafe(_ignored(raw)) == i32(1), "`_`");
+  assert(unsafe(_value(_taken(raw))) == i32(3), "a binding");
+  (mut(n) : i32) = i32(9);
+  match(
+    _make(&mut n),
+    q => assert(unsafe(q.*) == i32(9), "a binding over a call's pointer")
+  );
+});
+test("a raw pointer is matched through `.*` in unsafe code, and bound as it is by a pattern", {
+  e := E.B(i32(7));
+  raw := unsafe(addr_of(e));
+  assert(unsafe(_value(raw)) == i32(7), "the pointee, matched");
+  assert(unsafe(_bound(W.K(raw))), "a binding or `_` at a pointer position reads nothing");
+});
