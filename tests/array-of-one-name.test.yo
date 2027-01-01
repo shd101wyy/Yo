@@ -1,0 +1,29 @@
+//! An array type is told apart by its element's type: not by the element's name, and
+//! not by an origin that the element is given
+//! (issues/fixed/2027-01-01-two-array-types-whose-elements-share-a-name-are-one-type.md).
+{ assert } :: import("std/assert");
+View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), n : i32));
+Holder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+one :: (fn(generic(T : Type), _t : T) -> usize)(size_of(T));
+hold :: (fn(generic(T : Type), t : T) -> Holder(T))(Holder(T)(value : t));
+through :: (fn(generic(p : Origin), a : &(i32, p)) -> usize)(one(([View(p)(at : a, n : i32(3)),], i32(5))));
+test("a tuple with an array of values that borrow", {
+  x := i32(1);
+  y := i32(2);
+  assert(through(&x) == one(([View(x)(at : &x, n : i32(3)),], i32(5))), "under two origins");
+  h := hold(([View(x)(at : &x, n : i32(3)), View(y)(at : &y, n : i32(4))], i32(5)));
+  assert((h.value.0(usize(1)).n == i32(4)) && (h.value.1 == i32(5)), "held");
+});
+size_in :: (fn(generic(T : Type), _t : &T) -> usize)(size_of(T));
+small :: (fn() -> usize)({
+  P :: struct(x : u8);
+  size_in(&[P(x : u8(1)), P(x : u8(2))])
+});
+large :: (fn() -> usize)({
+  P :: struct(x : i64, y : i64);
+  size_in(&[P(x : i64(1), y : i64(2)), P(x : i64(3), y : i64(4))])
+});
+test("arrays of two structs with one name", {
+  assert(small() == usize(2), "two bytes");
+  assert(large() == usize(32), "four integers");
+});
