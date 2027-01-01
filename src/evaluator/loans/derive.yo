@@ -27,7 +27,7 @@
 { impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ is_box_future_type, is_some_type } :: import("../../types/guards.yo");
+{ is_box_future_type } :: import("../../types/guards.yo");
 { type_nominal_drop_uses_roots } :: import("../../types/utils.yo");
 { VarId, Loan, Flow, Equality, Spared, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
@@ -56,9 +56,6 @@ DeriveFault :: enum(
   NoTypeFor(binder : String),
   /// The callee has no function type.
   NoSignature,
-  /// A signature spells an origin that is no parameter of it and no origin
-  /// parameter of the body.
-  UnknownOrigin(name : String),
   /// The value of a `yield` is in no named origin, so nothing says what the
   /// sequence may hand out.
   UnnamedYield
@@ -84,7 +81,6 @@ derive_error_text :: (fn(e : &DeriveError, ensures(!text.is_empty())) -> (text :
     .OperandCount(n, m) => `${n} operands for ${m} parameters`,
     .NoTypeFor(binder) => `the callee has no type for its type parameter ${binder}`,
     .NoSignature => String.from("the callee has no function type"),
-    .UnknownOrigin(name) => `the origin ${name} is not in scope`,
     .UnnamedYield => String.from("the value of a yield is in no named origin")
   );
   `${at}${why}`
@@ -862,8 +858,10 @@ _variable_of :: (
 /// not have it: a name of the place the instance was made in, which a type
 /// argument brought in (`self._f(item)` in `IterMap(I, B, F).next`, with `item` a
 /// `&(str, p)`), or in a function read out of a field, whose type names the origin
-/// parameter of the struct. The body knows nothing of it, so the call has one variable for
-/// it in every slot, as for a type variable's position; one that the result
+/// parameter of the struct, or in the function that stands for a member of an instance
+/// (`f := View(i32, a).get`), whose type names the local `a`. A function has no captures, so
+/// its body knows nothing of the place either: the call has one variable for
+/// it in every slot, as for an origin parameter; one that the result
 /// alone names holds what the parameters hold.
 _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result : bool, ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
   (mut(i) : usize) = usize(0);
@@ -879,7 +877,7 @@ _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result 
 });
 /// What the names `names` are, in a parameter or in the result.
 _named :: (
-  fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Vars, DeriveError)
+  fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> _Vars
 )({
   mut(vars) := _Vars.new();
   (mut(i) : usize) = usize(0);
@@ -917,9 +915,6 @@ _named :: (
               if(in_scope, _of_param(d, body, &name), Option(_Vars).None),
               .Some(vs) => vs,
               .None => {
-                if(!in_scope, {
-                  return(.Err(_fault(c.stmt, .UnknownOrigin(name))));
-                });
                 mut(one) := _Vars.new();
                 v := _foreign_var(d, c, &name, is_result);
                 one.push(v);
@@ -943,7 +938,7 @@ _named :: (
     vars = _Vars.new();
     vars.push(all);
   });
-  .Ok(vars)
+  vars
 });
 /// What the signature names at position `p`; at an opaque result that spells
 /// nothing, what the callee's body gave it, when that is known.
@@ -1032,7 +1027,7 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
         true => match(
           _names_of(c, &p, is_result),
           .Some(names) => {
-            vars = try(_named(d, body, c, &names, is_result));
+            vars = _named(d, body, c, &names, is_result);
             // The callee's body gave the result nothing that ends.
             if(names.is_empty(), {
               vars.push(STATIC_VAR);

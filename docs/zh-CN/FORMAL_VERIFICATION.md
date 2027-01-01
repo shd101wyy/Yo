@@ -616,6 +616,27 @@ next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
 `invariant` 或它们的 `logic` 函数陈述。在规约或证明内部，代码本身已经是幽灵代码，在那里
 写 `ghost(...)` 也是 `E0929`。
 
+`assert` 可以读取幽灵名字、使用量词或调用 `logic` 函数。这时它整体都是规约，任何部分都不会运行，
+即使其条件中有一部分本可以运行；本次运行把它计为 `unchecked`，并指出该 `assert` 与原因。
+要保留能运行的部分，请写成两个 `assert`：
+
+```yo
+{ assert } :: import("std/assert");
+
+bump :: (fn(x : i32) -> i32)({
+  ghost(before := x);
+  y := (x + i32(1));
+  assert(y == (before + i32(1)));
+  assert(y > i32(0));
+  y
+});
+```
+
+```text
+contracts: 1 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/bump.yo:3 assert@6:3: `before` is a ghost name
+```
+
 ### std 的受信契约：`assumed()`
 
 std 的 `ArrayList` 核心操作（`new`、`with_capacity`、`push`、`insert`、`remove`、
@@ -691,7 +712,8 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 函数（包括精化参数的谓词）的子句。从不运行的东西也不会成为断言：`law`、`lemma`、递归
 `logic` 函数的终止性、`decreases` 测度，以及 impl 的契约与其 trait
 契约之间的对照。被调用者的 `requires` 无法运行时，调用也把该子句作为未检查的子句欠下。
-这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个：
+函数体中的 `assert` 遵循同一规则，读取幽灵名字的 `assert` 也不能运行。
+这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个，`assert` 则列出其自身位置与原因：
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release

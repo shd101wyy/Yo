@@ -718,6 +718,28 @@ name. A value that changes across a loop is stated by an `invariant` over the
 loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
 
+An `assert` may read a ghost name, quantify or call a `logic` function. It is then
+specification as a whole and nothing of it runs, also where a part of its condition
+could; the run counts it `unchecked` and names the `assert` and the reason. Write two
+asserts to keep the part that runs:
+
+```yo
+{ assert } :: import("std/assert");
+
+bump :: (fn(x : i32) -> i32)({
+  ghost(before := x);
+  y := (x + i32(1));
+  assert(y == (before + i32(1)));
+  assert(y > i32(0));
+  y
+});
+```
+
+```text
+contracts: 1 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/bump.yo:3 assert@6:3: `before` is a ghost name
+```
+
 ### std's trusted contracts: `assumed()`
 
 std's `ArrayList` core operations (`new`, `with_capacity`, `push`,
@@ -816,8 +838,10 @@ function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
 `decreases` measure, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
-unchecked too. Each of these is type-checked, and the run counts it and
-names the first five by function (file and line) and clause:
+unchecked too. An `assert` in a body follows the same rule, and one that
+reads a ghost name cannot run either. Each of these is type-checked, and the run counts it and
+names the first five by function (file and line) and clause, an `assert` by its own place and
+the reason too:
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
