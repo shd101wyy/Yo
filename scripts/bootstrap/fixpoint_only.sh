@@ -12,7 +12,7 @@ S1=${S1:?}; P=${P:?}
 # The exit status is the verdict (0 = holds), so a caller cannot read a broken
 # fixpoint as a pass; the printed markers stay for humans and logs.
 rc=0
-YO_MAIN_STACK_MB=4096 "$S1" compile src/main.yo --optimize 2 --emit-c --skip-c-compiler --std-path ./std -o /tmp/${P}_stage2 &> /tmp/${P}_stage2_emit.log
+YO_MAIN_STACK_MB=4096 "$S1" compile src/main.yo --optimize 2 --backend c --emit-c --skip-c-compiler --std-path ./std -o /tmp/${P}_stage2 &> /tmp/${P}_stage2_emit.log
 stage2_rc=$?
 echo "STAGE2_RC=$stage2_rc"
 [ "$stage2_rc" -eq 0 ] || rc=1
@@ -38,7 +38,7 @@ clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 $SSL_FLAGS 
 clang_rc=$?
 echo "CLANG_RC=$clang_rc"
 [ "$clang_rc" -eq 0 ] || rc=1
-YO_MAIN_STACK_MB=4096 /tmp/${P}_s2 compile src/main.yo --optimize 2 --emit-c --skip-c-compiler --std-path ./std -o /tmp/${P}_stage3 &> /tmp/${P}_stage3_emit.log
+YO_MAIN_STACK_MB=4096 /tmp/${P}_s2 compile src/main.yo --optimize 2 --backend c --emit-c --skip-c-compiler --std-path ./std -o /tmp/${P}_stage3 &> /tmp/${P}_stage3_emit.log
 stage3_rc=$?
 echo "STAGE3_RC=$stage3_rc"
 [ "$stage3_rc" -eq 0 ] || rc=1

@@ -366,7 +366,7 @@ failures an agent hits on a fresh clone — and the rest is about the backend:
 | E1507 | no C compiler that reads LLVM IR, for a build through the LLVM backend ([C or LLVM IR](./INSTALL.md#c-or-llvm-ir---backend)) |
 | E1508 | a target that the LLVM backend does not build for |
 | E1509 | an option that only the other backend has, `--emit-llvm` with C for one |
-| E1510 | a function that the LLVM backend cannot compile yet; `--backend c` compiles it |
+| E1510 | a function that the LLVM backend does not compile; `--backend c` compiles it |
 | E1511 | the compiler gave one value two types: a compiler bug, to report |
 
 These render with their code and the `explain` tail like any other error, and
@@ -425,8 +425,9 @@ note: raised here, inside the standard library
 
 ## C-compiler diagnostics (`--line-directives`)
 
-Yo compiles through C. Without help, a C compiler's own diagnostic points at a
-line of the generated `yo.c`, a machine-generated file nobody reads. `yo compile
+With [`--backend c`](./INSTALL.md#c-or-llvm-ir---backend) a program goes through C.
+Without help, a C compiler's own diagnostic points at a line of the generated
+`yo.c`, a machine-generated file nobody reads. `yo compile --backend c
 --line-directives` gives it a Yo location: the emitted C carries `#line` directives
 that map every statement back to its `.yo` source, and restore directives that
 give compiler-generated code (drops, async state machines, runtime

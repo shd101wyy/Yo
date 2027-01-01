@@ -119,15 +119,15 @@ YO
 cd "$T" || exit 2
 # Every run evaluates: none takes a finished build.
 export YO_BUILD_NO_CACHE=1
-"$Y" __std-image "$T/compile.img" compile "$T/p/main.yo" --skip-c-compiler --emit-c-to "$T/w.c" --std-path "$STD" || { echo "FAIL no image for compile"; exit 1; }
+"$Y" __std-image "$T/compile.img" compile "$T/p/main.yo" --skip-c-compiler --backend c --emit-c-to "$T/w.c" --std-path "$STD" || { echo "FAIL no image for compile"; exit 1; }
 "$Y" __std-image "$T/check.img" check "$T/p/main.yo" --std-path "$STD" || { echo "FAIL no image for check"; exit 1; }
 ls -l "$T"/*.img
 
 # emit <name> <source> [arg...] : its C, its output and its status, with and without the image
 emit() {
   local n=$1 s=$2; shift 2
-  "$Y" compile "$s" --skip-c-compiler --emit-c-to "$T/$n.0.c" --std-path "$STD" "$@" > "$T/$n.0.log" 2>&1; echo "rc=$?" >> "$T/$n.0.log"
-  YO_IMAGE="$T/compile.img" YO_IMAGE_VERBOSE=1 "$Y" compile "$s" --skip-c-compiler --emit-c-to "$T/$n.1.c" --std-path "$STD" "$@" > "$T/$n.1.raw" 2>&1; echo "rc=$?" >> "$T/$n.1.raw"
+  "$Y" compile "$s" --skip-c-compiler --backend c --emit-c-to "$T/$n.0.c" --std-path "$STD" "$@" > "$T/$n.0.log" 2>&1; echo "rc=$?" >> "$T/$n.0.log"
+  YO_IMAGE="$T/compile.img" YO_IMAGE_VERBOSE=1 "$Y" compile "$s" --skip-c-compiler --backend c --emit-c-to "$T/$n.1.c" --std-path "$STD" "$@" > "$T/$n.1.raw" 2>&1; echo "rc=$?" >> "$T/$n.1.raw"
   grep '^image: ' "$T/$n.1.raw" > "$T/$n.why"
   grep -v '^image: ' "$T/$n.1.raw" | sed "s#$n\.1\.c#$n.0.c#g" > "$T/$n.1.log"
   touch "$T/$n.0.c" "$T/$n.1.c"
@@ -234,7 +234,7 @@ shared() { # shared <image or empty> <source> <expected: copied or built>
 # A program with little C is made sooner than it is found again: with the image it is not shared.
 for p in main linux-only; do
   { [ $p = main ] || echo '{ String } :: import("std/string");'
-    printf 'text :: "%s";\n' "$(head -c 1100000 /dev/zero | tr '\0' x)"
+    printf 'text :: "%s";\n' "$(head -c 2200000 /dev/zero | tr '\0' x)"
     sed 's/(println("hello"))/(println(text))/; s/`on the heap`/String.from(text)/' "$T/p/$p.yo"; } > "$T/p/large-$p.yo"
 done
 shared "$T/compile.img" "$T/p/large-main.yo" built

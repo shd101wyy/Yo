@@ -1085,7 +1085,7 @@ WASM 上不可用的功能：
 
 - DNS、TCP、UDP — Emscripten 中无网络栈
 - 进程创建、信号、文件系统事件 — 无操作系统级 API
-- 并行（`Thread(T).spawn`）— 需要 pthread 支持（实验性）
+- `wasm32-wasip1` 下的线程 — 没有线程：`Thread(T).spawn` 立即在调用者的线程上运行闭包。`wasm32-unknown-emscripten` 使用 Emscripten 的线程（[PARALLELISM.md](./PARALLELISM.md#每线程事件循环)）
 
 并发辅助函数返回合理的默认值：`__yo_thread_get_hardware_threads()` 返回 1，`__yo_get_thread_id()` 返回 0，`__yo_thread_yield()` 为空操作。
 
@@ -1237,7 +1237,7 @@ future 再次调用则复用其中一份。
    - 任务运行期间，事件循环持有自己的一个引用，任务结束时释放
    - 持有者释放后 `refcount = 0`：dispose 函数运行，单元被释放
 
-3. **C 表示**：在生成的 C 代码中，`io.async` 的 future 编译为保存其捕获的结构体（`<block>_fut_t`），已启动的任务编译为 `state_machine_struct*`。Yo 类型系统将两者都视为不透明的——用户代码无法检查结构体字段。
+3. **表示**：`io.async` 的 future 编译为保存其捕获的结构体（`<block>_fut_t`），已启动的任务编译为 `state_machine_struct*`。Yo 类型系统将两者都视为不透明的——用户代码无法检查结构体字段。
 
 4. **Dispose 函数**：每个状态机类型都有一个自定义的 dispose 函数：
 

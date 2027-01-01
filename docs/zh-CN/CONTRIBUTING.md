@@ -4,7 +4,7 @@
 构建它需要一个已经安装好的 `yo` 二进制（可以用[安装脚本](./README.md#安装)获取）以及一个
 C 编译器。
 
-Yo 主要在 Steam Deck LCD（Linux）上开发。编译器目前将 Yo 转换为 C；要生成机器码，你必须有一个 C 编译器（例如 `gcc`、`clang`、`zig`、`emcc` 等）。
+Yo 主要在 Steam Deck LCD（Linux）上开发。编译器把程序写成 LLVM IR 加 C，或只写成 C，再由 C 编译器生成机器码。`yo` 自带 clang 和 lld；用 `--cc` 可以指定别的编译器：clang 17 或更新版本、`zig`，以及用于只经由 C 的部分的 `gcc` 或 `emcc`（[INSTALL.md](./INSTALL.md)）。
 
 请继续之前安装 [nix](https://nixos.org/download.html) 和 [direnv](https://direnv.net/)。
 

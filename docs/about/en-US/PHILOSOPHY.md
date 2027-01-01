@@ -1,7 +1,7 @@
 # Philosophy and Inspiration
 
 **Yo** is a multi-paradigm, general-purpose, compiled programming language.
-Yo aims to be **Simple** and **Fast**: it compiles to C11, and the goal is
+Yo aims to be **Simple** and **Fast**: it compiles to native code through LLVM or C, and the goal is
 speed comparable to C.
 
 A model that has read `yo context` writes Yo.
@@ -11,9 +11,12 @@ A model that has read `yo context` writes Yo.
 **Written by models, checked by the machine, auditable by people.** Yo is
 designed for a loop with no person in it: a model writes, the compiler, the
 verifier and the tests check, and a model reads what they report. The design
-lever is still explicitness. Every effect, parameter and capture is visible
-where it is used, so a reader with no memory of the session, a model or a
-person auditing later, sees what runs. People keep one artifact, the
+lever is still explicitness. Every parameter and capture is visible
+where it is used, and so is every effect outside a short, closed list: printing
+and logging, clocks, the environment, the thread's random numbers, starting a
+thread, allocating on the global allocator and a few others
+([all of them](../../en-US/CAPABILITIES.md#what-every-function-may-do)). A reader
+with no memory of the session, a model or a person auditing later, sees what runs. People keep one artifact, the
 specification, and it stays legible on purpose: a drift from intent is the
 failure no tool catches.
 

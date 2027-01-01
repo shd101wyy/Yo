@@ -230,7 +230,7 @@ jobs:
           ./yo-stage1 install --locked
           mkdir -p cross
           ./yo-stage1 compile src/main.yo --optimize 2 --std-path ./std --target ${{ matrix.target }} \
-            --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.platform }}" > /dev/null
+            --backend c --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.platform }}" > /dev/null
           ( cd cross && sha256sum "yo-${{ matrix.platform }}.c" > "yo-${{ matrix.platform }}.c.sha256" )
       - name: The C is intact (a restored entry included)
         if: ${{ !matrix.none }}
@@ -303,8 +303,8 @@ jobs:
         with:
           name: suite-c-linux-x64-musl
           path: cross
-      # The compiler is made as the release makes it. The suite needs a newer
-      # Alpine: 3.20 has clang 17, and the oldest that reads the IR is 18. Without
+      # The compiler is made as the release makes it. The suite runs
+      # on a newer Alpine, whose clang is not the oldest that reads the IR. Without
       # AddressSanitizer, which no leg of ours uses with musl.
       - name: The language suite, and std on shard 0
         if: ${{ !matrix.none }}
@@ -591,13 +591,13 @@ jobs:
     name: std and a quarter of the suite (${{ matrix.cc }})
     needs: [plan, stage1]
     if: ${{ !cancelled() && contains(inputs.parts, 'clangs') && contains(inputs.platforms, 'linux') }}
-    # The newest Ubuntu for which apt.llvm.org has clang 18, 19 and 20.
+    # The newest Ubuntu for which apt.llvm.org has clang 17 to 20.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        cc: [clang-18, clang-19, clang-20, clang-21, clang-22, zig]
+        cc: [clang-17, clang-18, clang-19, clang-20, clang-21, clang-22, zig]
     steps:
       - uses: actions/checkout@v4
         with:

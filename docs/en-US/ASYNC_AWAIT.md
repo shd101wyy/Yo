@@ -1231,7 +1231,7 @@ What does NOT work on WASM:
 
 - DNS, TCP, UDP — no network stack in Emscripten
 - Process spawn, signals, FS events — no OS-level APIs
-- Parallelism (`Thread(T).spawn`) — requires pthread support (experimental)
+- Threads under `wasm32-wasip1` — there are none: `Thread(T).spawn` runs the closure at once, on the caller's thread. With `wasm32-unknown-emscripten` they are Emscripten's ([PARALLELISM.md](./PARALLELISM.md#per-thread-event-loop))
 
 Concurrency helpers return sensible defaults: `__yo_thread_get_hardware_threads()` returns 1, `__yo_get_thread_id()` returns 0, `__yo_thread_yield()` is a no-op.
 
@@ -1394,7 +1394,7 @@ copies, and calling it again with the same future reuses one.
    - While the task runs, the event loop holds a reference of its own and drops it when the task ends
    - The owner's release brings it to `refcount = 0`: the dispose function runs and the cell is freed
 
-3. **C representation**: In generated C code, an `io.async` future compiles to a struct holding its captures (`<block>_fut_t`), and the started task to `state_machine_struct*`. The Yo type system treats both as opaque — user code cannot inspect the struct fields.
+3. **Representation**: an `io.async` future compiles to a struct holding its captures (`<block>_fut_t`), and the started task to `state_machine_struct*`. The Yo type system treats both as opaque — user code cannot inspect the struct fields.
 
 4. **Dispose function**: Each state machine type gets a custom dispose function that:
 
@@ -1409,7 +1409,7 @@ copies, and calling it again with the same future reuses one.
    future (the block's own value, whatever it captures), the child gets no cell. Its
    frame (its captures, its `Io`, its locals across awaits) is built in the parent's
    await slot, a union shared by every await of the parent, and the parent's step runs the
-   child's step directly. A child with no await runs in C locals of the parent's step. An abort
+   child's step directly. A child with no await runs in locals of the parent's step. An abort
    of the parent drops the child's locals with its own. A frame never contains itself: a
    recursion is boxed (`BoxFuture`, E0936), and a boxed future keeps its block.
    `yo compile --max-frame-size N` fails the C compile when any frame (a cell's or an embedded
@@ -1428,7 +1428,7 @@ A task is one heap allocation:
 - one pointer for the future it is suspended on;
 - one field per local that is live across an `await`.
 
-A local that is used only between two awaits stays a local of the C resume
+A local that is used only between two awaits stays a local of the resume
 function and costs the task nothing. Locals whose live ranges do not overlap
 share one field when their C type is the same, heap-owning values included.
 Measured on x86_64, a task with one await and a small capture is 88 bytes.

@@ -821,7 +821,7 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
 `src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5), on Linux, macOS and Windows. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
 
 ```bash
-yo __std-image println.img compile println.yo --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
+yo __std-image println.img compile println.yo --backend c --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
 YO_IMAGE=println.img YO_IMAGE_VERBOSE=1 yo compile println.yo -o println                # stderr: `image: used`, or why not
 bash scripts/check-std-image.sh <stage 2>
 ```
@@ -849,9 +849,9 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
   hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
   `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
-- **`backend-c.yml`** (by hand; in no gate) runs the language suite and std through C on Linux, and a program that gcc
-  compiles. When LLVM is the default there it joins develop's battery (`plans/backlog/LLVM_BACKEND.md` §7.3).
-- A release needs both workflows green on the exact tip (release.yml checks both).
+- **`backend-c.yml`** (every develop push; `backend-c-gate`) runs the language suite and std through C on Linux, since LLVM is
+  the default there (`plans/backlog/LLVM_BACKEND.md` §7.3), and a program that gcc compiles.
+- A release needs the three workflows green on the exact tip (release.yml checks them).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
   instruction count of `check src/main.yo` is gated only on a box with a PMU
@@ -1100,7 +1100,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
 ## macOS async-runtime testing and prototyping
 
 - **Prototype runtime changes without a self-build.** Emit a program's C with any current `yo`
-  (`yo compile x.yo --emit-c --skip-c-compiler -o out`), replace the macOS runtime regions (from
+  (`yo compile x.yo --backend c --emit-c --skip-c-compiler -o out`), replace the macOS runtime regions (from
   `Async I/O Runtime (macOS - kqueue)`, the macOS timer section, and `FS Event Operations` to the end of
   `__yo_poll_and_fs_event_tick`) with your edited C, and compile with the flags `yo compile` uses. A
   `clang` wrapper first on `PATH` that performs the same splice runs whole test files through the

@@ -68,7 +68,7 @@ done
 [ -z "$sides" ] || echo "== the built binaries emit the compiler's own C =="
 for side in $sides; do
   "/tmp/${P}_${side}" compile src/main.yo --optimize 2 --skip-c-compiler \
-    --emit-c-to "/tmp/${P}_emit_${side}.c" --std-path ./std > "/tmp/${P}_emit_${side}.log" 2>&1
+    --backend c --emit-c-to "/tmp/${P}_emit_${side}.c" --std-path ./std > "/tmp/${P}_emit_${side}.log" 2>&1
   rc=$?
   echo "$(echo "$side" | tr '[:lower:]' '[:upper:]')_EMIT_RC=$rc"
   [ "$rc" -eq 0 ] || fail "the $side-built compiler's emission exited $rc (/tmp/${P}_emit_${side}.log)"

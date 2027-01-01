@@ -771,10 +771,10 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 | `proved` | 编译器找到了一个证明，并且本进程中的[证明内核](#检查-lean-证明yo-kernel-check)针对的正是这个检查接受了它 |
 | `runs` | 该检查会运行，且未被证明；括号中的文字说明原因 |
 | `nothing to prove` | 无论实参是什么都成立的 `requires`，因此它对该调用没有说明任何东西。映射的 `index` 的 `requires` 就是一例：键不存在是 `index` 内部的 panic，不是检查 |
-| `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
+| `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），也没有命令证明它 |
 
-函数自己调用的 `panic` 不是检查，没有对应的行。`unwrap` 和 `expect` 有一行：`requires of unwrap`。编译器还不能把
-函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
+函数自己调用的 `panic` 不是检查，没有对应的行。`unwrap` 和 `expect` 有一行：`requires of unwrap`。编译器不交给证明器的
+函数体也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
 `coro`）的检查也在其中：函数体自己的局部变量在 `await` 或 `yield` 前后保持原值；`await` 得到的值，对证明器
 来说可以是任何值。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
 `ensures`。`logic` 函数和 `lemma`

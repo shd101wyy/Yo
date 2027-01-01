@@ -12,7 +12,7 @@ A destructor dumps one line per type at exit: `live gross sizeof slot`; the
 no dispose_fn are never decremented — their rows are CEILINGS.
 
 Usage:
-  yo compile src/main.yo --emit-c --skip-c-compiler --std-path ./std --optimize 2 -o /tmp/re/fresh.c
+  yo compile src/main.yo --backend c --emit-c --skip-c-compiler --std-path ./std --optimize 2 -o /tmp/re/fresh.c
   python3 scripts/bootstrap/live_census_t.py /tmp/re/fresh.c /tmp/re/census.c /tmp/re/census_dump.txt
   clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \
         -o /tmp/re/yo_census /tmp/re/census.c -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm

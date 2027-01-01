@@ -12,7 +12,7 @@ npm 包如何组织，以及 JavaScript 与 TypeScript 包装层如何与模块�
 
 ## 配置
 
-Yo 会转译为 C，因此以 WebAssembly 为目标需要安装 [Emscripten](https://emscripten.org/)
+对 WebAssembly，Yo 编译为 C，因此以它为目标需要安装 [Emscripten](https://emscripten.org/)
 并让 Yo 使用它：
 
 ```bash

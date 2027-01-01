@@ -766,8 +766,8 @@ export(main);
   header, so once a later allocation has reused that memory, a second free of
   the old pointer cannot be told from a live block and is not detected.
 - **A large region costs compile time.** The compiler builds the array as a
-  constant and writes it into the C: each MiB adds about 0.2 s and 34 MB to the
-  compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB
+  constant and writes it into its output: with `--backend c`, each MiB adds about
+  0.2 s and 34 MB to the compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB
   are cheap; for a large heap prefer `System` or `Mimalloc`.
 
 ### `Debug` (`std/heap/debug`)

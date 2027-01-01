@@ -9,7 +9,7 @@ https://shd101wyy.github.io/Yo
 **模型来写，编译器来查，人来读。**
 
 Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全、正确、快速的程序，并让人读得懂。
-它编译为 C11，由你的 C 编译器完成剩下的工作。编译器本身用 Yo 编写，并能自举。
+它经由 LLVM 或 C 编译为本机代码和 WebAssembly。编译器本身用 Yo 编写，并能自举。
 
 <img src="../assets/yo-mascot.svg" alt="Yo 熊猫柚柚" width=120 align="right" />
 
@@ -48,8 +48,10 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh
 irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
-脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`），缺少
-clang 和 git 时一并安装。`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help`
+脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）和
+[Yo 自己的 C 工具链](./INSTALL.md#yo-自己的-c-工具链)，因此机器上无需已有 C 编译器。缺少 git 时脚本会安装它；
+在 macOS 上，它会说明如何安装 Apple 的命令行工具，macOS 程序需要其中的 SDK。
+`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help`
 列出全部选项：指定版本 `--version`、安装前缀 `--prefix`，以及在没有预编译包的平台（NixOS、Alpine）上使用的
 `--from-source`。手动配置 C 工具链、升级与 WebAssembly：[INSTALL.md](./INSTALL.md)。
 

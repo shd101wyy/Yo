@@ -10,7 +10,7 @@ A mechanism that convincingly explains a symptom is wrong about half the time: f
 
 1. **Probe before you fix.** Print at the predicate you believe decides, on BOTH a failing and a working case, and compare. A trace without a control is not evidence.
 2. **When a probe is ambiguous, widen the probe; do not go back to reading.** When several sites could be the one, tag them all in one build (distinct `eprintln` markers) instead of bisecting by inference.
-3. **A comment saying "Yo has no X" goes stale as the language grows.** Probe it with a 15-line `tmp/` file (`yo compile … --emit-c --skip-c-compiler`) before building a workaround on it.
+3. **A comment saying "Yo has no X" goes stale as the language grows.** Probe it with a 15-line `tmp/` file (`yo compile … --backend c --emit-c --skip-c-compiler`) before building a workaround on it.
 4. **Do not count one signal twice** (two views of the same layer are one confirmation), and **a green exit code can mean "nothing ran"**: `yo compile` exits 0 on a body emitted as an abort stub, and `yo check` never runs codegen.
 
 ## Evaluator debugging
@@ -32,7 +32,7 @@ Function and closure bodies are trial-evaluated at DEFINITION time; a failing tr
 | `[reeval-swallow] <err>` | `evaluator/calls/helper.yo` | a closure body re-evaluated at a specialization |
 | `[kept] site=<s> code=<c> owner=<pos>` | each of the above | why the swallow was NOT re-raised: `dg`/`dgc` (generic fn/closure trial; error recorded against the body, waits for a call), `anon-abstract`/`anon-ct` (type-variable or `comptime(x)` parameters), `fn-fwd` (waits for a forward comptime fn), `reeval-concrete`/`reeval-abstract`, `mat-default` |
 
-- A `[…swallow]` line belongs to the nearest `[…trial]` line above it. Output is large: `YO_DEBUG_SWALLOW=1 yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2 2>swallow.txt; grep -n swallow swallow.txt | tail`.
+- A `[…swallow]` line belongs to the nearest `[…trial]` line above it. Output is large: `YO_DEBUG_SWALLOW=1 yo compile tmp/fixme.yo --backend c --emit-c --skip-c-compiler --optimize 2 2>swallow.txt; grep -n swallow swallow.txt | tail`.
 - A specialization that has no lowered form because its generic body's trial failed fails the compile with the recorded error, noted at the requesting call. `scripts/soundness/swallow-census.sh` counts `[kept]` lines by site.
 - `YO_DEBUG_LAZY=1` traces out-of-order evaluation: `[force] <def>` (`evaluator/context.yo`) per `::` definition or `impl` forced by a lookup miss; `[force-field] <type>.<member>` (`evaluator/values/impl.yo`) per sibling method forced inside its own impl (`plans/reference/LAZY_TOPLEVEL_BINDINGS.md`).
 
@@ -160,7 +160,7 @@ A change to how `match` is lowered or printed: `python3 -I scripts/match-fuzz.py
 
 A user chooses it with `--backend llvm` (`docs/en-US/INSTALL.md`), which goes before the variable. The variable is for work on the compiler: it alone has `auto`, it prints the `[emit] llvm:` counts without `YO_EMIT_REPORT=1`, and it does not refuse `--emit-c`, `--line-directives` or `--sanitize undefined` (`src/backend.yo`, `src/backend-options.yo`).
 
-`YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and the IR beside it, compiled by the same clang: `<output>_ir.ll`, or units `<output>_ir000.ll`, … (`src/codegen/llvm/units.yo`), as many as `--emit-chunks` says, and with no number asked one for each 8 MiB of IR. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
+`YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` writes none. Unset, the backend is the target's (`default_backend` in `src/backend.yo`). The program is then the chunked C and the IR beside it, compiled by the same clang: `<output>_ir.ll`, or units `<output>_ir000.ll`, … (`src/codegen/llvm/units.yo`), as many as `--emit-chunks` says, and with no number asked one for each 8 MiB of IR. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
 
 ### One value with two types: E1511 and `YO_BODY_TYPES`
 

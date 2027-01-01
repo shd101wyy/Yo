@@ -182,7 +182,7 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 | E1507 | 经由 LLVM 后端构建时，没有能读取 LLVM IR 的 C 编译器（[C 还是 LLVM IR](./INSTALL.md#c-还是-llvm-ir--backend)） |
 | E1508 | LLVM 后端不支持的目标 |
 | E1509 | 只有另一个后端才有的选项，例如 C 后端下的 `--emit-llvm` |
-| E1510 | LLVM 后端还不能编译的函数；`--backend c` 可以编译它 |
+| E1510 | LLVM 后端不编译的函数；`--backend c` 可以编译它 |
 | E1511 | 编译器给了同一个值两个类型：编译器的缺陷，请报告 |
 
 它们与其他错误一样带错误码和 `explain` 尾行渲染，`--error-format json` 也会携带错误码，因此错误路由可以按家族分支，而不必对散文做字符串匹配。
@@ -229,9 +229,9 @@ note: raised here, inside the standard library
 
 ## C 编译器诊断（`--line-directives`）
 
-Yo 经由 C 编译。若不加处理，C 编译器自己的诊断会指向生成的 `yo.c`
-的某一行，而那是一个没人阅读的机器生成文件。`yo compile
---line-directives` 为它提供 Yo 位置：生成的 C 携带 `#line` 指令，把每条语句
+使用 [`--backend c`](./INSTALL.md#c-还是-llvm-ir--backend) 时，程序经由 C 编译。若不加处理，
+C 编译器自己的诊断会指向生成的 `yo.c` 的某一行，而那是一个没人阅读的机器生成文件。
+`yo compile --backend c --line-directives` 为它提供 Yo 位置：生成的 C 携带 `#line` 指令，把每条语句
 映射回它的 `.yo` 源码；恢复指令则让编译器生成的代码（drop、异步状态机、
 运行时脚手架）保持真实的 C 行号：
 

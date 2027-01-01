@@ -1,9 +1,9 @@
 # Installing Yo
 
 This page installs the `yo` compiler and the C toolchain it hands its output
-to. Yo compiles to C11, or to LLVM IR and C
-([`--backend`](#c-or-llvm-ir---backend)), so a working C compiler is part of every
-install.
+to. For a Linux or macOS target Yo writes LLVM IR and C, for Windows and
+WebAssembly C11 ([`--backend`](#c-or-llvm-ir---backend)). Either way a working C
+toolchain is part of every install.
 
 ## The install script
 
@@ -18,9 +18,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows). On Linux and Windows it also fetches
+`%LOCALAPPDATA%\Yo` on Windows). It also fetches
 [Yo's own C toolchain](#yos-own-c-toolchain), and git if it is missing (on Linux
-pkg-config too); on macOS, clang and git if they are missing. A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+pkg-config too; on macOS it says how to install Apple's Command Line Tools, which have git). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options:
@@ -31,7 +31,7 @@ its options:
 | `--prefix=<dir>`           | Install prefix (default `$HOME/.local`)                   |
 | `--from-source`            | Build from the published single-file `yo.c` (see below)   |
 | `--no-deps`, `--no-verify` | Skip the system packages, skip the hello-world check      |
-| `--no-toolchain`           | Do not fetch Yo's own C toolchain (Linux)                 |
+| `--no-toolchain`           | Do not fetch Yo's own C toolchain                         |
 | `-f`, `--force`            | Reinstall a release that is already installed             |
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
@@ -69,9 +69,10 @@ $ sudo pacman -S pkgconf
 Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over).
 
 To compile with a C compiler of the system, with its own headers and libraries,
-name it: `--cc clang`, `--cc gcc` or `--cc zig`. On Windows arm64, use `clang` or
-the bundled toolchain: zig 0.16 crashes there, and it cannot build an unoptimized
-program for that platform.
+name it: `--cc clang` (17 or newer) or `--cc zig`. `gcc` compiles a program through C
+alone: `--backend c --cc gcc` ([C or LLVM IR](#c-or-llvm-ir---backend)). On Windows
+arm64, use `clang` or the bundled toolchain: zig 0.16 crashes there, and it cannot
+build an unoptimized program for that platform.
 
 With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
 these versions (the points-to analysis) can make wrong code of a correct program
@@ -101,9 +102,7 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- It runs on Linux and Windows. There it is what `yo` uses without `--cc`, and
-  `--cc bundled` names it. On macOS `yo` uses the first of `clang`, `cc`, `gcc` and
-  `zig` on `PATH`.
+- It is what `yo` uses without `--cc`, and `--cc bundled` names it.
 - The first build fetches it when the machine does not have it. Under
   `YO_OFFLINE=1` that is an error, which names the file to bring.
 - `yo version install` and `yo upgrade` fetch it with a version that needs
@@ -117,35 +116,38 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   only in a build for the machine's own target. On a musl machine they are needed
   in their static form (Alpine: `openssl-libs-static`).
 - `--sanitize address|leak|thread|undefined` works for the machine's own `-gnu`
-  target, and `undefined` alone for `-musl`. For readable stack traces, run the
+  target, and `undefined` alone for `-musl`; `undefined` needs `--backend c`. For readable stack traces, run the
   program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
   `yo test` does so by itself.
 - On NixOS and in a Nix shell a program for the machine is linked with Nix's
   loader and with the libraries of the shell.
 - On Alpine and other musl machines a program for the machine is static, so a
-  library that is only there as a `.so` needs `--cc gcc` or `--cc clang`.
+  library that is only there as a `.so` needs `--cc clang`, or `--backend c --cc gcc`.
 - `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
 
 #### C or LLVM IR: `--backend`
 
 `yo compile`, `yo build` and `yo test` take `--backend c` or `--backend llvm`. It
-says how the functions of a program are compiled. `c`, the default, writes all of
-the program as C. `llvm` writes the functions as LLVM IR and the rest (the
-runtime, what C headers define) as C, and one C compiler compiles both.
+says how the functions of a program are compiled. `llvm` writes the functions as
+LLVM IR and the rest (the runtime, what C headers define) as C, and one C compiler
+compiles both. `c` writes all of the program as C.
+
+Without the option it is `llvm` for a Linux or macOS target and `c` for every
+other one. The target decides, never what is installed.
 
 ```bash
-$ yo compile main.yo --backend llvm -o app
-$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names the IR
+$ yo compile main.yo --emit-llvm out/app.ll -o app   # also names the IR
+$ yo compile main.yo --backend c -o app
 ```
 
-- `llvm` needs a compiler that reads LLVM IR: clang 18 or newer (Apple clang 17),
-  `zig`, or the bundled toolchain. Without `--cc`, `yo` takes the bundled
-  toolchain on Linux and Windows, and elsewhere the first of `clang`, `cc` and
-  `zig` on `PATH` that does. With gcc alone the build is an error (E1507).
+- `llvm` needs a compiler that reads LLVM IR: clang 17 or newer (Apple clang 16,
+  on an Intel Mac 17), `zig` (tested with 0.16.0), or the bundled toolchain, which
+  is what `yo` takes without `--cc`. With another one, `--cc gcc` for example, the
+  build is an error (E1507): take one of these, or build with `--backend c`.
 - It builds for the 64-bit x86 and Arm targets of Linux, macOS and Windows.
   WebAssembly goes through C.
-- `yo` never goes over to the other backend by itself. When the LLVM backend cannot
-  compile a function yet, the build stops and names it (E1510); `--backend c`
+- `yo` never goes over to the other backend by itself. When a program has a function
+  that the LLVM backend does not compile, the build stops and names it (E1510); `--backend c`
   compiles the same program.
 - One thing only C can do: a struct of a C header with a bit-field, passed,
   returned or read by value. The build stops with E1510, which names the struct;
@@ -157,7 +159,7 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names
 
 ### macOS
 
-Clang and Apple's SDK are included with Xcode Command Line Tools:
+A program for macOS needs Apple's SDK, which comes with the Command Line Tools:
 
 ```bash
 $ xcode-select --install
@@ -166,7 +168,9 @@ $ xcode-select --install
 $ brew install pkgconf
 ```
 
-Or install LLVM via Homebrew:
+`yo` compiles with [its own toolchain](#yos-own-c-toolchain) and that SDK.
+`--cc clang` takes Apple's clang from the same installation, or LLVM's from Homebrew
+when it is first on `PATH`:
 
 ```bash
 $ brew install llvm pkgconf
@@ -229,7 +233,8 @@ Compiling to WebAssembly needs Emscripten on top of the above:
 ## Building from the portable C source
 
 Every release also publishes the compiler as C source, `yo.c`, that builds
-anywhere with a C compiler. `install.sh --from-source` downloads it, compiles
+anywhere with a C compiler, gcc included (the `yo` built from it still compiles
+your programs with what [The C toolchain](#the-c-toolchain) names). `install.sh --from-source` downloads it, compiles
 it with your toolchain and lays the result out like a prebuilt release. Use it
 where the prebuilt bundle cannot run (NixOS; the script says so when it detects
 such a system). `--c-compiler <cc>` or `--c-flags '<flags>'` choose the

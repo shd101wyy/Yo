@@ -13,7 +13,7 @@ above the line, which is the definition the position sits in.
 
 Usage (from the checkout that produced the C, with the same cwd spelling the
 compile used):
-  YO_DEBUG_FN_ORIGIN=1 yo compile src/main.yo --emit-c --skip-c-compiler -o fresh.c
+  YO_DEBUG_FN_ORIGIN=1 yo compile src/main.yo --backend c --emit-c --skip-c-compiler -o fresh.c
   python3 scripts/bootstrap/fid_name_map.py fresh.c fidmap.tsv
 Output rows: `<c name>\t<file>:<line>\t<name>`, the format
 rc_event_report.py's fidmap argument expects. Coverage is every yo-origin

@@ -1323,7 +1323,7 @@ jobs:
         run: |
           YO_STD="$PWD/std" ./yo-stage1 compile src/main.yo \
             --optimize 2 --std-path ./std \
-            --emit-c --skip-c-compiler -o /tmp/stage2 > /dev/null
+            --backend c --emit-c --skip-c-compiler -o /tmp/stage2 > /dev/null
           # std/http in the compiler closure (D6 PR-3) puts OpenSSL headers
           # into the emitted C — flags via pkg-config.
           clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
@@ -1992,7 +1992,7 @@ jobs:
           # HOME forwarded for the dependency store — see the note above.
           sudo systemd-run --scope -p MemoryHigh=11G -p MemoryMax=14G \
             env HOME="$HOME" YO_MAIN_STACK_MB=4096 nice -n 10 /usr/bin/time -v \
-            /tmp/yo-stage1 compile src/main.yo --optimize 2 --emit-c --skip-c-compiler -o /tmp/yo-stage2
+            /tmp/yo-stage1 compile src/main.yo --optimize 2 --backend c --emit-c --skip-c-compiler -o /tmp/yo-stage2
           kill $SAMPLER || true
           markers=$(grep -cE '^\s*// Unknown type:' /tmp/yo-stage2.c || true)
           echo "stage-2 markers: $markers"
@@ -2105,7 +2105,7 @@ jobs:
           # HOME forwarded for the dependency store — see the note above.
           sudo systemd-run --scope -p MemoryHigh=11G -p MemoryMax=14G \
             env HOME="$HOME" YO_MAIN_STACK_MB=4096 nice -n 10 /usr/bin/time -v \
-            /tmp/stage2/yo-stage2-bin compile src/main.yo --optimize 2 --emit-c --skip-c-compiler -o /tmp/yo-stage3
+            /tmp/stage2/yo-stage2-bin compile src/main.yo --optimize 2 --backend c --emit-c --skip-c-compiler -o /tmp/yo-stage3
           kill $SAMPLER || true
           if cmp -s /tmp/stage2/yo-stage2.c /tmp/yo-stage3.c; then
             echo "FIXPOINT_HOLDS: stage-2 and stage-3 C are byte-identical"
@@ -2767,7 +2767,7 @@ jobs:
           YO_MAIN_STACK_MB: "4096"
         run: |
           yo compile src/main.yo --optimize 2 --std-path ./std \
-            --emit-c --skip-c-compiler -o yo-musl > /dev/null
+            --backend c --emit-c --skip-c-compiler -o yo-musl > /dev/null
           ls -la yo-musl.c
 
       # The SAME file release.yml's two musl-bundle compile steps run
@@ -2824,7 +2824,7 @@ jobs:
             -v "$PWD:/w" -w /w alpine:3.20 sh -euc '
               mkdir -p /tmp/image && cd /tmp/image
               printf "main :: (fn() -> unit)(());\nexport(main);\n" > main.yo
-              if ! /w/yo-musl __std-image std.img compile main.yo --skip-c-compiler --emit-c-to main.c --std-path /w/std > write.log 2>&1; then
+              if ! /w/yo-musl __std-image std.img compile main.yo --backend c --skip-c-compiler --emit-c-to main.c --std-path /w/std > write.log 2>&1; then
                 cat write.log
                 echo "::error::the static binary writes no image of std: the release would ship without one"
                 exit 1

@@ -904,11 +904,11 @@ Each check has one line and one of four statuses:
 | `proved` | the compiler found a proof, and the [proof kernel](#checking-a-lean-proof-yo-kernel-check) in this process accepted it for exactly this check |
 | `runs` | the check runs and is not proved; the text in parentheses says why |
 | `nothing to prove` | a `requires` that is true whatever the arguments are, so it says nothing of the call. The `requires` of a map's `index` is one: a missing key is a panic inside `index`, and no check |
-| `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
+| `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it |
 
 A `panic` that a function calls is no check and has no line. An `unwrap` or an `expect`
-has one: `requires of unwrap`. No line stands for a function whose body the compiler cannot hand to the prover
-yet: its checks run, and the summary does not count them. The checks of a body that
+has one: `requires of unwrap`. No line stands for a function whose body the compiler does not hand to the prover:
+its checks run, and the summary does not count them. The checks of a body that
 suspends (`io.async`, `gen`, `coro`) are among them. Its own locals keep their values over an
 `await` or a `yield`; what an `await` gives is any value to the prover. A coroutine's
 `accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.

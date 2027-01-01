@@ -352,9 +352,21 @@ MISSING_GIT=""
 MISSING_PKGCONFIG=""
 MISSING_OPENSSL=""
 
-# The bundled toolchain counts: `yo compile` takes it.
+# Whether the C compiler $1 is a clang that reads the LLVM IR Yo writes: the
+# floor of `yo` itself (src/backend-options.yo). gcc reads none.
+reads_llvm_ir() {
+  has_cmd "$1" || return 1
+  major="$("$1" --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -1)"
+  [ -n "$major" ] && [ "$major" -ge 17 ]
+}
+
+# The bundled toolchain counts: `yo compile` takes it. Without one, on macOS or
+# where the release has none, Yo's LLVM backend needs a clang that reads its IR.
+# On macOS that is the one of the Command Line Tools, and there is nothing to put
+# in its place.
 has_c_compiler() {
-  [ -n "$HAVE_TOOLCHAIN" ] || has_cmd clang || has_cmd gcc || has_cmd cc
+  if [ "$OSNAME" = "macos" ]; then has_cmd clang; return; fi
+  [ -n "$HAVE_TOOLCHAIN" ] || reads_llvm_ir clang || reads_llvm_ir cc || has_cmd zig
 }
 
 compute_missing_deps() {
@@ -476,8 +488,9 @@ check_c_compiler() {
     return 0
   fi
   warn ""
-  warn "WARNING: no C compiler (clang, gcc or cc) found on PATH."
-  warn "Yo compiles to C, so 'yo compile' will fail until you install one."
+  warn "WARNING: no clang 17 or newer, and no zig, found on PATH."
+  warn "Yo compiles to LLVM IR and C, so 'yo compile' will fail until you install one."
+  warn "With another C compiler, 'yo compile --backend c' works."
   if [ "$OSNAME" = "macos" ]; then
     warn "    xcode-select --install"
   else
@@ -684,14 +697,14 @@ install_dist() {
 #---------------------------------------------------------
 # The bundled C toolchain
 #
-# On Linux the installed `yo` fetches its own: clang and lld with the C libraries
+# The installed `yo` fetches its own: clang and lld with the C libraries
 # of its targets, checked against the hash that is in `yo` itself. A release that
 # has none says so, and the C compiler then comes from the system's package
 # manager.
 #---------------------------------------------------------
 
 install_toolchain() {
-  if [ -n "$NO_TOOLCHAIN" ] || [ "$OSNAME" != "linux" ] || [ "$DRYRUN" = "yes" ]; then
+  if [ -n "$NO_TOOLCHAIN" ] || [ "$DRYRUN" = "yes" ]; then
     return 0
   fi
   make_temp_dir
@@ -1023,7 +1036,7 @@ main_help() {
   echo "  -cflags, --c-flags=<f>   extra C flags for the source build (implies --from-source)"
   echo "  -u, --uninstall          uninstall instead of install"
   echo "      --no-deps            do not install system dependencies"
-  echo "      --no-toolchain       do not fetch Yo's own C toolchain (Linux)"
+  echo "      --no-toolchain       do not fetch Yo's own C toolchain"
   echo "      --no-verify          skip the post-install hello-world compile"
   echo "      --dry-run            show what would happen, change nothing"
   echo "  -h, --help               show this help"
