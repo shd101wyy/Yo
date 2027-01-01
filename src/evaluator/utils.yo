@@ -5516,7 +5516,7 @@ raise_write_through_shared_reference :: (fn(held : &AstExpr, tok : &Token, ctx :
   )
 });
 /// E0908: a write of `place` that goes through a `&` reference: any `.*` of a
-/// `&T` on the path, up to a raw pointer or a cell, and a `&` reference field
+/// `&T` on the path, up to a raw pointer or a `ref` object, and a `&` reference field
 /// (`v.at.* = x`, `v.at.f = x` or `&mut v.at` with `at : &(T, p)`, decision
 /// 43 step 2 N1e-2). The field lends the place it refers to read-only, as a
 /// `&T` parameter does; a `&mut` field lends it writable. `lent_by_marker`:
@@ -5526,7 +5526,7 @@ raise_write_through_shared_reference :: (fn(held : &AstExpr, tok : &Token, ctx :
 reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Token, lent_by_marker : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
   (cur : AstExpr) = ast_rewritten_node(&ast_expr_strip_borrow_marker(place));
   (rw_top : bool) = true;
-  // What a raw pointer or a cell leads to is writable by its own rules.
+  // What a raw pointer or a `ref` object's handle leads to is another place.
   (behind_handle : bool) = false;
   (by_owner : bool) = owner_deref_object(&ast_expr_strip_borrow_marker(place)).is_some();
   while(!ast_expr_is_atom(&cur), {
@@ -5573,12 +5573,13 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object)),
         .Some(held) => match(
           t_refine_inner(&held.ty()),
-          Rc(.Reference(_, is_mut, _)) => if(!is_mut && !behind_handle, {
+          Rc(.Reference(_, false, _)) => if(!behind_handle, {
             return(raise_write_through_shared_reference(&object, tok, ctx));
           }),
-          _ => {
+          Rc(.Pointer(_)) => {
             behind_handle = true;
-          }
+          },
+          _ => ()
         ),
         .None => ()
       ),
@@ -5599,6 +5600,8 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
       ),
       Rc(.Atom(..)) => Rc.clone(cur)
     );
+    // A field of a `ref` object is in the object, behind its handle.
+    behind_handle = (behind_handle || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rw_next)), .Some(held) => is_reference_struct_type(&held.ty()), .None => false));
     by_owner = owner_deref_object(&rw_next).is_some();
     cur = ast_rewritten_node(&rw_next);
   });

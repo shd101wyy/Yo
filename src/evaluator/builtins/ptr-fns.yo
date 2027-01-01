@@ -41,7 +41,7 @@
 { t_ptr } :: import("../../types/creators.yo");
 { raise_rejection } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, reject_write_through_shared_reference_field, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
 { _field_own_type } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error, in_unsafe_region } :: import("../memory-safety.yo");
@@ -1024,6 +1024,10 @@ evaluate_address_call :: (
     ),
     .None => ()
   );
+  // A `&mut` result is a place the caller writes.
+  if(match(_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => false)), {
+    try(reject_write_through_shared_reference_field(&place_arg, &ast_expr_token(&arg_expr), false, ctx));
+  });
   // E0921: a `&T` parameter is passed as a copy (decision 34), so its
   // address — or a place inside it — is the callee's copy, not the caller's
   // place, and dangles once the call returns. Exempt: a projection's result
