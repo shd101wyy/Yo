@@ -180,7 +180,7 @@
 { resolve_std_path, prefer_entry_std_root, get_std_path_override, set_std_path_override, get_imports_file_override, set_imports_file_override, mm_clear_prelude_env, mm_set_shared_expr_info_table, mm_shared_expr_info_table, mm_reset, mm_resolve_entry_abs, mm_set_project_root, mm_evaluate_std_module, mm_has_prelude_env, mm_register_manifest_import_roots, mm_invalidate_document, mm_eval_entry_exprs, module_load_outcome_ctx, mm_load_file, mm_preload_prelude, mm_take_std_image, mm_std_image_files, mm_prelude_env, _take_load_error } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
 { coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, take_error_diagnostics, format_error_message_with_help, with_code, format_coded_error_with_help } :: import("./error.yo");
-{ WASM_STACK_SIZE } :: import("./codegen/functions/stack-runtime.yo");
+{ WASM_STACK_SIZE, WINDOWS_MAIN_STACK_SIZE } :: import("./codegen/functions/stack-runtime.yo");
 { E_MAIN_STACK_SIZE, E_OBJECTIVE_C, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity, set_repairs_collected } :: import("./diagnostics.yo");
 { set_strict_test_bodies, unjudged_test_bodies_report } :: import("./evaluator/exprs/test.yo");
@@ -8675,6 +8675,8 @@ run_compile :: (
     cmd.arg("-lcrypt32");
     // The POSIX names of Microsoft's C library (`chmod`, `getpid`), which clang links on its own.
     if((cc_program == "zig") && !is_target_mingw(&target), cmd.arg("-loldnames"));
+    // The main thread's stack is a word of the program's header there.
+    if(!shared_library, cmd.arg(if(is_target_mingw(&target) || (cc_program == "zig"), `-Wl,--stack,${WINDOWS_MAIN_STACK_SIZE}`, `-Wl,/STACK:${WINDOWS_MAIN_STACK_SIZE}`).as_str()));
   });
   match(
     &bundled,
