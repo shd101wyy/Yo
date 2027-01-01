@@ -1176,3 +1176,51 @@ test("an element of a collection is not taken by a match", {
     _n := name;
   }, "it is an element of a collection, which still owns it");
 });
+// ---------------------------------------------------------------------------
+// issues/fixed/2027-01-01-a-bare-none-in-a-closure-whose-result-type-is-inferred-has-no-verdict.md:
+// a bare `.None` has the type that the rest of the body solves.
+// ---------------------------------------------------------------------------
+_apply_option :: (fn(generic(B : Type, F : Type), f : F, x : i32, where(F <: (Fn(a : i32) -> Option(B)))) -> Option(B))(f(x));
+_apply_result :: (fn(generic(B : Type, E : Type, F : Type), f : F, x : i32, where(F <: (Fn(a : i32) -> Result(B, E)))) -> Result(B, E))(f(x));
+_apply_once :: (fn(generic(B : Type, F : Type), f : F, where(F <: (FnOnce() -> Option(B)))) -> Option(B))(f());
+_solved_in :: (fn(generic(T : Type), x : T, keep : bool, where(T <: Copy)) -> Option(T))(
+  _apply_option(_ => if(keep, Option(T).Some(x), .None), i32(0))
+);
+test("a bare variant in a closure whose result type is inferred", {
+  last := _apply_option(a => if(a > i32(0), Option(String).Some(a.to_string()), .None), i32(3));
+  assert(last.unwrap_or(String.new()) == "3", "in the last branch");
+  first := _apply_option(a => if(a > i32(0), .None, Option(String).Some(a.to_string())), i32(0));
+  assert(first.unwrap_or(String.new()) == "0", "in the first branch");
+  none := _apply_option(a => if(a > i32(0), .None, Option(String).Some(a.to_string())), i32(1));
+  assert(none.is_none(), "which is taken");
+  early := _apply_option(a => {
+    if(a < i32(0), {
+      return(.None);
+    });
+    text := a.to_string();
+    Option(String).Some(text)
+  }, i32(4));
+  assert(early.unwrap_or(String.new()) == "4", "in a return");
+  matched := _apply_option(
+    a => match(a, i32(1) => .None, i32(2) => Option(i64).Some(i64(20)), _ => .None),
+    i32(2)
+  );
+  assert(matched.unwrap_or(i64(0)) == i64(20), "in the arms of a match");
+  failed := _apply_result(a => if(a > i32(0), Result(i32, String).Ok(a), .Err(a.to_string())), i32(-7));
+  assert(match(failed, .Ok(_) => false, .Err(e) => (e == "-7")), "a variant that owns its payload");
+  held := String.from("held");
+  moved := _apply_once({ held }() => if(held.is_empty(), .None, Option(String).Some(held)));
+  assert(moved.unwrap_or(String.new()) == "held", "beside a capture that the body moves");
+  nested := _apply_option(
+    a => _apply_option(b => if(b == a, Option(i32).Some(b + i32(1)), .None), a),
+    i32(5)
+  );
+  assert(nested.unwrap_or(i32(0)) == i32(6), "in a closure in a closure");
+  assert(_solved_in(u8(9), true).unwrap_or(u8(0)) == u8(9), "in a generic function");
+  assert(_solved_in(i64(9), false).is_none(), "at another type");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  found := xs.iter().find_map(a => if(a.* == i32(2), Option(String).Some(a.*.to_string()), .None));
+  assert(found.unwrap_or(String.new()) == "2", "in find_map");
+});

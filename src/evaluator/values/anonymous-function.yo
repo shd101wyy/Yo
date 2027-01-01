@@ -60,7 +60,8 @@
   trial_body_site,
   record_generic_trial_error,
   clear_generic_trial_error,
-  forget_trial_records
+  forget_trial_records,
+  lookup_lowering
 } :: import("../../expr-info.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 {
@@ -168,7 +169,7 @@
 } :: import("../builtins/contracts.yo");
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { get_all_some_types, is_static_view_slot, is_type_variable, type_is_open, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct, is_static_reference_result } :: import("../../types/utils.yo");
-{ attach_temp_variable_to_expr, reference_is_function_pointer, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
+{ names_type_variable_of, SavedMoveStates, save_move_states, restore_move_states, attach_temp_variable_to_expr, reference_is_function_pointer, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, CaptureMode, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, param_is_static_reference, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
@@ -636,6 +637,52 @@ _synth_nested_return_somes :: (
   match(synthesize_types(ret_ty, expected_env, body_ty, given_env, &mut nrs_checked, &nrs_opts), .Ok(v) => v, .Err(_err) => return(()));
   ()
 });
+/// The type of an evaluated body (`_trial_eval_anon_body`'s `out`) that names no
+/// type variable: what it solves the open result of its slot to.
+_solved_result :: (fn(out : &ArrayList(AstExpr), ctx : &EvalContext) -> Option(TypeValue))(
+  match(
+    out.get(usize(0)),
+    .Some(body) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)),
+      .Some(info) => if(type_contains_some_type_deep(&info.ty()), Option(TypeValue).None, Option(TypeValue).Some(info.ty())),
+      .None => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
+/// Whether the evaluated `e`, or a part of it, has a type that names one of the
+/// type `variables`.
+_mentions_type_of :: (fn(e : &AstExpr, variables : &ArrayList(TypeValue), ctx : &EvalContext, ensures(!r || !variables.is_empty())) -> (r : bool))({
+  here := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(info) => names_type_variable_of(&info.ty(), variables),
+    .None => false
+  );
+  if(here, {
+    return(true);
+  });
+  match(
+    lookup_lowering(ast_expr_id(e)),
+    .Some(lowered) => if((ast_expr_id(&lowered) != ast_expr_id(e)) && recur(&lowered, variables, ctx), {
+      return(true);
+    }),
+    .None => ()
+  );
+  match(
+    e,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => (recur(&callee.*, variables, ctx) || args.iter().any(a => _mentions_type_of(a, variables, ctx))),
+    Rc(.Atom(..)) => false
+  )
+});
+/// The function type `ty` with the result `result`, in the mode it has.
+_with_result :: (fn(ty : &TypeValue, result : &TypeValue) -> TypeValue)(
+  match(
+    ty,
+    Rc(.Func(foralls, params, implicits, wheres, old, meta, variadic)) =>
+      Rc.new(TypeValueNode.Func(Rc.clone(foralls), Rc.clone(params), Rc.clone(implicits), Rc.clone(wheres), t_slot_with_pointee(&old.*, result), Rc.clone(meta), Rc.clone(variadic))),
+    _ => Rc.clone(ty.*)
+  )
+);
 /// Evaluate a closure-parameter type annotation, swallowing eval errors.
 /// On success — the annotation evaluated to a CONCRETE (non-SomeT) TypeVal —
 /// pushes the type to `out`; on error or a non-type result `out` stays empty.
@@ -2769,8 +2816,8 @@ evaluate_anonymous_function_implementation :: (
     // is in scope; frame-list mutations during body eval cannot corrupt the
     // outer env's frame list — see snapshot_env / the recorded-env-aliasing
     // issue).
-    body_eval_env := snapshot_env(env);
-    body_eval_ctx := create_function_body_evaluation_context(
+    mut(body_eval_env) := snapshot_env(env);
+    mut(body_eval_ctx) := create_function_body_evaluation_context(
       &function_type,
       &body_ctx_func_val,
       &body_eval_env,
@@ -2793,11 +2840,35 @@ evaluate_anonymous_function_implementation :: (
     if(mark_closure_for_codegen && is_some_type(&ret_ty_for_body), {
       body_eval_ctx.expected_type = Option(ExpectedTypeCtx).None;
     });
-    anon_body_out := ArrayList(AstExpr).new();
+    mut(anon_body_out) := ArrayList(AstExpr).new();
     // A swallowed throw strands whatever the body pushed on the forcing stacks
     // (an impl abandoned inside the closure body) — truncate back.
     anon_depths := forcing_depths();
+    open_result := if(is_some_type(&ret_ty_for_body) || fn_result_is_ref(&function_type), ArrayList(TypeValue).new(), get_all_some_types(&ret_ty_for_body));
+    moves_before := if(open_result.is_empty(), Option(SavedMoveStates).None, Option(SavedMoveStates).Some(save_move_states(env)));
     _trial_eval_anon_body(&body_for_def_eval, &body_eval_env, &mut body_eval_ctx, &mut anon_body_out);
+    // The slot's result names type variables that the body solves,
+    // `Fn(a : A) -> Option(B)`. A part that takes its type from the slot, a
+    // bare `.None`, has the open type then, and no later step types it again:
+    // the body is evaluated once more, against the result it solved
+    // (issues/fixed/2027-01-01-a-bare-none-in-a-closure-whose-result-type-is-inferred-has-no-verdict.md).
+    match(
+      &moves_before,
+      .Some(before) => match(
+        _solved_result(&anon_body_out, ctx),
+        .Some(solved) => if(_mentions_type_of(&body_for_def_eval, &open_result, ctx), {
+          restore_move_states(before);
+          truncate_forcing_depths(anon_depths);
+          body_eval_env = snapshot_env(env);
+          body_eval_ctx = create_function_body_evaluation_context(&_with_result(&function_type, &solved), &body_ctx_func_val, &body_eval_env, ctx);
+          body_eval_ctx.captures_owned_by_body = closure_owns_captures;
+          anon_body_out = ArrayList(AstExpr).new();
+          _trial_eval_anon_body(&body_for_def_eval, &body_eval_env, &mut body_eval_ctx, &mut anon_body_out);
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
     truncate_forcing_depths(anon_depths);
     anon_d1_body = anon_body_out.get(usize(0)).cloned();
     // A closure body nothing evaluates again (a forced `io.async` block):
