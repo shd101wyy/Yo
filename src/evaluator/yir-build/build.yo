@@ -79,7 +79,7 @@
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth, hidden_by_each_call } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind, lower_definition } :: import("./bindings.yo");
@@ -155,9 +155,6 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
 /// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
 (mut(g_whole) : bool) = false;
-/// Whether the body being judged, or the one its literal is in, is a function's with an
-/// `Impl(...)` parameter where it is defined (`_lower_and_count`).
-(mut(g_per_call) : bool) = false;
 /// Whether codegen prints functions from what is kept.
 (mut(g_emits) : bool) = false;
 (mut(g_registered) : bool) = false;
@@ -1582,7 +1579,7 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
 });
 /// What the pass asks about the body `spec`, whose literals ask for `literals`.
 _given :: (fn(spec : &BodySpec, literals : &ArrayList(LiteralStores), ensures(given.literals.len() == literals.len())) -> (given : Given))(
-  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), judged_per_call : g_per_call)
+  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), hidden_by_call : spec.hidden_by_call.clone())
 );
 /// The loans pass on the lowered body `body` of `spec`: its errors are kept for
 /// the body, and under `YO_BORROW_FACTS` they are printed instead.
@@ -1766,10 +1763,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
       trial := (
         ((abstract || _has_an_open_parameter(&built.body)) && (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"))) || (by_caller && !judged_here)
       );
-      (keeps, per_call) := (g_keep, g_per_call);
+      keeps := g_keep;
       if(judged_here, {
         g_keep = false;
-        g_per_call = true;
       });
       mut(literals) := ArrayList(LiteralStores).new();
       (mut(i) : usize) = usize(0);
@@ -1779,7 +1775,6 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
         match(built.literals(i).made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
       });
       g_keep = keeps;
-      g_per_call = per_call;
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
         if(g_survey, {
@@ -1813,9 +1808,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
           match(
             _validated(&built.body, &spec.root),
             .Ok(_) => {
-              g_per_call = (per_call || judged_here);
               asks = _judge_loans(spec, &built.body, &literals);
-              g_per_call = per_call;
             },
             .Err(broken) => _no_verdict(spec, &broken)
           );
@@ -2129,6 +2122,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // An instance reads its signature's origin rows from the definition's
   // function type (`Lower.definition_slot`).
   definition := match(&specialized, .Some(_) => match(&ctx.currently_specializing_function, .Some(sf) => Option(TypeValue).Some(get_func_type(&sf.original_func_id)), .None => Option(TypeValue).None), .None => Option(TypeValue).None);
+  hidden := if(specialized.is_none() && (kind == BodyKind.Function), Option(ArrayList(String)).Some(hidden_by_each_call(&fn_ty)), Option(ArrayList(String)).None);
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
@@ -2142,7 +2136,8 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     instance_fn : instance_fn,
     def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None),
     signature_fn : own_id,
-    erased : in_ghost_context(ctx)
+    erased : in_ghost_context(ctx),
+    hidden_by_call : hidden
   );
   // A body the evaluator refuses for its type after the hook.
   if(_mistyped(root, &spec.fn_ty, &ctx.expr_info_table), {

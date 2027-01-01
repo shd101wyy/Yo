@@ -85,7 +85,7 @@
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type, is_unsized_str_type } :: import("../../types/guards.yo");
-{ first_type_visit, type_requires_explicit_copy, kept_some_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ first_type_visit, type_requires_explicit_copy, kept_some_types, kept_free_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
   PlaceId,
@@ -323,9 +323,36 @@ BodySpec :: struct(
   /// out, and the type of what a resume passes in (`unit` in a `gen`): the
   /// generator's own type says both (`GenTypeInfo`).
   (item_ty : Option(TypeValue)) ?= .None,
-  (resume_ty : Option(TypeValue)) ?= .None
+  (resume_ty : Option(TypeValue)) ?= .None,
+  /// The ids of the `Impl(...)` in the types of the parameters of the function that this
+  /// body defines, or that the definition around this literal does
+  /// (`hidden_by_each_call`). None in an instance.
+  (hidden_by_call : Option(ArrayList(String))) ?= .None
 );
 derive(BodySpec, Clone);
+/// The ids of the `Impl(...)` that stand unresolved in the parameters of the function type
+/// `fn_ty` of a DEFINITION. Such a body never runs: every call runs an instance, which is a
+/// body of its own with the types that the call gives, and is judged by itself. So the
+/// definition may assume what it does not know of them, that they hold no cell
+/// (`TypeWalk.hidden_by_call`) and nothing that ends (`_enter_unknown_hidden`), and the
+/// judgement of the instance assumes neither: its `hidden_by_call` is none. Nothing
+/// else is assumed of: not an `Impl(...)` that a call gave back, and not one in the slot of
+/// a closure, whose body runs as it stands.
+hidden_by_each_call :: (fn(fn_ty : &TypeValue, ensures(ids.is_empty() || !sig_params(fn_ty).is_empty())) -> (ids : ArrayList(String)))({
+  mut(ids) := ArrayList(String).new();
+  for(
+    &sig_params(fn_ty),
+    slot => for(
+      &kept_free_some_types(slot),
+      some => match(
+        &resolution_chain_end(some),
+        Rc(.SomeT({ id, name })) => if((name.* == "Impl") && !ids.contains(id), ids.push(id.clone())),
+        _ => ()
+      )
+    )
+  );
+  ids
+});
 /// The function trait `slot` of a literal, `literal`, with the literal's names
 /// for its parameters: `Fn(a : &T, b : &T) -> Option(&(T, a))` filled by
 /// `(p, q) => …` has a result over `p`.
@@ -2060,16 +2087,17 @@ impl(
     .Ok(())
   }),
   /// What an `Impl(...)` parameter hides is not known where the function is defined, and
-  /// each call is judged again with the type it gives (`TypeWalk.judged_per_call`). Whether
+  /// each call is judged again with the type it gives (`hidden_by_each_call`). Whether
   /// that borrows a place that ends is told there: here it is known to be `static`.
   _enter_unknown_hidden : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
+    caller_binds := match(&self.spec.hidden_by_call, .Some(ids) => ids.clone(), .None => return(()));
     (mut(i) : usize) = usize(0);
     while((i < self.param_tables.len()) && (i < self.param_locals.len()), i = (i + usize(1)), {
       (mut(k) : usize) = usize(0);
       while(k < self.param_tables(i).positions.len(), k = (k + usize(1)), {
         p := self.param_tables(i).positions(k).clone();
         open := (
-          (p.kind == PositionKind.Opaque) && match(&p.of, Rc(.SomeT({ name, resolution })) => ((name.* == "Impl") && resolution.is_none()), _ => false)
+          (p.kind == PositionKind.Opaque) && match(&p.of, Rc(.SomeT({ id, resolution })) => (resolution.is_none() && caller_binds.contains(id)), _ => false)
         );
         row := if(open, self._row_of(self.param_locals(i), k), Option(PositionOrigin).None);
         match(
@@ -3561,6 +3589,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, record_id, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, slot_by_names, Lower, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
+export(Stop, record_id, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, slot_by_names, Lower, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token, hidden_by_each_call);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);

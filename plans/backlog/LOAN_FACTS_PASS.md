@@ -1278,7 +1278,7 @@ The switch and the deletion are separate commits, so the switch can be reverted 
      evaluation ends. `tests/internal/yir-build-roots.test.yo` plants a form without a lowering.
    - **A function with an `Impl(...)` parameter** is judged at its definition (`_open_reason`, `yir-build/build.yo`;
      `tests/impl-parameter-at-its-definition.test.yo`). What the parameter hides is not known there, so it is taken to have no
-     cell and to borrow no place that ends: each call is judged again with the type it gives (`TypeWalk.judged_per_call`). The
+     cell and to borrow no place that ends: each call is judged again with the type it gives (`hidden_by_each_call`, `walk.yo`). The
      literals in such a body wait for an instance.
    - **A function with a `generic` parameter, or a method of a generic `impl`**, is judged at each call, and one that nothing
      calls is not judged (the manual's limits say so;
