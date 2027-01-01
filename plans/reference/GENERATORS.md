@@ -360,7 +360,7 @@ G-0c re-measured this table with the drop glue a compiler would emit and two wor
 evens :: (
   fn(
     n : i32,
-    requires(n >= i32(0), n <= i32(2147483646)),
+    requires(n >= i32(0)), requires(n <= i32(2147483646)),
     ensures(yields(g, v => ((v >= i32(0)) && (v < n) && ((v % i32(2)) == i32(0)))))
   ) -> (g : Impl(Iterator(Item := i32)))
 )(
@@ -375,7 +375,7 @@ evens :: (
 );
 
 sum_below :: (
-  fn(n : i32, requires(n >= i32(0), n <= i32(2147483646)), ensures(r >= i64(0))) -> (r : i64)
+  fn(n : i32, requires(n >= i32(0)), requires(n <= i32(2147483646)), ensures(r >= i64(0))) -> (r : i64)
 )({
   mut(acc) := i64(0);
   mut(count) := i32(0);
