@@ -2,7 +2,7 @@
 
 **Severity:** S2 — four macOS signal constants carry Linux numbers — raising SIGUSR1 delivers SIGBUS and kills the target
 
-**Status:** open. Found while writing doc comments for `std/sys/signals.yo`
+**Status:** fixed in v0.2.99: the four ask `platform`, and `std/signal.yo` reads this table instead of its own. Found while writing doc comments for `std/sys/signals.yo`
 (std `///` doc sweep, 2026-09-11). **Filed, not fixed** — the sweep it was found
 in is documentation-only.
 
