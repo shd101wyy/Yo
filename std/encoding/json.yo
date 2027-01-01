@@ -24,6 +24,9 @@
 //! As `serde_json`, a string rejects a raw control byte (U+0000-U+001F), which
 //! RFC 8259 §7 requires escaped, and bytes that are not UTF-8.
 //!
+//! Arrays and objects nest at most 128 deep. RFC 8259 §9 allows a limit, and
+//! without one a few kilobytes of `[` from a client use up the stack.
+//!
 //! ## Stability
 //!
 //! unstable. The value tree is settled: `JsonValue`'s six variants, the `is_*` /
@@ -53,6 +56,8 @@ JsonError :: enum(
   InvalidEscape,
   /// A string holds a `\u` escape that names no scalar, or bytes that are not UTF-8.
   InvalidUnicode,
+  /// The array or object that opens at `pos` is inside `limit` others.
+  NestedTooDeep(limit : usize, pos : usize),
   /// Other error with a descriptive message.
   Other(msg : String)
 );
@@ -69,6 +74,7 @@ impl(
           .InvalidNumber => `invalid number`,
           .InvalidEscape => `invalid escape sequence`,
           .InvalidUnicode => `invalid unicode`,
+          .NestedTooDeep(limit, pos) => `arrays and objects nested more than ${limit} deep at position ${pos}`,
           .Other(msg) => `JSON error: ${msg}`
         )
       )
@@ -533,20 +539,24 @@ _hex_digit :: (fn(b : u8) -> u8)(
     true => u8(255)
   )
 );
-
+/// How deep arrays and objects may nest: `_parse_value` calls itself once for
+/// each level, and the smallest stack it runs on is a thread's 2 MiB.
+_MAX_DEPTH :: usize(128);
 _Parser :: struct(
   // BYTES, not `str`: `str` is the STATIC string view and a runtime
   // String cannot become one (plans/archive/SLICE_REWORK.md), so a
   // str-typed parser could never parse runtime input — an HTTP body, an
   // LSP frame. Both public entry points funnel into bytes.
   src : ArrayList(u8),
-  pos : usize
+  pos : usize,
+  /// How many arrays and objects are open at the cursor.
+  depth : usize
 );
 impl(
   _Parser,
   /// A cursor over a copy of `src`, positioned at byte 0.
   new : (fn(src : &ArrayList(u8)) -> Self)(
-    Self(src : src.clone(), pos : usize(0))
+    Self(src : src.clone(), pos : usize(0), depth : usize(0))
   ),
   /// The byte at the cursor WITHOUT consuming it, or `.None` at end of
   /// input. Every `.None` here becomes `JsonError.UnexpectedEnd` at the
@@ -562,6 +572,20 @@ impl(
   /// run one past the end is harmless because `peek` bounds-checks.
   advance : (fn(self : &mut Self) -> unit)({
     self.pos = (self.pos + usize(1));
+  }),
+  /// Consume the bracket that opens an array or an object.
+  open : (fn(self : &mut Self, ensures(r.is_err() || (self.depth == (old(self.depth) + usize(1))))) -> (r : Result(unit, JsonError)))({
+    if(self.depth == _MAX_DEPTH, {
+      return(.Err(.NestedTooDeep(_MAX_DEPTH, self.pos)));
+    });
+    self.depth = (self.depth + usize(1));
+    self.advance();
+    .Ok(())
+  }),
+  /// Consume the bracket that closes one.
+  close : (fn(self : &mut Self, requires(self.depth > usize(0)), ensures(self.depth == (old(self.depth) - usize(1)))) -> unit)({
+    self.depth = (self.depth - usize(1));
+    self.advance();
   }),
   /// Consume the four bytes RFC 8259 §2 calls insignificant whitespace —
   /// space, tab, LF, CR — and nothing else. A JSON comment or a vertical tab
@@ -997,7 +1021,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(JsonValue, JsonError))({
           match(p.parse_string(), .Err(e) => .Err(e), .Ok(s) => .Ok(.Str(s))),
         (c == u8(123)) => {
           // '{' — parse object
-          p.advance();
+          try(p.open());
           mut(keys) := ArrayList(String).new();
           mut(vals) := ArrayList(JsonValue).new();
           p.skip_ws();
@@ -1006,7 +1030,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(JsonValue, JsonError))({
             .Some(c2) => {
               cond(
                 (c2 == u8(125)) => {
-                  p.advance();
+                  p.close();
                   return(.Ok(.Object(keys, vals)));
                 },
                 true => ()
@@ -1066,7 +1090,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(JsonValue, JsonError))({
                     p.advance();
                   },
                   (c2 == u8(125)) => {
-                    p.advance();
+                    p.close();
                     break;
                   },
                   true => {
@@ -1083,7 +1107,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(JsonValue, JsonError))({
         },
         (c == u8(91)) => {
           // '[' — parse array
-          p.advance();
+          try(p.open());
           mut(items) := ArrayList(JsonValue).new();
           p.skip_ws();
           match(
@@ -1091,7 +1115,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(JsonValue, JsonError))({
             .Some(c2) => {
               cond(
                 (c2 == u8(93)) => {
-                  p.advance();
+                  p.close();
                   return(.Ok(.Array(items)));
                 },
                 true => ()
@@ -1118,7 +1142,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(JsonValue, JsonError))({
                     p.advance();
                   },
                   (c2 == u8(93)) => {
-                    p.advance();
+                    p.close();
                     break;
                   },
                   true => {
