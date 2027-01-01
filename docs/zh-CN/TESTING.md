@@ -104,8 +104,8 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
   `--disable-sanitize` 可以去掉它。
 - 在 Linux 上，**内存泄漏**会使测试失败：`Memory leak detected`。`--allocator debug` 在每个平台上都能找出泄漏和
   重复释放（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#yo-test---allocator-debug运行时的泄漏与堆误用)）。
-- `yo check` 读取 `test` 的函数体只到第一个错误为止，而且该错误不会使检查失败。`yo test` 和
-  `yo check --test-bodies` 会报告它。
+- `yo check` 读取 `test` 的函数体只到第一个错误为止，而且该错误不会使检查失败。它会打印有多少个函数体没有读到末尾，
+  以及它们的位置。`yo test` 和 `yo check --test-bodies` 会报告该错误。
 
 ## 需要 C 库的测试
 

@@ -116,7 +116,8 @@ returning from the test's body, and the report says how: `Test failed: exit code
 - **A leak** fails the test on Linux: `Memory leak detected`. `--allocator debug` finds leaks and double
   frees on every platform ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#yo-test---allocator-debug-leaks-and-heap-misuse-at-run-time)).
 - `yo check` reads the body of a `test` only up to its first mistake, and the mistake does not fail the
-  check. `yo test`, and `yo check --test-bodies`, report it.
+  check. It prints how many bodies it did not read to the end, and where they are. `yo test`, and
+  `yo check --test-bodies`, report the mistake.
 
 ## Tests That Need a C Library
 
