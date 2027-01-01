@@ -50,20 +50,20 @@ comptime_assert(TEN == i32(55), "1 + 2 + ... + 10");
 用 `::` 定义的名字是编译期常量：
 
 ```yo
-// 编译时整数
+// 编译期整数
 x :: 42; // comptime_int
 y :: (x + 10); // comptime_int = 52
-// 编译时类型
+// 编译期类型
 MyInt :: i32; // comptime(Type)
 value := MyInt(100); // 运行时 i32
-// 编译时计算
+// 编译期计算
 factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
   cond(
     (n <= 1) => 1,
     true => (n * recur(n - 1))
   )
 );
-result :: factorial(5); // 编译时计算：120
+result :: factorial(5); // 编译期计算：120
 ```
 
 ### 算术
@@ -108,9 +108,7 @@ len := arr.len(); // 5（运行时读取；长度也在类型里）
 // Array.fill 借用它的值，返回运行时数组
 zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
 // 泛型数组函数
-create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(
-  Array(T, n).fill(&value)
-);
+create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(Array(T, n).fill(&value));
 
 int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
 ```
@@ -118,19 +116,19 @@ int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
 ### 编译期与运行时对照
 
 ```yo
-// 编译时：使用 :: 或 comptime(...) 声明
-COMPT_VALUE :: 42; // 编译时计算
-ComptimeType :: i32; // 编译时选择类型
+// 编译期：使用 :: 或 comptime(...) 声明
+COMPT_VALUE :: 42; // 编译期计算
+ComptimeType :: i32; // 编译期选择类型
 // 运行时：使用 := 声明
 runtime_value := 42; // 运行时计算
 runtime_type := i32(100); // 运行时创建值
-// 混合：编译时类型，运行时值
-(x : i32) = 42; // 类型在编译时已知
+// 混合：编译期类型，运行时值
+(x : i32) = 42; // 类型在编译期已知
 // 值在运行时计算
-// 编译时函数参数
+// 编译期函数参数
 array_fn :: (fn(comptime(n) : usize) -> Array(i32, n))(
   Array(i32, n).fill(0)
-); // n 必须在编译时已知
+); // n 必须在编译期已知
 // 运行时函数参数
 increment :: (fn(x : i32) -> i32)(
   x + 1
@@ -219,9 +217,9 @@ is_prime :: (fn(comptime(n) : i32) -> comptime(bool))(
 );
 
 // 全部在编译期求值
-comptime_assert(is_prime(2) == true, "2 是素数");
-comptime_assert(is_prime(17) == true, "17 是素数");
-comptime_assert(is_prime(18) == false, "18 不是素数");
+comptime_assert(is_prime(2) == true, "2 is prime");
+comptime_assert(is_prime(17) == true, "17 is prime");
+comptime_assert(is_prime(18) == false, "18 is not prime");
 main :: (fn() -> unit)({});
 export(main);
 ```
@@ -297,12 +295,12 @@ comptime_assert(fib10 == 55, "fib(10) = 55");
 
 ```yo
 test("Compile-time assertions", {
-  // 这些在编译时检查
+  // 这些在编译期检查
   comptime_assert((2 + 2) == 4);
   comptime_assert(f32(100.5) > f32(50.0));
   comptime_assert(size_of(Array(i32, 5)) == usize(20));
 
-  // 编译时类型检查
+  // 编译期类型检查
   T :: i32;
   comptime_assert(Type.to_comptime_string(T) == "i32");
 });
@@ -367,7 +365,7 @@ comptime_assert(VERSION == "0.4.1\n"); // 在编译期检查
 文件不存在同样是编译错误，并在调用处报告。
 
 该文件是本次编译的**输入**：`yo compile --emit-deps` 会列出它，`yo build` 在它
-变化时重新构建对应产物（参见构建系统文档的"增量构建"一节）。编辑被嵌入的数据文件
+变化时重新构建对应产物（参见构建系统文档的“增量构建”一节）。编辑被嵌入的数据文件
 会让缓存失效，与编辑 `.yo` 源文件完全一致。
 
 二进制内容也没有问题：该值是字节串，含引号、换行或非 UTF-8 字节的文件都会原样保留。
@@ -436,5 +434,5 @@ comptime_assert(PORT == 8080); // 解析错误会导致**编译失败**
 | -------------------------- | ---------------------------------------------- | ------------------------------------ |
 | 循环、`break`、可变局部变量 | 支持                                           | 支持                                 |
 | 用什么标记编译期求值       | `comptime(...)` 参数与结果                     | `const fn`，在 `const` 上下文中调用  |
-| 两个时期共用一个函数       | `comptime_fn(f)` 在编译期对运行时函数求值      | `const fn` 也可以在运行时运行        |
+| 两种时候共用一个函数       | `comptime_fn(f)` 在编译期对运行时函数求值      | `const fn` 也可以在运行时运行        |
 | 类型即值                   | 支持：类型可以是实参、结果、`match` 的被匹配值 | 不支持：使用泛型和宏                 |

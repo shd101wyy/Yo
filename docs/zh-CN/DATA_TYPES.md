@@ -56,14 +56,14 @@ C 编译器决定。`longdouble` 是 C 的 `long double`：精度在 x86-64 Linu
 - `Dyn(Trait, ...)`，trait 对象，其指针携带虚表（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）。
 - 最后一个字段是非定长的结构体。
 
-指向非定长类型的指针是两个字：地址，以及长度或虚表。按值使用非定长类型（局部变量、按值参数或结果、非结构体最后一个字段的字段、元素、`size_of(T)`）是 E0619，对非定长位置赋值也是。`unsize` 和 `dyn` 改变的是指针的类型，从不是值的类型，所以对值写 `unsize(a)` 是 E0620。`generic(T : Type)` 绑定器带有隐含约束 `where(T <: Sized)`；函数体只在指针后面使用 `T` 的泛型写作 `generic(T : ?Sized)`，同样接受非定长类型，其函数体在定义处检查：
+指向非定长类型的指针是两个字：地址，以及长度或虚表。按值使用非定长类型（局部变量、按值参数或结果、除结构体末尾字段以外的字段、元素、`size_of(T)`）是 E0619，对非定长位置赋值也是。`unsize` 和 `dyn` 改变的是指针的类型，从不是值的类型，所以对值写 `unsize(a)` 是 E0620。类型参数 `generic(T : Type)` 带有隐含约束 `where(T <: Sized)`；函数体只在指针后面使用 `T` 的泛型写作 `generic(T : ?Sized)`，同样接受非定长类型，其函数体在定义处检查：
 
 ```yo
 Show :: trait(show : (fn(self : &Self) -> i32));
 show :: (fn(generic(T : ?Sized), x : &T, where(T <: Show)) -> i32)(x.show());
 ```
 
-trait 的关联类型也接受同样的种类：写作 `Target : ?Sized` 时，impl 既可以把它绑定为 `[T]` 或 `str`，也可以绑定为定长类型；trait 只在指针后面使用 `Self.Target`（按值使用 `Self.Target` 在 trait 处就是 E0619）。写作 `Target : Type` 时它是定长的，为它写的值类型 `str` 表示 `&(str, static)`。
+trait 的关联类型也分这两种：写作 `Target : ?Sized` 时，impl 既可以把它绑定为 `[T]` 或 `str`，也可以绑定为定长类型；trait 只在指针后面使用 `Self.Target`（按值使用 `Self.Target` 在 trait 处就是 E0619）。写作 `Target : Type` 时它是定长的，为它写的值类型 `str` 表示 `&(str, static)`。
 
 ```yo
 Peek :: trait(Target : ?Sized, peek : (fn(self : &Self) -> &Self.Target));
@@ -71,7 +71,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、`to_owned`、元素下标、范围视图、`==` 与哈希。`s(i)` 读取第 `i` 个元素，通过 `&mut [T]` 时 `s(i) = v` 写入它；两者都要求 `i < len()`。切片的范围也是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
+标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、`to_owned`、元素下标、区间视图、`==` 与哈希。`s(i)` 读取第 `i` 个元素，通过 `&mut [T]` 时 `s(i) = v` 写入它；两者都要求 `i < len()`。切片的区间也是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的终点截断到 `len()`，起点越过终点则为空，与 `str` 的区间规则一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
 
 ```yo
 { assert } :: import("std/assert");
@@ -83,7 +83,7 @@ main :: (fn() -> unit)({
   v.push(i32(2));
   v.push(i32(3));
   (lo, hi) := v.*.split_at_mut(usize(1));
-  assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "一个元素，然后两个");
+  assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "one element, then two");
 });
 export(main);
 ```
@@ -115,8 +115,8 @@ chunk_lens :: (fn(s : &[i32]) -> ArrayList(usize))({
 
 **共享单元**（堆分配，引用计数）：
 
-- `Rc(T)` 与 `Arc(T)`：句柄就是新的所有者，写作 `Rc.clone(h)`；载荷通过句柄只读
-- 在最后一个句柄处释放；引用环会泄漏，除非用 `Weak` 打破
+- `Rc(T)` 与 `Arc(T)`：每个句柄都是一个新的所有者，用 `Rc.clone(h)` 得到；通过句柄只能读取载荷
+- 最后一个句柄消失时释放；引用环会泄漏，除非用 `Weak` 打破
 - `Rc` 留在创建它的线程上；`Arc` 是可供线程共享的原子形式
 
 ```yo
@@ -172,8 +172,8 @@ Ring :: struct(
 
 main :: (fn() -> unit)({
   r := Ring(head : usize(2));
-  assert(r.head < Ring.capacity, "从类型读取，或从值读取：`r.capacity`");
-  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` 和 `head`");
+  assert(r.head < Ring.capacity, "read from the type, or from a value: `r.capacity`");
+  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` and `head`");
 });
 export(main);
 ```
@@ -184,7 +184,7 @@ export(main);
 
 ### 修改部分字段
 
-要修改结构体值的部分字段，把值移动到一个 `mut` 绑定中，再给要改的字段赋值。移动取走整个值，之后 `base` 不再可用（要保留原值，从 `base.clone()` 开始）；被覆盖字段的旧值在赋值处被释放。带默认值的字段 `(port : i32) ?= i32(8080)` 在构造调用中可以省略。
+要修改结构体值的部分字段，把值移动到一个 `mut` 绑定中，再给要改的字段赋值。移动取走整个值，之后 `base` 不再可用（要保留原值，从 `base.clone()` 开始）；被覆盖字段的旧值在赋值处被丢弃。带默认值的字段 `(port : i32) ?= i32(8080)` 在构造调用中可以省略。
 
 在字段的默认值中，`Self` 是已完成的结构体，因此默认值可以使用它的大小、关联函数和常量。涉及 `Self` 的默认值在构造结构体且省略该字段处求值，其中的其他名字按结构体声明处的含义读取。与任何默认值一样，它必须有编译期的值。如果默认值的求值又需要同一个默认值，则是 E1110。
 
@@ -251,7 +251,7 @@ MyTuple :: (
 );
 ```
 
-含 2、3 或 4 个元素的元组，只要每个元素都实现了 `Eq`、`Ord`、`Hash`、`Default` 和 `Debug`，元组本身就实现它们（`Ord` 按字典序），所以 `(a, b) == (c, d)` 和 `a < b` 可以编译，二元组也可以作为 `HashMap` 的键或 `HashSet` 的元素。最多 12 个元素的元组有 `Clone`（元素都是 `Copy` 时也有 `Copy`）。含 5 个或更多元素的元组没有其他特征：请改用结构体。
+含 2、3 或 4 个元素的元组，只要每个元素都实现了 `Eq`、`Ord`、`Hash`、`Default` 和 `Debug`，元组本身就实现它们（`Ord` 按字典序），所以 `(a, b) == (c, d)` 和 `a < b` 可以编译，二元组也可以作为 `HashMap` 的键或 `HashSet` 的元素。最多 12 个元素的元组有 `Clone`（元素都是 `Copy` 时也有 `Copy`）。含 5 个或更多元素的元组没有其他 trait：请改用结构体。
 
 ## 数组与区间
 
@@ -262,7 +262,7 @@ i32_array.len(); // 3，编译期已知
 (i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
-Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬空的视图从构造上就被排除了：
+Yo 中不存在指向堆的切片类型。底层缓冲区释放后可能悬垂的视图，从设计上就不存在：
 
 - **区间是借用的窗口。** 在 `Array(T, N)`、`ArrayList(T)` 或 `[T]` 上，
   `&xs(a..b)` 和 `&xs(a..=b)` 是指向同一批元素的 `&[T]`，借用自 `xs`：它存活期间
@@ -273,7 +273,7 @@ Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后�
   字符串字面量的区间是 `&(str, static)`。`String` 的区间、`s.as_str()` 与 `&s.*`
   都是借用该字符串的 `&str`。
 - **元素访问借出引用，从不交出裸指针** —— `xs.get(i)` 返回 `Option(&T)`，
-  引用存活期间列表被冻结（`xs.get(i).copied()` 拷出 `Copy` 元素，
+  引用存活期间列表被冻结（`xs.get(i).copied()` 复制出 `Copy` 元素，
   `xs.get(i).cloned()` 克隆其余元素，`Rc` 元素得到第二个句柄，容器增长后依然有效；
   写入用 `xs(i) = v`），见
   [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#元素访问与迭代)。
@@ -375,8 +375,8 @@ mut(arr2) := arr1; // arr2 是 arr1 的副本
 // 修改 arr2
 arr2(usize(0)) = i32(10);
 
-assert(arr1(usize(0)) == i32(1), "arr1 未改变");
-assert(arr2(usize(0)) == i32(10), "arr2 已修改");
+assert(arr1(usize(0)) == i32(1), "arr1 unchanged");
+assert(arr2(usize(0)) == i32(10), "arr2 modified");
 ```
 
 更多数组示例请参阅 `tests/array.test.yo`。
@@ -402,7 +402,7 @@ grow :: (fn(s : &mut Shape) -> unit)(
     .Rect(..) => ()
   )
 );
-// 只有一个变体：没有别的可持有，所以像结构体字段那样读写载荷。
+// 只有一个变体：不可能是别的变体，所以像结构体字段那样读写载荷。
 Point :: enum(At(x : i32, y : i32));
 
 main :: (fn() -> unit)({
@@ -545,7 +545,7 @@ UserId :: newtype(value : i32);
 
 ## 私有成员
 
-名称以 `_` 开头的结构体字段或 impl 方法是**私有的**，并由编译器强制执行。这样的成员只能在声明该类型（或该 impl）的模块以及该模块的**同目录兄弟模块**中读取、写入、调用、构造或解构。其余成员都是公开的。没有新的关键字：下划线约定*就是*可见性规则。
+名称以 `_` 开头的结构体字段或 impl 方法是**私有的**，并由编译器强制执行。这样的成员只能在声明该类型（或该 impl）的模块以及该模块的**同目录兄弟模块**中读取、写入、调用、构造或解构。其余成员都是公开的。没有专门的关键字：下划线约定*就是*可见性规则。
 
 ```yo
 // counter.yo
@@ -581,7 +581,7 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 
 由此推出的规则：
 
-- 含有任何私有字段的类型需要为外部调用者提供构造函数（`Counter.new`），外部代码只能通过方法读取这种类型。`{ ... }` 展开同样会被拒绝，`match` 模式中写出私有字段也一样，所以私有字段不会从中泄漏。
+- 含有任何私有字段的类型需要为外部调用方提供构造函数（`Counter.new`），外部代码只能通过方法读取这种类型。`{ ... }` 展开同样会被拒绝，`match` 模式中写出私有字段也一样，所以私有字段不会从中泄漏。
 - 要测试私有成员，把测试文件放在**模块旁边**（`counter.yo` 旁的 `counter.test.yo`）：兄弟模块可以访问它们，这正是 Rust 文件内 `#[cfg(test)] mod tests` 的对应形式；而放在其他目录的测试只能覆盖公开接口。`yo test <dir>` 会运行兄弟测试；普通构建把 `test(...)` 视为空操作。
 - 兄弟模块规则让目录成为一个单元：`std/sync/condvar.yo` 可以调用 `std/sync/mutex.yo` 声明的 `_raw_handle_ptr` 方法，而 `std/thread.yo` 不行。
 - 静态形式 `Counter._bump(c, i32(1))` 与实例调用受到完全相同的检查；泛型 `impl(generic(T), ...)` 提供的方法以该 impl 所在的模块为声明处。
@@ -631,11 +631,11 @@ export(Level);
 `StringBuilder.to_string`）。只读方法（`len`、`get`、`contains`、`iter` 等）
 接收 `self : &Self`。
 
-集合是值：副本需要显式的 `.clone()`，通过克隆写入只会改变克隆。规则如下：
+集合是值：复制要显式写 `.clone()`，写入克隆出的副本只会改变这个副本。由此得到以下规则：
 
 - **填充列表的辅助函数用 `&mut` 接收它：** `fill :: (fn(out :
   &mut ArrayList(i32)) -> unit)(...)`。普通的 `out : ArrayList(i32)` 参数会把列表
-  从调用者那里移走。
+  从调用方那里移走。
 - **通过位置写集合的元素：** `rows(i).push(x)`、`m(k).push(x)`，
   `for(&mut xs, x => x.push(...))`，或
   `match(rows.get_mut(i), .Some(l) => l.push(x), .None => ())`。按值的 `for`
@@ -644,7 +644,7 @@ export(Level);
   `l := match(m.remove(k), .Some(v) => v, .None => ArrayList(T).new());
   l.push(x); m.insert(k, l);`，或者先 `self.f.take()`，再 `self.f = .Some(l)`。
 - **两个持有者都要写入的列表是 `Rc(RefCell(ArrayList(T)))`**，通过
-  `b.*.with_mut(l => l.push(x))` 写入：单独的 `Rc` 载荷是只读的（E0919）。往调用者
+  `b.*.with_mut(l => l.push(x))` 写入：单独的 `Rc` 载荷是只读的（E0919）。往调用方
   保留的列表里记录内容的闭包，用 `{ &mut list }` 捕获来借用它。
 
 ### ArrayList
@@ -819,7 +819,7 @@ println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
 | `Vec<T>`、`vec![..]` | `ArrayList(T)`、`ArrayList(T).from([..])` | 数学中的向量大小固定，而这个类型会增长；std 中没有叫 `Vec` 的名字。 |
 | `VecDeque`、`BinaryHeap` | `Deque`、`PriorityQueue` | 使用抽象类型的名字，而不是某一种实现的名字。 |
 | `char` | `rune` | `char` 是 C 的 8 位类型，FFI 需要它。 |
-| `Path`、`PathBuf`、`AsRef<Path>` | 一个拥有所有权的 `Path`；路径参数是 `&P`，`P <: ToPath`（`std/path`），所以 `fs.read_to_string("a.toml", io)`、`(&name, io)` 与 `(&path, io)` 都可以 | 没有无大小的路径视图，所以转换会构造一个 `Path`（`to_path()`）。 |
+| `Path`、`PathBuf`、`AsRef<Path>` | 一个拥有所有权的 `Path`；路径参数是 `&P`，`P <: ToPath`（`std/path`），所以 `fs.read_to_string("a.toml", io)`、`(&name, io)` 与 `(&path, io)` 都可以 | 没有非定长的路径视图，所以转换会构造一个 `Path`（`to_path()`）。 |
 | `PartialEq`/`Eq`、`PartialOrd`/`Ord` | `Eq(T)`、`Ord(T)` | 浮点数带有全序的 `cmp`，因此不做拆分。需要全序的代码调用 `cmp`；比较运算符是类型自身的运算，在浮点数上是偏序。 |
 | `Not` | `LogicalNot` / `BitNot` | Rust 的一个运算符在 Yo 中是两个：`!` 是 `LogicalNot`，只用于 `bool`（数值判零写 `x == 0`）；`~` 是 `BitNot`。 |
 | `collect::<Vec<_>>()`、`parse::<i32>()`、`into()` | `it.collect(ArrayList(i32))`、`s.parse(i32)`、`x.into(i64)` | 类型是一个参数：Yo 不会根据结果类型推断。 |

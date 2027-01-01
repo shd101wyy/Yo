@@ -1,7 +1,7 @@
 # `Weak(T)`：不拥有值的句柄
 
-`Weak(T)` 指向某个 [`Rc(T)`](./SHARED_OWNERSHIP.md) 的单元，但不维持其中的值存活。数据结构用它指回自己的所有者：
-父节点通过 `Rc` 持有子节点，每个子节点通过 `Weak` 指向父节点，两者就不会永远互相维持存活。`ArcWeak(T)` 对
+`Weak(T)` 指向某个 [`Rc(T)`](./SHARED_OWNERSHIP.md) 的单元，但不会让其中的值保持存活。数据结构用它指回自己的所有者：
+父节点通过 `Rc` 持有子节点，每个子节点通过 `Weak` 指向父节点，两者就不会永远互相让对方存活。`ArcWeak(T)` 对
 [`Arc(T)`](./ARC.md) 起同样的作用。两者都在 prelude 中。
 
 ## 使用方法
@@ -16,11 +16,11 @@ main :: (fn() -> unit)({
   w := Rc.downgrade(&a);
   match(
     w.upgrade(),
-    .Some(b) => assert(b.* == i32(7), "b 是指向同一单元的新 Rc"),
-    .None => assert(false, "a 还活着")
+    .Some(b) => assert(b.* == i32(7), "b is a new Rc to the same cell"),
+    .None => assert(false, "a is alive")
   );
-  drop(a); // 最后一个 Rc：值被 drop
-  assert(w.upgrade().is_none(), "没有可以升级的值");
+  drop(a); // 最后一个 Rc：值被丢弃
+  assert(w.upgrade().is_none(), "nothing to upgrade to");
 });
 export(main);
 ```
@@ -65,18 +65,18 @@ main :: (fn() -> unit)({
     n.children.push(kid);
   });
   up := leaf.*.with(n => match(n.parent.upgrade(), .Some(p) => p.*.with(pn => pn.value), .None => i32(0)));
-  assert(up == i32(1), "叶子能到达它的父节点");
+  assert(up == i32(1), "the leaf reaches its parent");
   drop(root); // 指向根的唯一一个 Rc，所以根随之消失
-  assert(leaf.*.with(n => n.parent.upgrade().is_none()), "叶子的父节点不在了");
+  assert(leaf.*.with(n => n.parent.upgrade().is_none()), "and the leaf's parent is gone");
 });
 export(main);
 ```
 
 如果 `parent` 是 `Rc`，两个节点就会互相持有，谁也不会被释放。
 
-## 谁维持谁存活
+## 谁让谁保持存活
 
-- **最后一个 `Rc` 使值被 drop**，不论是否还有 `Weak`。值的 `Drop` 运行期间，`upgrade` 已经是 `.None`。
+- **最后一个 `Rc` 消失时值被丢弃**，不论是否还有 `Weak`。值的 `Drop` 运行期间，`upgrade` 已经是 `.None`。
 - **任一种类的最后一个句柄释放单元。** 比值活得更久的 `Weak` 使单元的字节保持分配，不论单元放在哪个分配器中。
 - **`Rc.try_unwrap`** 在还有 `Weak` 时也会成功，之后这些 `Weak` 升级得到 `.None`。
 - **`Rc.make_mut`** 会切断这些 `Weak`：值移到一个新单元（只有一个 `Rc` 时不需要克隆），它们之后升级得到 `.None`。
@@ -97,9 +97,9 @@ Tree :: struct(value : i32, first_child : Option(Box(Self)), next_sibling : Opti
 Watcher :: struct(value : i32, subject : Weak(RefCell(Self)));
 Graph :: struct(value : i32, peer : Option(Rc(RefCell(Self))));
 
-comptime_assert(Type.impls(Tree, Acyclic), "Box 只有一个所有者");
-comptime_assert(Type.impls(Watcher, Acyclic), "唯一的边是 Weak");
-comptime_assert(!Type.impls(Graph, Acyclic), "Rc 边可以闭合成环");
+comptime_assert(Type.impls(Tree, Acyclic), "a Box has one owner");
+comptime_assert(Type.impls(Watcher, Acyclic), "the only edge is a Weak");
+comptime_assert(!Type.impls(Graph, Acyclic), "an Rc edge can close a cycle");
 ```
 
 这个标记说的是类型，不是某一个值。上面的 `Node` 不是 `Acyclic`：它的类型并不阻止子节点的边指向祖先。
@@ -109,7 +109,7 @@ comptime_assert(!Type.impls(Graph, Acyclic), "Rc 边可以闭合成环");
 ## `ArcWeak(T)`：线程安全的形式
 
 `Arc.downgrade(&h)` 创建 `ArcWeak(T)`。它的调用与 `Weak(T)` 相同，`upgrade` 得到的是 `Arc(T)`。它的计数是原子的：
-`upgrade` 绝不会复活另一个线程正在 drop 的值。它是 `Send` 和 `Sync`，所以可以移入线程：
+`upgrade` 绝不会复活另一个线程正在丢弃的值。它是 `Send` 和 `Sync`，所以可以移入线程：
 
 ```yo
 { assert } :: import("std/assert");
@@ -119,7 +119,7 @@ main :: (fn() -> unit)({
   a := Arc.new(i32(7));
   w := Arc.downgrade(&a);
   t := Thread(i32).spawn({ w }(io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
-  assert(t.join() == i32(7), "线程运行期间 a 一直存活");
+  assert(t.join() == i32(7), "a is alive while the thread runs");
 });
 export(main);
 ```

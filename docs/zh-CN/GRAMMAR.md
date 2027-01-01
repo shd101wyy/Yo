@@ -103,7 +103,7 @@ EscapeSequence ::= '\\' AnyChar
 ;;   \n \t \r \\ \" \' \0 \b \f \v
 ;;   \uXXXX        —— 恰好四个十六进制数字
 ;;   \u{X..XXXXXX} —— 一到六个十六进制数字；最大码点是 10FFFF，拒绝代理区
-;;   \uXXXX 高代理紧跟 \uXXXX 低代理会合并为一个星面码点（JSON 规则）
+;;   \uXXXX 高代理紧跟 \uXXXX 低代理会合并为一个辅助平面码点（JSON 规则）
 
 ;; 模板字符串（反引号）— 多行字面量。可以跨行，`${expr}` 插值一个 Yo
 ;; 表达式（跟踪嵌套花括号；插值文本由子解析器解析）。模板由词法分析器
@@ -115,7 +115,7 @@ TemplateString ::= '`' TemplateChar* '`'
 ;; Interpolation ::= '${' Expression '}'
 ;;                | '${' Expression ':' FormatSpec '}'
 ;; FormatSpec    ::= 一个或多个 [0-9A-Za-z] 或 . < > ^ + - # * _ = ~ ?
-;; （不含空格、括号或引号 —— 这样 spec 回溯永远不会越出插值）。
+;; （不含空格、括号或引号 —— 这样读取 spec 时绝不会越出插值）。
 ;; `${expr:spec}` 在模板 formatter 的 `spec_begin("<spec>")` 与 `spec_end`
 ;; 之间用 `fmt` 写入 `expr`；以 `?` 结尾的 spec 用 `debug_fmt` 写入，
 ;; 并使用 `?` 之前的 spec。
@@ -169,7 +169,7 @@ TableOperator ::= ;; 三字符（最先匹配）
 
 ;; 保留运算符 — 可被词法分析但永远不能被绑定或重载：
 ;; '=' ':=' '::' ':' '=>' '->' '<:' '?=' '&&' '||' '..' '..=' '...' '==>'
-;; （'==>' 是 ghost 专属蕴含：仅用于契约子句 / ghost 绑定）
+;; （'==>' 是只用于幽灵代码的蕴含：仅限契约子句 / 幽灵绑定）
 
 ;; 不存在反引号中缀形式：反引号总是开启模板字符串，
 ;; 因此 `a `add` b` 是语法错误。
@@ -179,9 +179,9 @@ TableOperator ::= ;; 三字符（最先匹配）
 
 绑定不能使用编译器在查看任何绑定之前就解析的名字。每种绑定位置都会检查：`::`、`:=`、带类型的 `(x : T) = v`、参数（包括闭包参数）、闭包捕获项、带标签的返回值、模式绑定、解构绑定以及导入重命名。这样的绑定是错误 E0407，其帮助信息会指出该词并建议改名（`law_`）；当文件中能找到全部用法时，`yo fix` 会重命名该绑定及其所有用法。保留名包括：
 
-- 每个按名字调用的内建：`consume`、`try`、`the`、`size_of`、`type_of`、`requires`、`ensures`、`old`、`law`、`ghost`、`forall`、`begin`、`tuple`、`array`、`struct`、`enum`、`trait`、`impl`、`import`、`match`、`cond`、`while`、`derive` 等（见 `yo explain E0407`），以及调用头 `if`、`for`、`return`、`break`、`continue` 和 `clone`；
-- 内建类型名：`i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` `f32` `f64` `usize` `isize` `bool` `str` `unit` `never` `Type` `Trait` `Origin` `comptime_int` `comptime_str` `comptime_float`；
-- `mut`，以及为验证内建保留的词 `logic` 和 `lemma`；
+- 每个按名字调用的内置：`consume`、`try`、`the`、`size_of`、`type_of`、`requires`、`ensures`、`old`、`law`、`ghost`、`forall`、`begin`、`tuple`、`array`、`struct`、`enum`、`trait`、`impl`、`import`、`match`、`cond`、`while`、`derive` 等（见 `yo explain E0407`），以及调用头 `if`、`for`、`return`、`break`、`continue` 和 `clone`；
+- 内置类型名：`i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` `f32` `f64` `usize` `isize` `bool` `str` `unit` `never` `Type` `Trait` `Origin` `comptime_int` `comptime_str` `comptime_float`；
+- `mut`，以及为验证内置保留的词 `logic` 和 `lemma`；
 - 所有以 `__yo_` 开头的名字，即编译器的命名空间。
 
 C 互操作类型名（`int`、`char`、`short`、`long`、`void` 等）不是保留名：同名绑定会遮蔽该类型。只在某个位置才是关键字的词（`fn`、`generic`、`where`、`comptime`、`using`、`thread_local`、`export` 等）、`assert`、`exists` 和 `panic` 都是普通名字。结构体字段、方法和具名参数可以使用任何名字：`p.law` 和 `P(law : 1)` 都不是绑定。
@@ -234,7 +234,7 @@ Binder ::= Identifier | 'mut' '(' Identifier ')' | Identifier ':' Pattern | '&' 
 ;; `.{}` 是空记录，即零字段结构体的“值”；`{}` 和 `()` 是 unit。
 
 ;; 点表达式
-;; 前导点用于枚举变体或标签联合
+;; 前导点用于枚举变体或带标签的联合体
 ;; 示例：.Some(value) 或 .Ok
 DotExpression ::= '.' PrimaryExpression
 ```
@@ -265,8 +265,8 @@ ArgumentList ::= [Expression (',' Expression)*]
 
 ## 函数签名与参数修饰符
 
-参数是 `label : Type`。标签可选地被修饰符调用 `comptime`
-包裹，类型可选地带一个借用符号前缀 `&` 或 `&mut`：
+参数写作 `label : Type`。标签外面可以套上修饰符调用 `comptime`，
+类型前面可以加借用符号 `&` 或 `&mut`：
 
 ```abnf
 Parameter ::= ParameterLabel ':' ParameterType
@@ -279,8 +279,8 @@ ParameterType ::=
   | '&mut' Type                 ;; 对调用方位置的独占借用（写入落在那里）
 ```
 
-`&mut` 是一个记号。同一个 `ParameterType` 也用于接收者（`self : &Self`、
-`self : &mut Self`）、编译期参数（`comptime(x) : &T`）、带注解的闭包参数
+`&mut` 是一个 token。同一个 `ParameterType` 也用于接收者（`self : &Self`、
+`self : &mut Self`）、编译期参数（`comptime(x) : &T`）、带标注的闭包参数
 （`(v : &T) => ...`），以及带标签的 `Fn(...)` / `fn(...)` 槽位，包括在
 `Impl(...)` 和 `Dyn(...)` 之内（`Fn(v : &T) -> R`）。函数类型的槽位总是需要
 标签：不接受 `Fn(&T)`。
@@ -319,21 +319,21 @@ BorrowedFor ::= 'for' '(' BorrowPlace ',' ClosureLiteral ')' ;; for(&mut xs, x =
 
 `&` 与 `&mut` 的位置规则：
 
-- 在槽位中它们是**模式**：作为参数类型和局部借用位置的前缀。在类型单独出现的
+- 在槽位中它们是**传递方式**（mode），写在参数类型或局部借用的位置之前。在类型单独出现的
   地方（`T :: &i32`、`Option(&T)`、结构体字段 `f : &T`），它们构成
   **引用类型**；`&(&T)` 是指向引用的引用，在槽位中写作 `& &T`，对引用绑定 `r`
   写的 `&r` 就是这种类型。结构体、枚举、元组、数组或 `ArrayList` 可以持有引用；以引用为元素的
   其他集合或计数句柄（`HashMap(K, &T)`、`Rc(&T)`）是错误。
-- 双参数形式 `&(T, p)` / `&mut(T, p)` 是**带 origin 的引用**：
-  作为参数类型时，`x : &(T, p)` 就是 origin 为 `p` 的 `x : &T`，其中 `p` 是用
-  `generic(p : Origin)` 声明的 origin 参数，或它们的并集 `(p, q)`。第二个参数按其
-  种类解读：那里出现类型是错误（指向元组的引用是 `&Tuple(A, B)`）。作为投影的
-  结果类型时，`-> &(T, o)` 写出结果借自的 origin：origin 参数、引用参数的位置
+- 双参数形式 `&(T, p)` / `&mut(T, p)` 是**写明来源的引用**：
+  作为参数类型时，`x : &(T, p)` 就是来源为 `p` 的 `x : &T`，其中 `p` 是用
+  `generic(p : Origin)` 声明的来源参数，或它们的并集 `(p, q)`。第二个参数按其
+  种类解读：那里写类型是错误（指向元组的引用是 `&Tuple(A, B)`）。作为投影的
+  结果类型时，`-> &(T, o)` 写出结果借自哪个来源：来源参数、引用参数的位置
   （`-> &(T, xs)`）或它们的并集；那里写按值参数是 E0912。在值位置，
   `&(a, b)` 仍是 `a & b` 的运算符调用形式。
 - 在**返回类型位置**（`-> &T`、`-> &mut T`、`-> (name : &mut T)`）它们声明一个
-  **投影**：函数体产出用结果符号书写的位置（`&self.a`、
-  `&mut self.rows(i)`），或引用绑定（`x : &T` 的 `x`；结果是引用位置），其根是函数的某个借用参数。投影通过下标（`x(i)`）
+  **投影**：函数体给出一个带结果符号的位置（`&self.a`、
+  `&mut self.rows(i)`），或引用绑定（`x : &T` 的 `x`；结果是引用槽位），其根是函数的某个借用参数。投影通过下标（`x(i)`）
   到达，也可以直接调用（`t.index(i)`），其结果就是那个位置：可作操作数、接收者、
   借用实参、局部借用（`r := t.index(i)`），`&mut` 投影的结果还可作 `=` 的左边
   （[TRAITS.md](./TRAITS.md#投影)）。
@@ -438,5 +438,5 @@ Separator ::= ',' | ';'
    - 没有冒号的标识符把名字同时用作键和值
 
 3. **前导点**：
-   - `.Something` 是枚举变体或标签联合的简写
+   - `.Something` 是枚举变体或带标签的联合体的简写
    - 可带可不带参数：`.Ok(value)` 或 `.None`

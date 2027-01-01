@@ -7,9 +7,9 @@
 
 ## 函数声明
 
-函数使用 `::` 运算符进行编译期定义，或使用 `:=` 作为运行时值。
+函数用 `::` 运算符声明为编译期定义，或用 `:=` 声明为运行时值。
 
-模块级的 `::` 定义、`impl(...)` 注册与 `derive(T, ...)` 语句与顺序无关：函数可以调用文件中稍后定义的函数、以自己的名字递归、或使用 `impl` 或 `derive` 位于其下方的方法。import、pragma 与运行期全局变量仍保持源码顺序。参见[定义顺序](./MODULES.md#定义顺序)。
+模块级的 `::` 定义、`impl(...)` 注册与 `derive(T, ...)` 语句的先后顺序无关紧要：函数可以调用文件中稍后定义的函数、以自己的名字递归、或使用 `impl` 或 `derive` 位于其下方的方法。import、pragma 与运行时全局变量仍保持源码顺序。参见[定义顺序](./MODULES.md#定义顺序)。
 
 ```yo
 // 带显式类型的函数声明
@@ -70,7 +70,7 @@ total :: (fn(c : &Counter, more : &i32) -> i32)(c.n + more.*);
 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#函数与参数)。
 
 **模式是函数类型的一部分。** `fn(x : &mut i32) -> unit`、`fn(x : &i32) -> unit` 和 `fn(x : i32) -> unit` 是三种类型，
-函数值只能放进模式相同的位置：带类型的名字、实参、字段、结果或 `dyn(...)`。闭包字面量采用它所在位置的模式。
+函数值只能放进模式相同的槽位：带类型的名字、实参、字段、结果或 `dyn(...)`。闭包字面量采用它所在槽位的模式。
 函数类型中的每个参数都有标签：写 `Fn(v : &T) -> R`，不写 `Fn(&T)`。
 
 ```yo
@@ -190,7 +190,7 @@ create_user(name : `Bob`, age : i32(30)); // 显式指定 age
 
 ```yo ignore
 (n : i32) ?= i32(18)                    // ✅ 字面量
-(alloc : Option(Allocator)) ?= .None    // ✅ 无负载的变体：只有标签，是常量
+(alloc : Option(Allocator)) ?= .None    // ✅ 无载荷的变体：只有标签，是常量
 (alloc : Allocator) ?= Allocator.global() // ❌ 含有全局变量的地址，链接时才确定
 (x : i32) ?= seven()                    // ❌ 需要一次调用：在定义处报错 E1105
 ```
@@ -252,9 +252,9 @@ check_positive :: (fn(n : i32, (loc : SourceLocation) ?= caller_location()) -> u
 );
 ```
 
-位置是普通的运行时参数，因此泛型辅助函数不会按调用点特化。通过函数值、`Fn` 参数或 `Dyn` 的调用要显式传入该参数，因为函数类型不携带默认值。在其他任何位置（函数体、常量、`comptime` 参数的默认值、包裹它的默认值）使用 `caller_location()` 都是错误 E1108。
+位置是普通的运行时参数，因此泛型辅助函数不会按调用处特化。通过函数值、`Fn` 参数或 `Dyn` 的调用要显式传入该参数，因为函数类型不携带默认值。在其他任何位置（函数体、常量、`comptime` 参数的默认值、包裹它的默认值）使用 `caller_location()` 都是错误 E1108。
 
-标准库的 `panic`、`assert` 系列以及 `Option`/`Result` 的 `unwrap`/`expect` 接受的正是这个参数，因此它们的失败指向你的调用点；你自己的辅助函数把自己的 `loc` 传下去，即可同样报告它的调用方。
+标准库的 `panic`、`assert` 系列以及 `Option`/`Result` 的 `unwrap`/`expect` 接受的正是这个参数，因此它们的失败指向你的调用处；你自己的辅助函数把自己的 `loc` 传下去，即可同样报告它的调用方。
 
 ## 泛型函数
 
@@ -300,9 +300,9 @@ add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output :: T))) -> 
 `duck(T)` 子句与 `where(...)` 写在一起，每个类型参数写一个：函数体对它所指参数的使用改为在每次实例化时
 检查；该参数的 `where` 约束仍然适用。函数签名、类型构造器签名和 `impl`
 头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。它所指的必须是该签名声明的类型参数：
-`generic(...)` 中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字、空的
+`generic(...)` 中的类型参数或 `comptime(T) : Type` 参数。值参数、值或来源参数、未声明的名字、空的
 `duck()` 以及 trait 成员的 `Self` 都报 E0629。`duck` 具有传染性：在定义处检查的函数体不能把自己的类型
-变量传给被调用方的 `duck` 参数（E0634）；调用方要为该变量写上自己的 `duck(...)`。以 `duck` 参数为接收者的
+变量传给被调用方的 `duck` 参数（E0634）；调用方要为该变量写上自己的 `duck(...)`。针对 `duck` 参数的
 blanket impl（`impl(generic(U : Type), duck(U), U, ...)`）不向在定义处检查的函数体提供任何东西：这样的函数体要把
 该 impl 的 trait 声明为约束（`where(T <: Tr)`），若是固有成员，则为它的类型变量写上自己的 `duck(...)`。
 
@@ -409,7 +409,7 @@ g :: _len; // OK：`g` 就是这个泛型函数本身
 每个实例化只特化一次，在已处于进行中的实例化上的递归调用会复用它。在不断增长的实例化上递归的函数（在 `N` 上的 `up` 调用 `up(generic(N + 1), …)`，或在 `T` 上的 `grow` 调用
 `grow(Option(T).Some(v))`）永远到不了进行中的实例化，因此同一函数嵌套特化 128 层后，这次调用就是 E1106，并指出第一个和当前的实例化。该计数按函数统计，包括相互递归，且没有选项可以调整。请在同一个 `T` 上递归，把增长的部分擦除到 `Box(Dyn(Tr))` 之后，或者把很深的计数改为运行时参数。
 
-只涉及编译期值（`generic` 绑定、`comptime` 参数、`::` 常量）的 `requires` 子句在编译调用时判定：结果为 `false` 时拒绝该调用（E1109），为 `true` 时实例中不留任何运行期检查。涉及运行期参数的子句在入口处检查。
+只涉及编译期值（`generic` 参数、`comptime` 参数、`::` 常量）的 `requires` 子句在编译调用时判定：结果为 `false` 时拒绝该调用（E1109），为 `true` 时实例中不留任何运行时检查。涉及运行时参数的子句在入口处检查。
 
 ```yo
 second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));
@@ -447,7 +447,7 @@ compare_and_add :: (
 ```
 
 约束中的关联类型绑定会绑定泛型参数：下面的 `A` 由实参的 `Iterator` impl 确定，函数体可以使用它，
-也可以在该参数上调用 blanket 组合子（`fold`、`map`、`collect` 等）。约束可以提到它所约束的参数本身
+也可以在该参数上调用以 blanket impl 提供的组合子（`fold`、`map`、`collect` 等）。约束可以提到它所约束的参数本身
 （`A <: Add(A)`），这个约束会在 `A` 绑定之后检查：
 
 ```yo
@@ -540,17 +540,17 @@ d := p.distance_from_origin(); // 5.0
 - 同一步中，固有方法优先于 trait 的方法。同一步中有两个 trait 方法是 E0616：请写明 trait，`(C <: Tr).m(c)`。
 - 在泛型函数体中，类型为 `T` 的值只有 `T` 的约束所提供的方法，不管调用时的类型还有什么。
 - **impl 的类型可以是引用。** `impl(C, Tr(...))`、`impl(&C, Tr(...))` 与 `impl(&mut C, Tr(...))` 是三个 impl，
-  第二个中的 `Self` 是 `&C`。`&C` 上的 impl 与覆盖它的通用 impl 并存是 E0612。
+  第二个中的 `Self` 是 `&C`。`&C` 上的 impl 与覆盖它的 blanket impl 并存是 E0612。
 - **两个引用按所指的值比较。** `T` 有 `Eq`、`Ord`、`Hash` 时，prelude 也把它们给 `&T`，`std/fmt` 对 `Display` 与 `Debug`
   同样处理。所以 `ra == rb` 与 `ra < rb` 可以用在两个引用上；引用与值不能直接比较（`ra == c` 是 E0926），应写作 `ra.* == c`。
 
 ### 通过类型调用方法
 
-方法也可以在它的类型上调用，此时接收者作为第一个实参：`Point.distance_from_origin(p)` 就是 `p.distance_from_origin()`。泛型类型也可以这样调用，既可以写出类型实参（`Rc(i32).clone(b)`），也可以省略（`Rc.clone(b)`）。省略时，类型实参从第一个实参推断，而它本身必须是该类型构造器的一个实例，就像 Rust 推断 `Rc::clone(&w)` 的 `T` 一样。这对任何泛型 struct 或 enum 都适用，不限于 prelude 的包装类型。
+方法也可以在它的类型上调用，此时接收者作为第一个实参：`Point.distance_from_origin(p)` 就是 `p.distance_from_origin()`。泛型类型也可以这样调用，既可以写出类型实参（`Rc(i32).clone(b)`），也可以省略（`Rc.clone(b)`）。省略时，类型实参从第一个实参推断，而它本身必须是该类型构造器的一个实例，就像 Rust 推断 `Rc::clone(&w)` 的 `T` 一样。这对任何泛型结构体或枚举都适用，不限于 prelude 的包装类型。
 
 静态方法（第一个参数不是 `Self` 的方法）则从它的实参推断：凡是参数的声明类型提到了 impl 的类型参数的实参，都会绑定它们，所以 `Pair.make(i32(1), true)` 就是 `Pair(i32, bool).make(i32(1), true)`，`Rc.new(x)` 就是 `Rc(X).new(x)`。嵌套也可以（参数 `xs : ArrayList(T)` 收到 `ArrayList(String)` 时绑定 `T := String`），字面量绑定它的默认类型（`Rc.new(42)` 是 `Rc(i32)`）。闭包字面量、枚举简写 `.X`、`dyn(...)` 值和取默认值的实参不绑定任何东西，调用结果被期望的类型也从不提供它们：`Rc.new(.None)`、没有实参的调用（`ArrayList.new()`）以及没有实参提到的类型参数都会报 E0613，其帮助信息是写出类型实参（`Rc(Option(i32)).new(.None)`）。两个实参把同一个参数绑定到不同类型会报 E0601，实参同时适配两个 impl 会报有歧义的 E0613。对于第一个参数是 `Self` 的方法（`self : &Self`、`lhs : &Self`），第一个实参不是该构造器的实例会报 E0613，错误信息会给出该实参的类型。
 
-接收者可以像其他实参一样带标签（`Pair.first(self : p)`），构造器也可以带模块限定（`m.Pair.first(p)`）。匹配依据的是构造器的身份，所以函数体应用了另一个构造器的构造器是一个独立的构造器：对于别名 `IntPair :: (fn(comptime(B) : Type) -> comptime(Type))(Pair(i32, B))` 或偏应用 `Pair(i32, _)`，以 `IntPair(u8)` 构造的值是 `Pair(i32, u8)`，`Pair.first(q)` 和 `IntPair(u8).first(q)` 都接受它，而 `IntPair.first(q)` 会报 E0613。
+接收者可以像其他实参一样带标签（`Pair.first(self : p)`），构造器也可以带模块限定（`m.Pair.first(p)`）。匹配依据的是构造器的身份，所以一个构造器即使在函数体中应用了另一个构造器，它自己仍是独立的构造器：对于别名 `IntPair :: (fn(comptime(B) : Type) -> comptime(Type))(Pair(i32, B))` 或偏应用 `Pair(i32, _)`，以 `IntPair(u8)` 构造的值是 `Pair(i32, u8)`，`Pair.first(q)` 和 `IntPair(u8).first(q)` 都接受它，而 `IntPair.first(q)` 会报 E0613。
 
 ```yo
 Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
@@ -603,16 +603,16 @@ export(main);
 ## 局部定义
 
 在另一个函数体内定义的函数 `name :: (fn(...) -> R)(body)` 是编译期条目：一个没有
-环境的 C 函数，无论用 `::` 还是 `:=` 绑定。它的函数体能看到模块级名字、外层作用域
-的编译期名字（`comptime` 参数、`generic(...)` 绑定、更早的局部 `::` 常量或类型）以及
-它自己的参数。它不捕获外层函数的运行期参数和局部变量：读取或写入其中任何一个都是
+环境的函数，无论用 `::` 还是 `:=` 绑定。它的函数体能看到模块级名字、外层作用域
+的编译期名字（`comptime` 参数、`generic(...)` 参数、更早的局部 `::` 常量或类型）以及
+它自己的参数。它不捕获外层函数的运行时参数和局部变量：读取或写入其中任何一个都是
 E0408，即使存在同名的模块级绑定也是如此。请把值作为参数传入，或写一个按值捕获的
 闭包：`f := Impl(Fn(...) -> R)(body)`。
 
 ```yo
 scale_then_add :: (fn(comptime(n) : i32, k : i32) -> i32)({
   times_n :: (fn(x : i32) -> i32)(x * n); // `n` 是编译期名字：可见
-  add_k := Impl(Fn(x : i32) -> i32)(x + k); // `k` 是运行期名字：由闭包捕获
+  add_k := Impl(Fn(x : i32) -> i32)(x + k); // `k` 是运行时名字：由闭包捕获
   add_k(times_n(k))
 });
 ```
@@ -658,7 +658,7 @@ lambda 中，`recur` 指代该 lambda，而不是外层函数。`recur` 是一�
 Yo 不保证对 `recur` 或任何调用做尾调用消除，因此很深的递归可能耗尽栈，
 必须在常数栈空间中运行的循环应写成 `while`。在闭包中，`recur` 以相同的捕获调用闭包自身，因此 `FnMut(...)`
 闭包的状态由每一层共享。带捕获列表、类型为 `FnOnce(...)` 的闭包不能使用
-`recur`（E0913）：它唯一的一次调用会消耗它并拥有其捕获。
+`recur`（E0913）：它唯一的一次调用会消耗它，并取得其捕获的所有权。
 
 ```yo
 (fn(x : u32, acc : u32) -> u32)(

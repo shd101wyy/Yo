@@ -14,11 +14,11 @@ info2 :: Type.get_info(Point);
 comptime_assert(info2.is_struct(), "Point is a struct");
 ```
 
-`Type.get_info(T)` 返回 `comptime(TypeInfo)` 值。所有操作都是编译时的——没有运行时开销。
+`Type.get_info(T)` 返回 `comptime(TypeInfo)` 值。所有操作都是编译期的——没有运行时开销。
 
 ## TypeInfo 枚举
 
-`TypeInfo` 是一个编译时枚举，包含无字段变体和复合变体：
+`TypeInfo` 是一个编译期枚举，包含无字段变体和复合变体：
 
 ```yo
 TypeInfo :: enum(
@@ -68,7 +68,7 @@ TypeInfo :: enum(
     negative_traits : ComptimeList(TraitInfo),
     resolved_type : Type
   ),
-  // === 仅编译时 ===
+  // === 仅编译期 ===
   ComptimeInt,
   ComptimeFloat,
   ComptimeStr,
@@ -229,7 +229,7 @@ StructKind :: enum(Struct, Object, AtomicObject, NewType);
 
 ### FunctionInfo
 
-丰富的函数类型元数据：
+函数类型的完整元数据：
 
 ```yo
 FunctionInfo :: struct(
@@ -310,9 +310,9 @@ TraitKind :: enum(
 );
 ```
 
-## 匹配分发
+## 用 `match` 分派
 
-使用 `match` 对 `TypeInfo` 进行编译时类型分发：
+使用 `match` 对 `TypeInfo` 进行编译期类型分派：
 
 ```yo
 describe :: (fn(comptime(T) : Type) -> comptime(comptime_str))(
@@ -333,7 +333,7 @@ comptime_assert(describe(Point) == "struct type", "Point description");
 
 ## Type 方法
 
-`Type` 类型提供用于编译时类型分析的静态方法：
+`Type` 类型提供用于编译期类型分析的静态方法：
 
 | 方法                              | 描述                                            |
 | --------------------------------- | ----------------------------------------------- |
@@ -366,11 +366,11 @@ count_of :: (fn(comptime(T) : Type, comptime(F) : Type) -> comptime(usize))({
 });
 
 Pixel :: struct(r : u8, g : u8, b : u8, depth : f32);
-comptime_assert(count_of(Pixel, u8) == usize(3), "r、g 和 b");
-comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "最后一个字段");
+comptime_assert(count_of(Pixel, u8) == usize(3), "r, g and b");
+comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "the last field");
 ```
 
-### 类型相等 vs 类型兼容
+### 类型相等与类型兼容
 
 ```yo
 // Type.eq — 精确匹配，名义类型
@@ -404,7 +404,7 @@ comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into 
 
 ## 形状形式（Shape Forms）
 
-七个内建形式遍历一个值的字段和变体，前提是在写下形式的地方该值的类型已知。它们让你自己编写的 trait 对每个类型都只用一个函数体：类型的 `impl` 指定一个辅助函数，形式对每个字段调用它一次。
+七个内置形式遍历一个值的字段和变体，前提是在写下形式的地方该值的类型已知。它们让你自己编写的 trait 对每个类型都只用一个函数体：类型的 `impl` 指定一个辅助函数，形式对每个字段调用它一次。
 
 | 形式 | 值 |
 | --- | --- |
@@ -491,22 +491,22 @@ Pair :: struct(a : i64, b : i64);
 
 main :: (fn() -> unit)({
   p := Point(x : i32(1), label : String.from("p"));
-  assert(p.clone() == p, "克隆与原值相等");
+  assert(p.clone() == p, "a clone is equal");
   d := Point.default();
-  assert((d.x == i32(0)) && (d.label == ``), "每个字段取其自身的默认值");
-  assert(Shape.Seg(a : i32(1), b : i32(2)) == Shape.Seg(a : i32(1), b : i32(2)), "同一变体：比较载荷");
-  assert(!(Shape.Dot == Shape.Seg(a : i32(1), b : i32(2))), "两个变体：mismatch 的值");
+  assert((d.x == i32(0)) && (d.label == ``), "each field's own default");
+  assert(Shape.Seg(a : i32(1), b : i32(2)) == Shape.Seg(a : i32(1), b : i32(2)), "one variant: the payloads");
+  assert(!(Shape.Dot == Shape.Seg(a : i32(1), b : i32(2))), "two variants: the mismatch value");
   mut(c) := Cursor(items : Array(i32, 2)(7, 8), at : usize(0));
   r := Type.try_build(Pair, &mut c, take_field);
-  assert(match(r, .Ok(v) => ((v.a == i64(7)) && (v.b == i64(8))), .Err(_) => false), "两个字段都已读取");
+  assert(match(r, .Ok(v) => ((v.a == i64(7)) && (v.b == i64(8))), .Err(_) => false), "both fields read");
   r2 := Type.try_build(Pair, &mut c, take_field);
-  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `a`)), "第一个失败");
+  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `a`)), "the first failure");
 });
 export(main);
 ```
 
 - `Type.fold_fields2` 读取同一类型的两个借出值（类型不同报 E0636），以字段名和两个字段调用辅助函数。第五个操作数 `mismatch` 是两个值为枚举的不同变体时折叠的值，并且只在那时求值：`init` 与 `mismatch` 恰好有一个被求值。结构体没有可以不同的变体：它的 `mismatch` 仍会作为折叠不走的那个分支被检查为折叠类型的值（它可以引用 `init` 移走的值），但不为它生成代码，因此它会移走的值仍归调用方所有。对枚举，`Ord` 的 `cmp` 把它写成 `cond((Type.variant_index(lhs) < Type.variant_index(rhs)) => Ordering.Less, true => Ordering.Greater)`。对结构体则传入 `Ordering.Equal`：在结构体上用 `Type.variant_index` 报 E0636。
-- `Type.map_fields`、`Type.build` 和 `Type.try_build` 把 `ctx` 传给每次辅助函数调用。它在第一次调用之前求值一次（字段为空的类型也是如此），并且是 `unit`、`Copy` 值或引用（`&c` 或 `&mut c`）：其他值报 E0636。绑定或字段持有的 `&mut` 引用（例如参数 `c : &mut C`）会被重借用，与把它传给 `&mut` 参数时一样，因此该绑定在形式之后仍可使用。`Clone` 或 `Default` 的 impl 传入 `()`。
+- `Type.map_fields`、`Type.build` 和 `Type.try_build` 把 `ctx` 传给每次辅助函数调用。它在第一次调用之前求值一次（字段为空的类型也是如此），并且是 `unit`、`Copy` 值或引用（`&c` 或 `&mut c`）：其他值报 E0636。绑定或字段持有的 `&mut` 引用（例如参数 `c : &mut C`）会被重新借用，与把它传给 `&mut` 参数时一样，因此该绑定在形式之后仍可使用。`Clone` 或 `Default` 的 impl 传入 `()`。
 - `Type.map_fields` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, field : &F, where(F <: Tr)) -> F)`。结果的类型与 `x` 相同，对枚举则是 `x` 的变体。
 - `Type.build` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, where(F <: Tr)) -> F)`，每次调用的 `F` 就是它所填充字段的类型。`T` 是结构体：枚举报 E0636，因为它没有唯一可构造的变体。
 - `Type.build` 与 `Type.try_build` 的辅助函数以 `F` 作为**第一个**类型参数。`F` 只出现在辅助函数的结果类型中，无从推断：形式按位置传入它，`helper(generic(<字段的类型>), ctx, "a")`。其余类型参数（上下文的类型）跟在 `F` 之后，由推断得出。折叠形式和 `Type.map_fields` 从它们传入的字段引用推断 `F`，因此其辅助函数的类型参数顺序不限（`Hash` 的折叠辅助函数是 `generic(H : Type, F : Type)`）。

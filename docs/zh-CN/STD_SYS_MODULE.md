@@ -39,7 +39,7 @@ dir :: import("std/sys/dir");
 | `tty` | `tty_init`、`tty_set_mode`、`tty_reset`、`tty_winsize`、`isatty` | 否 |
 | `clock`、`sysinfo`、`fcntl` | `clock_gettime`；`uname`、`gethostname`；`getfl`、`setfl`、`getfd`、`setfd` | 否 |
 | `constants`、`socket`、`statx` | `O_*`、`S_*`、`AT_*`、`DT_*`；`AF_*`、`SOCK_*`、`SO_*`；`Statx`，即文件元数据的各个字段 | |
-| `errors` | `IoError`：作为值的错误码 | |
+| `errors` | `IoError`：作为值的错误号 | |
 | `externs` | 运行时自己的函数；不供程序使用 | |
 
 `yo context std/sys/file` 会打印一个模块的签名。
@@ -47,7 +47,7 @@ dir :: import("std/sys/dir");
 ## 调用方式
 
 需要等待的函数返回 future，并以 `Io` 作为最后一个参数。与所有 future 一样，在被 await 之前它什么也不做。结果是一个
-`i32`：成功时是非负的值，失败时是**取负的错误码**。`IoError.check(r)` 把它变成 `Result(i32, IoError)`：
+`i32`：成功时是非负的值，失败时是**取负的错误号**。`IoError.check(r)` 把它变成 `Result(i32, IoError)`：
 
 ```yo
 { println } :: import("std/fmt");
@@ -79,7 +79,7 @@ export(main);
 ```
 
 - 缓冲区和名字都是裸指针，所以这样的调用写在 `unsafe(...)` 里。在操作结束之前，缓冲区必须一直存在，并且不能移动。
-- `OwnedFd` 在被释放时关闭它的描述符，任务在 `await` 处被中止时也一样。`o.take()` 把描述符交出去。
+- `OwnedFd` 在被丢弃时关闭它的描述符，任务在 `await` 处被中止时也一样。`o.take()` 把描述符交出去。
 - 不在事件循环上等待的函数，运行时会阻塞线程。多数很短；不带 `LOCK_NB` 的 `flock` 和对大文件的 `copyfile` 则不然。
 - 用描述符所属模块的 `close` 关闭它，不要用 `std/libc` 的：事件循环必须知道这个描述符已经不在了。
 
@@ -121,7 +121,7 @@ export(main);
 ### Windows：完成端口
 
 `recv`、`send`、`recvfrom`、`sendto`、`accept` 以及文件读写是重叠操作，由系统在后台完成。打开和关闭文件，以及针对名字的操作，立即完成。Winsock
-的错误会转换成与其他系统相同的错误码，所以 `IoError` 给它们同样的名字（`AddressInUse`、`WouldBlock`……）。
+的错误会转换成与其他系统相同的错误号，所以 `IoError` 给它们同样的名字（`AddressInUse`、`WouldBlock`……）。
 
 ## 操作的保证
 

@@ -68,7 +68,7 @@ export(main);
 从未被 await 或 spawn 的 future 永远不会运行。把它单独写成一条语句（`later(i32(1), i64(5), io);`）是
 E0617。`io.spawn(f);` 则没有问题：句柄被丢弃后，任务继续运行。
 
-`main` 返回时程序结束。仍在等待的任务会被取消，它们的局部变量被释放，任务体不再继续。必须完成的工作，请等待它的句柄。
+`main` 返回时程序结束。仍在等待的任务会被取消，它们的局部变量被丢弃，任务体不再继续。必须完成的工作，请等待它的句柄。
 （`Thread` 不同：它会先做完自己启动的任务。）
 
 ### 任务捕获什么
@@ -170,8 +170,8 @@ export(main);
 - 在任务内部，用 `io.await(h.join(io))` 等待句柄，不要用 `h.await()`。
 
 任务内部的阻塞等待可能造成死锁，因为压在它下面的任务要等它返回才能继续。设置环境变量 `YO_ASYNC_STRICT=1`
-后，这样的等待是一个 panic：`a blocking await ran inside an async task`。`yo test` 在使用地址检查器
-（默认开启）时会一并设置它。
+后，这样的等待是一个 panic：`a blocking await ran inside an async task`。`yo test` 默认使用 AddressSanitizer，
+这时会一并设置它。
 
 ## 等待多个任务
 
@@ -265,11 +265,11 @@ export(main);
 重复进行的工作用 `std/time/sleep` 的 `interval(period, io)`：每次 `io.await(t.tick(io))` 等到固定节奏的下一个时刻，
 与中间的工作花了多久无关。
 
-把工作本身交给 `timeout`。已经 spawn 的任务也可以限时等待：`timeout(h.join(io), d, io)`，但时限到了只是不再等待，任务会继续运行。
+把工作本身交给 `timeout`。已经启动的任务也可以限时等待：`timeout(h.join(io), d, io)`，但时限到了只是不再等待，任务会继续运行。
 
 ### 按完成的顺序
 
-`race` 会把句柄列表交还，所以可以用循环按完成的先后取结果：把已完成的句柄从列表中取出，再对剩下的 race。
+`race` 会把句柄列表交还，所以可以用循环按完成的先后取结果：把已完成的句柄从列表中取出，再对剩下的句柄调用 `race`。
 
 ```yo
 { println } :: import("std/fmt");
@@ -305,7 +305,7 @@ export(main);
 
 ## 服务器
 
-服务器就是一个循环：接受连接，并为每个连接 spawn 一个任务。某个客户端沉默时，它的任务在等待，其他任务照常进行：
+服务器就是一个循环：接受连接，并为每个连接启动一个任务。某个客户端沉默时，它的任务在等待，其他任务照常进行：
 
 ```yo
 { println } :: import("std/fmt");
@@ -441,7 +441,7 @@ export(main);
 `try_send` 和 `try_recv` 不等待；`len()` 和 `is_closed()` 用来查看。
 
 另一种形式是 `Channel(T).receiver(capacity)`：它返回唯一的 `Receiver`，而 `rx.sender()` 产生一个 `Sender`。
-最后一个 `Sender` 被释放时，通道自动关闭；`Receiver` 的 `recv` 返回 `Result`，`.Err` 表示不会再有值了。
+最后一个 `Sender` 被丢弃时，通道自动关闭；`Receiver` 的 `recv` 返回 `Result`，`.Err` 表示不会再有值了。
 `Channel(T).pair(capacity)` 一次返回两端。
 
 这个通道只在一个线程内使用。线程之间请用 `std/sync/channel`
@@ -600,8 +600,8 @@ export(main);
 
 ## 取消任务
 
-`handle.abort()` 取消一个已 spawn 的任务；`timeout`、`select`、`race_first` 和 `any_first`
-对它们放弃的任务也这样做。任务停在它所挂起的那个 await 处，局部变量按从新到旧的顺序释放，它的句柄给出 `.None`：
+`handle.abort()` 取消一个已启动的任务；`timeout`、`select`、`race_first` 和 `any_first`
+对它们放弃的任务也这样做。任务停在它所挂起的那个 await 处，局部变量按从新到旧的顺序丢弃，它的句柄给出 `.None`：
 
 ```yo
 { println } :: import("std/fmt");
@@ -645,7 +645,7 @@ export(main);
 `handle.state()` 是一个 `FutureState`：`Running`、`Completed` 或 `Aborted`。（第四个值 `Cold`
 表示尚未启动的 future，句柄不会给出它。）
 
-不可能结束的等待不会有人来结束它。在一个没有人发送、又没有关闭的通道上 `recv`，程序会一直运行，占满 CPU 而没有任何提示。
+如果一个等待永远等不到结果，也没有什么会来结束它。在一个没有人发送、又没有关闭的通道上 `recv`，程序会一直运行，占满 CPU 而没有任何提示。
 
 ## 作为值的 future
 
@@ -655,7 +655,7 @@ future 是只能移动的值，await 或 spawn 会消耗它。对同一个 `f` �
 E0901，对同一个 `JoinHandle` 第二次 `await` 或 `join` 也是。多个任务都需要同一个结果时，只在一处
 await，再通过 `Rc(T)` 或通道共享这个值。
 
-### 一个位置一个 future，以及 `BoxFuture`
+### 一个槽位一个 future，以及 `BoxFuture`
 
 每个 `io.async` 块都有自己的类型，`Impl(Future(T))` 代表其中编译器已知的某一个，与所有 `Impl(Trait)`
 一样（[TRAITS.md](./TRAITS.md#impl-作为返回类型)）。所以返回 `Impl(Future(T))`
@@ -765,7 +765,7 @@ export(main);
 
 - **索引或裸指针后面的位置**，如 `&mut xs(i)`（E0909）。把值取出来，或者借出整个列表。固定大小的 `Array` 的元素可以借出；
 - **可变的全局绑定** `mut(G)` 或 `thread_local`（E0909）。改为在任务体内直接使用这个全局名字；
-- **`Rc` 或 `Arc` 的内容，以 `&mut` 借出**（`Rc` 为 E0919）。经由句柄的共享借用没有问题：
+- **`Rc` 或 `Arc` 的载荷，以 `&mut` 借出**（`Rc` 为 E0919）。经由句柄的共享借用没有问题：
   `h` 是 `Rc` 时可以借出 `&h.*.items`，`m : Arc(Mutex(T))` 时可以写 `io.await(m.*.lock(io))`。
 
 其他细节：
@@ -866,7 +866,7 @@ await 处继续运行。等待中的任务就只是这个结构体，它没有�
   x86_64 Linux 上测得）。`io.spawn(f, alloc : .Some(a))` 从分配器 `a`
   取这块内存（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
 - **帧大小。** 当某个任务或被 await 的 future 大于 `N` 字节时，`yo compile --max-frame-size N` 会失败，并指出源码行。
-- **时间。** await 一个不需要等待的 future 约 20 ns，spawn 并 await 这样一个任务约 35 ns（`--optimize 2`，同一台机器）。
+- **时间。** await 一个不需要等待的 future 约 20 ns，启动并 await 这样一个任务约 35 ns（`--optimize 2`，同一台机器）。
 - **计数。** 任务从不离开它的线程，所以引用计数和事件循环自己的队列都是普通内存，不用原子操作。
 - **顺序。** 就绪的任务按就绪的先后运行，事件循环在两轮之间查看已完成的 I/O。所以一个只会调用 `yield_now`
   的任务不会饿死套接字或定时器。

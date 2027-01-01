@@ -40,7 +40,7 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 作用与上表相同。
 
 发行版本中最大的文件是 `std.img`，约 230 MB（占下载量的 32 MB）：它是编译器求值
-标准库之后的状态。`yo` 在 `std/` 旁边找到它时就从那里开始，因此检查一个小程序只需
+标准库之后的状态。`yo` 在 `std/` 旁边找到它时就直接从这个状态开始，因此检查一个小程序只需
 几分之一秒，而不是大约十秒。只有编译器、目标平台和 `std/` 都与生成它时相同才会使用
 它；其他情况下，或者该文件不存在时，编译器自行求值标准库，结果相同。
 `YO_IMAGE_VERBOSE=1` 会打印是否使用了它，`YO_IMAGE=off` 则不使用它。
@@ -72,7 +72,7 @@ $ sudo pacman -S pkgconf
 编译程序：`--backend c --cc gcc`（[C 还是 LLVM IR](#c-还是-llvm-ir--backend)）。
 在 Windows arm64 上请使用 `clang` 或自带的工具链：zig 0.16 在那里会崩溃，也无法为该平台构建未经优化的程序。
 
-使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
+使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（points-to 分析）可能为
 正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
 关闭了它，因此你的程序是正确的，只是可能运行得更慢。我们测得的最坏情况是向 `ArrayList` 反复 push 的
 循环：耗费三倍的周期。你自己的 C 源文件（`--extern`）按你给的标志编译。
@@ -84,8 +84,8 @@ $ sudo pacman -S pkgconf
 
 #### Yo 自己的 C 工具链
 
-发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标和 Windows 的 C 库。
-它是单独的下载，由所有使用它的已安装 `yo` 版本共享，`yo` 会用自己内置的哈希校验它。
+发行版本可以带有自己的 C 工具链：clang 与 lld 合在一个程序里，加上各 Linux 目标和 Windows 的 C 库。
+它是单独的下载，由所有能使用它的已安装 `yo` 版本共享，`yo` 会用自己内置的哈希校验它。
 `yo toolchain path` 会说明它在哪里，或者说明该版本没有。
 
 ```bash
@@ -96,7 +96,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
 - 不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。
-- 机器上没有工具链时，第一次构建会下载它。`YO_OFFLINE=1` 时这是一个错误，错误信息会给出需要带来的文件。
+- 机器上没有工具链时，第一次构建会下载它。`YO_OFFLINE=1` 时这是一个错误，错误信息会指出需要自备哪个文件。
 - `yo version install` 和 `yo upgrade` 安装的版本需要另一个工具链时会一并下载；`yo cache gc` 删除
   没有任何已安装版本使用的工具链。
 - 它为 Linux x86_64 和 aarch64（各有 `-gnu` 和 `-musl`）以及两种架构的 `*-pc-windows-gnullvm` 构建，在它能运行的任何机器上都可以。
@@ -135,7 +135,7 @@ $ yo compile main.yo --backend c -o app
 - 有一件事只有 C 能做：按值传递、返回或读取 C 头文件中带位域的结构体。构建会以 E1510 停止并指出该结构体；
   请使用 `--backend c` 和 clang。
 - `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
-  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
+  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他 sanitizer 两者都可用。
 
 ### macOS
 
@@ -198,7 +198,7 @@ $ scoop install llvm
 每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它，gcc 也可以（由它构建出的 `yo` 编译你的程序时，
 仍使用 [C 工具链](#c-工具链)中列出的工具）。
 `install.sh --from-source` 下载它，用你的工具链编译，并按预编译发行包的布局安装结果。
-想在自己的机器上用指定的 C 编译器或标志构建编译器时使用它。
+想在自己的机器上用指定的 C 编译器或标志构建 `yo` 时，就用这种方式。
 `--c-compiler <cc>` 或 `--c-flags '<flags>'` 选择工具链，并隐含 `--from-source`：
 
 ```bash
