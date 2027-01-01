@@ -147,6 +147,7 @@
   shareable_options,
   leave_shell_output_out
 } :: import("./shared-cache.yo");
+{ Preprocessed, cflag_inputs, is_objective_c, is_source_word, link_words, preprocessed } :: import("./c-library.yo");
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
@@ -178,8 +179,8 @@
 // doc) shares one copy instead of growing its own.
 { resolve_std_path, prefer_entry_std_root, get_std_path_override, set_std_path_override, get_imports_file_override, set_imports_file_override, mm_clear_prelude_env, mm_set_shared_expr_info_table, mm_shared_expr_info_table, mm_reset, mm_resolve_entry_abs, mm_set_project_root, mm_evaluate_std_module, mm_has_prelude_env, mm_register_manifest_import_roots, mm_invalidate_document, mm_eval_entry_exprs, module_load_outcome_ctx, mm_load_file, mm_preload_prelude, mm_take_std_image, mm_std_image_files, mm_prelude_env, _take_load_error } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
-{ coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
-{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
+{ coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, take_error_diagnostics, format_error_message_with_help, with_code, format_coded_error_with_help } :: import("./error.yo");
+{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_OBJECTIVE_C, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity, set_repairs_collected } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 { reject_batch_test_values } :: import("./evaluator/test-body.yo");
@@ -209,7 +210,7 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, name_host_compiler, named_compiler, set_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ host_target, name_host_compiler, named_compiler, set_build_target, set_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { ask_cc, cc_linker, cc_subcommand, cc_version, library_directories, own_lld } :: import("./cc-answers.yo");
@@ -4572,24 +4573,6 @@ _include_and_define_flags :: (fn(include_paths : &ArrayList(String), defines : &
 _cflag_words :: (fn(cflags : &String, ensures(r.len() <= (cflags.len() + usize(1)))) -> (r : ArrayList(String)))(
   cflags.split(" ").map(piece => piece.to_string()).filter(piece => !piece.is_empty()).collect(ArrayList(String))
 );
-/// Whether a word of `--cflags` names an input of the C compiler, a source, an
-/// object or a library. An input is linked once and is not a flag of each C
-/// unit: a `cc -c <unit> -o <object>` takes one input.
-_is_input_word :: (fn(word : &String) -> bool)(
-  !word.starts_with("-")
-  && (word.ends_with(".c") || (word.ends_with(".o") || (word.ends_with(".obj") || (word.ends_with(".a") || (word.ends_with(".lib") || (word.ends_with(".so") || word.ends_with(".dylib")))))))
-);
-/// The inputs among the words of `--cflags`. The word after `-Xlinker` belongs
-/// to it.
-_cflag_inputs :: (fn(words : &ArrayList(String), ensures(r.len() <= words.len())) -> (r : ArrayList(String)))({
-  mut(inputs) := ArrayList(String).new();
-  mut(after_xlinker) := false;
-  for(words, word => {
-    if(!after_xlinker && _is_input_word(word), inputs.push(word.clone()));
-    after_xlinker = (word.* == "-Xlinker");
-  });
-  inputs
-});
 /// Cross-compile target / sysroot pass-through. None for emcc, which handles
 /// its own target internally — it rejects
 /// `--target=wasm32-unknown-emscripten`.
@@ -5231,6 +5214,8 @@ CcPlan :: struct(
   /// flags they are compiled with: what the headers are asked under.
   units : ArrayList(String),
   unit_flags : ArrayList(String),
+  /// The sources, objects and libraries that `--cflags` names.
+  own_inputs : ArrayList(String),
   /// `--emit-deps`: the file the C headers are added to. Empty otherwise.
   deps_to : String,
   /// When the compile started, in nanoseconds: a file written later may not
@@ -5267,6 +5252,7 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     ar : ArrayList(String).new(),
     units : ArrayList(String).new(),
     unit_flags : ArrayList(String).new(),
+    own_inputs : ArrayList(String).new(),
     deps_to : String.new(),
     started : i64(0),
     share : BuildShare(key : String.new(), inputs : ArrayList(BuildInput).new())
@@ -5362,6 +5348,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`share_key ${_cc_plan_escape(&plan.share.key)}\n`.as_str());
   _cc_plan_push_list(&mut out, "unit", &plan.units);
   _cc_plan_push_list(&mut out, "unit_flag", &plan.unit_flags);
+  _cc_plan_push_list(&mut out, "own_input", &plan.own_inputs);
   _cc_plan_push_list(&mut out, "share_input", &plan.share.inputs.iter().map(i => record_line(i)).collect(ArrayList(String)));
   // This image is the one that knows how to print a position.
   _cc_plan_push_list(&mut out, "module_names", &module_names_state());
@@ -5447,6 +5434,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "unit") => {
             plan.units.push(val);
+          },
+          (key == "own_input") => {
+            plan.own_inputs.push(val);
           },
           (key == "unit_flag") => {
             plan.unit_flags.push(val);
@@ -5961,13 +5951,27 @@ _print_warnings_of :: (fn(share : &mut BuildShare, ensures(share.inputs.len() >=
     _record_said(share, if(data, String.from("say"), String.from("err")).as_str(), &text);
   });
 });
+/// The lines of `--emit-deps` for what the C compiler read since `started`,
+/// but for the headers of the system. `-` is a file that was written meanwhile:
+/// what was read of it is not known, and the next build compiles again.
+_dependency_lines :: (fn(files : &ArrayList(String), started : i64, io : Io, ensures(r.is_empty() || r.ends_with("\n"))) -> (r : String))({
+  mut(seen) := HashSet(String).new();
+  mut(lines) := String.new();
+  for(files, file => {
+    if(!_is_system_header(file) && seen.insert(file.clone()), {
+      hash := if(written_after(file, started, io), Option(String).None, file_hash(file));
+      lines.push_str(`${hash.unwrap_or(String.from("-"))} ${canonical_module_file(file)}\n`.as_str());
+    });
+  });
+  lines
+});
 /// Where the compile itself writes the headers it reads (`-MD`), when they are
 /// asked for and it reads one C file. For others the preprocessor is run once
 /// more. The file stands in the cache, under a name of this process: a compile
 /// that is interrupted leaves nothing beside the program, and
 /// `prune_shared_cache` removes what it left there.
 _headers_file_of :: (fn(plan : &CcPlan, io : Io, ensures(match(&r, .Some(path) => path.ends_with(".tmp"), .None => true))) -> (r : Option(String)))({
-  c_files := plan.argv.iter().filter(a => a.ends_with(".c")).count();
+  c_files := plan.argv.iter().filter(a => is_source_word(a)).count();
   asked := (!plan.deps_to.is_empty() || !plan.share.key.is_empty());
   if(asked && (plan.mode == _CC_PLAN_EXE) && (c_files == usize(1)) && plan.c_path.ends_with(".c"), shared_objects_dir(io).map(dir => partial_name(&`${dir}/headers`)), .None)
 });
@@ -5997,15 +6001,13 @@ _record_c_inputs :: (fn(plan : &CcPlan, made : &Output, artifact : &String, io :
     // comes here, and then nothing is known about the headers.
     .None => return(.Ok(()))
   );
+  for(&plan.own_inputs, input => {
+    found.push(input.clone());
+    if(is_source_word(input), found.extend(header_files(&plan.cc, &plan.unit_flags, input, io).unwrap_or(ArrayList(String).new())));
+  });
   if(!plan.deps_to.is_empty(), {
     mut(lines) := try(io.await(read_to_string(Path.new(plan.deps_to.as_str()), io)));
-    for(&found, f => {
-      if(!_is_system_header(f), {
-        // `-`: not known, so the next build compiles again.
-        h := if(written_after(f, plan.started, io), Option(String).None, file_hash(f));
-        lines.push_str(`${h.unwrap_or(String.from("-"))} ${canonical_module_file(f)}\n`.as_str());
-      });
-    });
+    lines.push_str(_dependency_lines(&found, plan.started, io).as_str());
     try(io.await(write_string(Path.new(plan.deps_to.as_str()), lines.as_str(), io)));
   });
   if(plan.share.key.is_empty(), {
@@ -6060,18 +6062,18 @@ _archiver :: (fn(cc : &String, target : &TargetInfo, io : Io, ensures(!r.is_empt
   );
   words
 });
-/// Write the archive of a static library from the object files `objects`. One
-/// that was there goes first: `ar` replaces the members of the same name and
-/// keeps the others, which may be of a build in other units.
-_archive :: (fn(plan : &CcPlan, objects : &ArrayList(String), io : Io, requires(!plan.ar_out.is_empty() && !plan.ar.is_empty()), ensures(match(&r, .Ok(output) => (output.status.raw == i32(0)), .Err(_) => true))) -> (r : Result(Output, AnyError)))({
-  mut(words) := plan.ar.clone();
+/// Write the archive `to` from the object files `objects` with the archiver `ar`
+/// (`_archiver`). One that was there goes first: `ar` replaces the members of
+/// the same name and keeps the others, which may be of a build in other units.
+_archive :: (fn(ar : &ArrayList(String), to : &String, objects : &ArrayList(String), verbose : bool, io : Io, requires(!to.is_empty() && !ar.is_empty()), ensures(match(&r, .Ok(output) => (output.status.raw == i32(0)), .Err(_) => true))) -> (r : Result(Output, AnyError)))({
+  mut(words) := ar.clone();
   program := words.remove(usize(0));
   words.push(String.from("rcs"));
-  words.push(plan.ar_out.clone());
+  words.push(to.clone());
   words.extend(objects.clone());
-  if(plan.verbose, _print_cc_argv(program.clone(), &words));
-  if(file_exists_sync(&plan.ar_out), {
-    try(io.await(remove_file(Path.new(plan.ar_out.as_str()), io)));
+  if(verbose, _print_cc_argv(program.clone(), &words));
+  if(file_exists_sync(to), {
+    try(io.await(remove_file(Path.new(to.as_str()), io)));
   });
   mut(command) := Command.new(program.as_str());
   for(&words, word => {
@@ -6081,7 +6083,7 @@ _archive :: (fn(plan : &CcPlan, objects : &ArrayList(String), io : Io, requires(
   if(!made.stdout.is_empty(), print(String.from_bytes(made.stdout.clone())));
   if(!made.stderr.is_empty(), eprint(String.from_bytes(made.stderr.clone())));
   if(made.status.raw != i32(0), {
-    return(.Err(dyn(Box.new(`compile: ar failed (exit ${made.status.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
+    return(.Err(dyn(Box.new(`compile: ar failed (exit ${made.status.code().unwrap_or(i32(-1)).to_string()}) creating ${to}`))));
   });
   .Ok(made)
 });
@@ -6106,7 +6108,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         io
       )
     );
-    archived := try(_archive(plan, &objs, io));
+    archived := try(_archive(&plan.ar, &plan.ar_out, &objs, plan.verbose, io));
     try(_record_c_inputs(plan, &archived, &plan.ar_out, io));
     if(!_object_cache_off(), prune_shared_cache(io));
     return(.Ok(()));
@@ -6119,7 +6121,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(cst.status.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.status.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
-    _archived := try(_archive(plan, &ArrayList(String).from([plan.obj_path.clone(),]), io));
+    _archived := try(_archive(&plan.ar, &plan.ar_out, &ArrayList(String).from([plan.obj_path.clone(),]), plan.verbose, io));
     return(_record_c_inputs(plan, &cst, &plan.ar_out, io))
   });
   // The bundled mimalloc: its object from the cache stands where `argv` names
@@ -6233,6 +6235,210 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   try(_record_c_inputs(plan, &linked, &plan.output, io));
   // Not before the link: a small cap must not take this build's own objects.
   if(!_object_cache_off(), prune_shared_cache(io));
+  .Ok(())
+});
+// ── A C library of a build file ──────────────────────────────────────
+/// Run the preprocessor `cmd` on one source. Its own words are shown when it
+/// refuses.
+_preprocess :: (fn(cmd : Command, source : String, io : Io) -> Impl(Future(Result(Preprocessed, AnyError))))(
+  io.async({ cmd, source }(e : Io) => {
+    out := try(e.await(cmd.output(e)));
+    if(!out.status.success(), {
+      eprint(String.from_bytes(out.stderr.clone()));
+      return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${out.status.code().unwrap_or(i32(-1)).to_string()}) on ${source}`))));
+    });
+    .Ok(preprocessed(&String.from_bytes(out.stdout.clone())))
+  })
+);
+/// What each of `sources` is made of under `flags`, `jobs` preprocessors at a
+/// time.
+_preprocess_all :: (
+  fn(cc : &String, flags : &ArrayList(String), sources : &ArrayList(String), jobs : usize, io : Io, requires(jobs > usize(0)), ensures(match(&r, .Ok(all) => (all.len() == sources.len()), .Err(_) => true))) -> (r : Result(ArrayList(Preprocessed), AnyError))
+)({
+  mut(all) := ArrayList(Preprocessed).new();
+  (mut(at) : usize) = usize(0);
+  while(at < sources.len(), {
+    end := (at + jobs).min(sources.len());
+    mut(running) := ArrayList(JoinHandle(Result(Preprocessed, AnyError))).new();
+    while(at < end, at = (at + usize(1)), {
+      cmd := _cc_command(cc, flags).arg("-E").arg("-dD").arg(sources(at).as_str());
+      running.push(io.spawn(_preprocess(cmd, sources(at).clone(), io)));
+    });
+    for(io.await(join_all(running, io)).into_iter(), one => all.push(try(one)));
+  });
+  .Ok(all)
+});
+/// E1513: what Objective-C needs and this build has not.
+_objective_c_problem :: (fn(source : &String, target : &TargetInfo, sysroot : &String, io : Io, ensures(r.is_none() || source.ends_with(".m"))) -> (r : Option(AnyError)))({
+  (message, help) := cond(
+    !is_objective_c(source) => return(.None),
+    !is_target_macos(target) => (`${source} is Objective-C, which is built for macOS alone, and the target is ${target.triple}`, String.from("leave the library out for another system: cond((build.platform_of(build.target) == Platform.Macos) => ..., true => ())")),
+    (sysroot.is_empty() && macos_sdk(io).is_none()) => (`${source} is Objective-C, which needs Apple's SDK, and it is not on this machine`, String.from("on a Mac, install Apple's Command Line Tools: xcode-select --install")),
+    true => return(.None)
+  );
+  .Some(dyn(Box.new(format_coded_error_with_help(E_OBJECTIVE_C, &message, help))))
+});
+/// `yo __c-library -o <archive> --emit-deps <file> [options] <source>...`:
+/// compile the sources of a `build.c_library`, each behind the object cache,
+/// and write the archive. `yo build` alone starts it (`compile_c_library`,
+/// src/build-runner.yo).
+///
+/// An object is named by the hash of what it is made from: the C compiler, the
+/// flags, what the preprocessor made of the source, and the text of each file
+/// it read but the system's, whose lines debug information names. So nothing
+/// has to be known about the headers before, and the same source of another
+/// checkout finds its object.
+run_c_library_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
+  (archive : String) = String.new();
+  (deps_to : String) = String.new();
+  (cc : String) = String.new();
+  (target_triple : String) = String.new();
+  (sysroot : String) = String.new();
+  (optimize : String) = String.from("0");
+  (debug_symbols : bool) = false;
+  (verbose : bool) = false;
+  mut(include_dirs) := ArrayList(String).new();
+  mut(defines) := ArrayList(String).new();
+  mut(c_flags) := ArrayList(String).new();
+  mut(sources) := ArrayList(String).new();
+  (ai : usize) = usize(2);
+  while(ai < argv.len(), {
+    a := argv(ai).clone();
+    if(a.starts_with("-") && (a != "--debug-symbols") && (a != "--verbose"), {
+      value := try(_arg_val_req(argv, ai, &a));
+      cond(
+        (a == "-o") => {
+          archive = value;
+        },
+        (a == "--emit-deps") => {
+          deps_to = value;
+        },
+        (a == "--cc") => {
+          cc = value;
+        },
+        (a == "--target") => {
+          target_triple = value;
+        },
+        (a == "--sysroot") => {
+          sysroot = value;
+        },
+        (a == "--optimize") => {
+          optimize = value;
+        },
+        (a == "-I") => include_dirs.push(value),
+        (a == "-D") => defines.push(value),
+        (a == "--cflag") => c_flags.push(value),
+        true => return(.Err(dyn(Box.new(`__c-library: unknown option '${a}'`))))
+      );
+      ai = (ai + usize(2));
+    }, {
+      cond(
+        (a == "--debug-symbols") => {
+          debug_symbols = true;
+        },
+        (a == "--verbose") => {
+          verbose = true;
+        },
+        // One that is listed twice is one object.
+        !sources.contains(&a) => sources.push(a),
+        true => ()
+      );
+      ai = (ai + usize(1));
+    });
+  });
+  if(archive.is_empty() || deps_to.is_empty() || cc.is_empty() || sources.is_empty(), {
+    return(.Err(dyn(Box.new(String.from("Usage: yo __c-library -o <archive> --emit-deps <file> --cc <compiler> [options] <source>...")))));
+  });
+  leave_shell_output_out();
+  target := match(if(target_triple.is_empty(), Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => t, .Err(why) => return(.Err(dyn(Box.new(why)))));
+  for(&sources, source => match(_objective_c_problem(source, &target, &sysroot, io), .Some(problem) => return(.Err(problem)), .None => ()));
+  (bundled : Option(BundledCc)) = Option(BundledCc).None;
+  if(cc == BUNDLED_CC, {
+    try(fetch_missing_toolchain(&target, &sysroot, io));
+    bundled = match(bundled_cc(&target, &sysroot, false, false, io), .Ok(found) => .Some(found), .Err(why) => return(.Err(dyn(Box.new(`compile: ${why}`)))));
+  });
+  program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
+  mut(flags) := ArrayList(String).new();
+  match(cc_subcommand(&program), .Some(tool) => flags.push(tool), .None => ());
+  flags.push(`-O${optimize}`);
+  if(debug_symbols, {
+    flags.push(String.from("-g"));
+    if(bundled.is_some() && is_target_mingw(&target), flags.push(String.from("-gcodeview")));
+  });
+  // It may go into a shared library.
+  if(!is_target_windows(&target) && !is_target_wasm(&target), flags.push(String.from("-fPIC")));
+  flags.extend(_include_and_define_flags(&include_dirs, &defines));
+  flags.extend(c_flags);
+  flags.extend(_target_flags(&cc, &bundled, &target_triple, &target, &sysroot));
+  started := nanoseconds_now();
+  jobs := _auto_units_cap();
+  made_of := try(_preprocess_all(&program, &flags, &sources, jobs, io));
+  shared := if(_object_cache_off(), Option(String).None, shared_objects_dir(io));
+  identity := _cc_identity(&program, io);
+  cwd := match(current_dir(), .Ok(dir) => dir.to_string(), .Err(_) => String.new());
+  mut(objects) := ArrayList(String).new();
+  mut(work) := ArrayList(_UnitCompile).new();
+  mut(missing) := ArrayList(usize).new();
+  mut(read) := ArrayList(String).new();
+  (mut(largest) : usize) = usize(0);
+  (mut(si) : usize) = usize(0);
+  while(si < sources.len(), si = (si + usize(1)), {
+    source := sources(si).clone();
+    texts := made_of(si).files.iter().filter(f => !_is_system_header(f)).map(f => file_hash(f).unwrap_or(String.new())).collect(ArrayList(String));
+    object := match(
+      &shared,
+      .Some(dir) => `${dir}/${object_key(&identity, &flags, &cwd, &source, &sha256_hex(texts.join("\n").to_bytes()), &made_of(si).hash)}.o`,
+      .None => `${archive}.${si}.o`
+    );
+    read.extend(made_of(si).files.clone());
+    objects.push(object.clone());
+    if(shared.is_some() && file_exists_sync(&object), {
+      touch_shared(&object);
+    }, {
+      to := if(shared.is_some(), partial_name(&object), object);
+      mut(words) := flags.clone();
+      words.extend(ArrayList(String).from([String.from("-c"), source.clone(), String.from("-o"), to]));
+      if(verbose, _print_cc_argv(&program, &words));
+      size := match(io.await(metadata(Path.new(source.as_str()), io)), .Ok(m) => m.len(), .Err(_) => i64(0));
+      largest = largest.max(usize(size));
+      work.push(_UnitCompile(cmd : _cc_command(&program, &words), source : source, size : size));
+      missing.push(si);
+    });
+  });
+  println(`  (sources: ${sources.len()}, ${sources.len() - missing.len()} cached, ${missing.len()} to compile)`);
+  // Before the C compilers write what they have to say.
+  flush_stdout();
+  _made := try(_compile_units(work, _chunk_jobs_for_memory(jobs, largest), &ArrayList(Diagnostic).new(), io));
+  // A file that was written meanwhile may not be what its name says: the
+  // object is used, and nobody finds it again.
+  changed := read.iter().any({ started, io }(f) => (!_is_system_header(f) && written_after(f, started, io)));
+  if(
+    shared.is_some(),
+    for(&missing, at => cond(
+      changed => {
+        objects(at.*) = partial_name(&objects(at.*));
+      },
+      !finish_shared(&objects(at.*), io) => return(.Err(dyn(Box.new(`compile: cannot write ${objects(at.*)}`)))),
+      true => ()
+    ))
+  );
+  _archived := try(_archive(&_archiver(&program, &target, io), &archive, &objects, verbose, io));
+  if(shared.is_none(), for(&objects, object => _remove_batch_artifact(object, io)));
+  mut(lines) := _dependency_lines(&read, started, io);
+  // Its headers are the system's. An update of the SDK changes this file of it.
+  if(
+    is_target_macos(&target),
+    match(
+      macos_sdk(io),
+      .Some(sdk) => {
+        settings := `${sdk}/SDKSettings.json`;
+        lines.push_str(`${file_hash(&settings).unwrap_or(String.from("-"))} ${settings}\n`.as_str());
+      },
+      .None => ()
+    )
+  );
+  try(io.await(write_string(Path.new(deps_to.as_str()), lines.as_str(), io)));
+  if(shared.is_some(), prune_shared_cache(io));
   .Ok(())
 });
 /// Hand the C-compiler step to a fresh image when this process may be
@@ -7717,7 +7923,7 @@ run_compile :: (
       flags.push(String.from("-std=c11"));
       flags.extend(_include_and_define_flags(&include_paths, &defines));
       words := _cflag_words(&cflags);
-      inputs := _cflag_inputs(&words);
+      inputs := link_words(&words);
       for(&words, word => if(!inputs.contains(word.clone()), flags.push(word.clone())));
       if(is_bundle_linked(&String.from("mimalloc")), flags.push(`-I${_bundled_mimalloc_dir(&resolve_std_path())}/include`));
       flags.extend(_target_flags(&cc, &bundled, &target_triple, &target, &sysroot));
@@ -8125,7 +8331,13 @@ run_compile :: (
   // Arbitrary custom flags (--cflags "a b c").
   cflag_words := _cflag_words(&cflags);
   for(&cflag_words, flag => cmd.arg(flag.as_str()));
-  link_only_sources.extend(_cflag_inputs(&cflag_words));
+  link_only_sources.extend(link_words(&cflag_words));
+  own_inputs := cflag_inputs(&cflag_words);
+  match(
+    own_inputs.iter().find(word => is_source_word(word)),
+    .Some(source) => if(static_library, return(.Err(dyn(Box.new(`compile: a static library is made from Yo alone, and --cflags names the C source ${source}. In a build file, make a C library of it, build.c_library(...), and link that`))))),
+    .None => ()
+  );
   // Which heap the program has, for the reader and for the shared build.
   (said : String) = String.new();
   // The C source of the bundled mimalloc, when the program links it.
@@ -8264,6 +8476,7 @@ run_compile :: (
     lib_plan.verbose = verbose;
     lib_plan.units = c_units;
     lib_plan.unit_flags = _program_flags(&unit_flags, &link_only_sources);
+    lib_plan.own_inputs = own_inputs;
     lib_plan.deps_to = emit_deps_to;
     lib_plan.started = started;
     _print_warnings_of(&mut share);
@@ -8455,6 +8668,7 @@ run_compile :: (
   plan.mimalloc_flags = mimalloc_flags;
   plan.units = c_units;
   plan.unit_flags = unit_flags;
+  plan.own_inputs = own_inputs;
   plan.deps_to = emit_deps_to;
   plan.started = started;
   _print_warnings_of(&mut share);
@@ -9634,6 +9848,21 @@ _run_test_binary :: (
     .Ok(_TestRun(out : out, timed_out : false, exited : false))
   })
 });
+/// An option of `yo compile` for the C of a program, as `yo test` takes it: with
+/// one value, for the word after it may be the path of the tests.
+_COption :: struct(name : String, value : String, words : usize);
+/// The option at `argv(at)` when it is one of `-l`, `-L`, `-I`, `-D`/`--define`,
+/// `--extern` and `--cflags`, with its value attached or after it.
+_c_option_at :: (fn(argv : &ArrayList(String), at : usize, requires(at < argv.len()), ensures(match(&r, .Ok(.Some(found)) => ((found.words == usize(1)) || (found.words == usize(2))), _ => true))) -> (r : Result(Option(_COption), AnyError)))({
+  word := argv(at).clone();
+  names := ["--define", "--extern", "--cflags", "-l", "-L", "-I", "-D"];
+  for(names, name => {
+    if(word == name, return(.Ok(.Some(_COption(name : String.from(name), value : try(_arg_val_req(argv, at, &word)), words : usize(2))))));
+    attached := if(name.starts_with("--"), `${name}=`, String.from(name));
+    if(word.starts_with(&attached), return(.Ok(.Some(_COption(name : String.from(name), value : word.substring(attached.len(), word.len()), words : usize(1))))));
+  });
+  .Ok(.None)
+});
 run_test :: (
   fn(
     argv : &ArrayList(String),
@@ -9714,10 +9943,26 @@ run_test :: (
   // `--optimize`: the C optimization level of the test binaries; empty = the
   // default, -O0 (-O2 for wasm).
   (test_optimize : String) = String.new();
+  // What the program under test is compiled and linked with, for the compile
+  // of every batch, and the words of `--cflags`.
+  mut(c_options) := ArrayList(String).new();
+  (test_cflags : String) = String.new();
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
+    c_option := try(_c_option_at(argv, ai));
     cond(
+      c_option.is_some() => {
+        option := c_option.unwrap();
+        cond(
+          (option.name == "--cflags") => {
+            test_cflags = option.value.clone();
+          },
+          option.name.starts_with("--") => c_options.push(`${option.name}=${option.value}`),
+          true => c_options.push(`${option.name}${option.value}`)
+        );
+        ai = (ai + option.words);
+      },
       ((a == "--backend") || a.starts_with("--backend=")) => {
         attached := a.strip_prefix("--backend=").map(v => v.to_string());
         test_backend = .Some(try(parse_backend("test", &try(_opt_value(argv, ai, String.from("--backend"), attached.clone())))));
@@ -10647,10 +10892,12 @@ run_test :: (
         // RUNNER only, never to plain `compile`, so
         // they travel as --cflags rather than becoming a compile-wide default
         // for every WASI build.
-        if(run_is_wasi, {
+        cflags := `${if(run_is_wasi, "-sSTACK_SIZE=16777216 -sINITIAL_MEMORY=134217728 ", "")}${test_cflags}`;
+        if(!cflags.is_empty(), {
           cargv.push(String.from("--cflags"));
-          cargv.push(String.from("-sSTACK_SIZE=16777216 -sINITIAL_MEMORY=134217728"));
+          cargv.push(cflags);
         });
+        cargv.extend(c_options.clone());
         // emcc batches compile at -O2, everything else at
         // -O0. This is
         // LOAD-BEARING for stack: the batch main inlines every test body, so
@@ -12979,6 +13226,15 @@ run_build_cmd :: (
     },
     .Err(_) => ()
   );
+  match(
+    &target_triple,
+    .Some(triple) => match(
+      parse_target(triple),
+      .Ok(named) => set_build_target(&named.triple),
+      .Err(why) => return(.Err(dyn(Box.new(`build: ${why}`))))
+    ),
+    .None => ()
+  );
   if(watch, {
     return(_run_build_watch(poll_ms, profile, io));
   });
@@ -14392,6 +14648,8 @@ Options:
   --optimize <level>        C optimization level of the test binaries (default 0)
   --backend <c|llvm>        Backend for test binaries (default c)
   --cc, --c-compiler <cc>   C compiler for test binaries
+  -I <dir>, -D <name[=value]>, -L <dir>, -l <library>, --extern <file>, --cflags "<flags>"
+                            As in yo compile, for every test binary; one value each
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
                             and a test that ends with live blocks fails
@@ -14447,6 +14705,8 @@ Examples:
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
   --backend <c|llvm>        测试二进制的后端（默认 c）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
+  -I <dir>、-D <name[=value]>、-L <dir>、-l <library>、--extern <file>、--cflags "<flags>"
+                            与 yo compile 相同，用于每个测试二进制；每次给出一个值
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，
                             结束时仍有存活块的测试失败
@@ -15693,7 +15953,7 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
   // The update notice (`_update_notice`) runs at the same point, so it knows
   // the pin, and only in the undispatched process: a dispatched child of a
   // pinned project must not repeat it.
-  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && (subcmd != "__std-image") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
+  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && (subcmd != "__std-image") && (subcmd != "__c-library") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
     dispatch_cwd := match(
       proc_env.var("YO_ORIGINAL_CWD"),
       .Ok(oc) => oc,
@@ -15843,11 +16103,13 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
     try(run_upgrade_cmd(&argv, io));
   }, if(subcmd == "__std-image", {
     try(run_std_image(&argv, io));
+  }, if(subcmd == "__c-library", {
+    try(run_c_library_cmd(&argv, io));
   }, if(subcmd == "__update-check", {
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  }))))))))))))))))))))))))));
+  })))))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();

@@ -63,7 +63,7 @@
 { get_build_target, host_target, os_to_str, parse_target } :: import("../../target.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_C_LIBRARY_SOURCE, E_MODULE_LINKS_A_YO_LIBRARY } :: import("../../diagnostics.yo");
-{ source_fault } :: import("../../c-library.yo");
+{ cflag_inputs, source_fault } :: import("../../c-library.yo");
 { backend_option_of } :: import("../../backend.yo");
 { comptime_int_display } :: import("../../utils.yo");
 // ---------------------------------------------------------------------------
@@ -1037,6 +1037,11 @@ _register_c_library :: (fn(args : &ArrayList(AstExpr), expr : &AstExpr, env : &E
     .Some(fault) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": ${fault.message}`, Option(String).Some(fault.help.clone())), E_C_LIBRARY_SOURCE))))),
     .None => ()
   ));
+  match(
+    cflag_inputs(&library.c_flags).get(usize(0)),
+    .Some(file) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": \`${file}\` in c_flags is a file and no option`, Option(String).Some(String.from("name a .c or .m file under sources; what is compiled already is linked to the program with add_c_flags"))), E_C_LIBRARY_SOURCE))))),
+    .None => ()
+  );
   reg_err := g_build_registry.with_mut({ library }(reg) => reg.register_c_library(&library));
   match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
   .Ok(_build_unit_result(expr, env, ctx))
