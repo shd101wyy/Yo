@@ -234,7 +234,7 @@ shared() { # shared <image or empty> <source> <expected: copied or built>
 # A program with little C is made sooner than it is found again: with the image it is not shared.
 for p in main linux-only; do
   { [ $p = main ] || echo '{ String } :: import("std/string");'
-    printf 'text :: "%s";\n' "$(head -c 1100000 /dev/zero | tr '\0' x)"
+    printf 'text :: "%s";\n' "$(head -c 2200000 /dev/zero | tr '\0' x)"
     sed 's/(println("hello"))/(println(text))/; s/`on the heap`/String.from(text)/' "$T/p/$p.yo"; } > "$T/p/large-$p.yo"
 done
 shared "$T/compile.img" "$T/p/large-main.yo" built
