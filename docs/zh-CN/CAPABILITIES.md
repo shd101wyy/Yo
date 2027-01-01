@@ -1,7 +1,7 @@
 # 能力
 
-能力是显式的：除非交给了它，函数不能使用调用方的事件循环、全局分配器之外的分配器或程序自己定义的能力。
-事件循环上的 I/O、分配器中的放置和失败都写在它的签名里：
+能力是显式的：调用方的事件循环、全局分配器以外的分配器、程序自己定义的能力，不交给函数，函数就不能使用。
+事件循环上的 I/O、在分配器中的放置，以及失败，都写在函数的签名里：
 
 | 能力         | 函数如何得到它                     | 参数或结果示例              |
 | ------------ | ---------------------------------- | --------------------------- |
@@ -30,7 +30,7 @@
 | 阻塞线程 | `sleep_blocking`（`std/time`） | 它让线程以及线程上的所有任务停下，用于不运行事件循环的线程 |
 | 从线程的随机数生成器取随机数 | `rand_u32`、`rand_u64`、`rand_f64`、`rand_bool`、`rand_below`、`rand_range`、`rand_range_inclusive`（`std/rand`） | 由操作系统播种的线程局部状态。需要可复现的运行时，带种子的 `Rng` 是一个值，像其他值一样传递 |
 | 从操作系统读取随机字节 | `random_bytes`、`random_u32`、`random_u64`、`random_f64`、`random_range`、`uuid_v4`（`std/crypto/random`） | 一次调用，操作系统总能提供这些字节。用于密钥和令牌 |
-| 记录日志，设置日志的级别、输出和接收端 | `std/log`：`trace` 到 `error` 及其 `_target`、`_lazy` 形式，`set_level`、`get_level`、`set_output`、`set_timestamps`、`set_sink`、`clear_sink`、`init_from_env` | 进程级的唯一日志器，由 `main` 配置一次 |
+| 记录日志，设置日志的级别、输出和 sink | `std/log`：`trace` 到 `error` 及其 `_target`、`_lazy` 形式，`set_level`、`get_level`、`set_output`、`set_timestamps`、`set_sink`、`clear_sink`、`init_from_env` | 进程级的唯一日志器，由 `main` 配置一次 |
 | 查询和设置终端 | `std/term`：`is_terminal`、`size`、`term_size`、`supports_color`、`enter_raw_mode`、`restore_mode` | 对标准描述符的一次控制调用 |
 | 安装信号处理器 | `on_signal`、`off_signal`（`std/signal`） | 进程级的信号处置，由一次调用设置 |
 | 读取关于进程或机器的事实 | `id`、`platform`、`arch`（`std/process`）；`available_parallelism`、`thread_id`、`cpu_id`（`std/thread`） | 只读 |
@@ -56,8 +56,8 @@
 ## 报告能力：`yo effects`
 
 `yo effects <file-or-dir>` 从每个导出的顶层 `fn`、导出类型的每个方法和导出 trait
-的每个成员的函数类型中读出这份清单，不读函数体，因此代理或沙箱可以回答"这段代码
-会不会做 I/O、分配内存、运行我交给它的代码或失败"。对于一个含有 trait `Emit`、结构体
+的每个成员的函数类型中读出这份清单，不读函数体，因此智能体或沙箱可以问：“这段代码
+会不会做 I/O、分配内存、运行我交给它的代码，或者失败？”对于一个含有 trait `Emit`、结构体
 `Ctx :: struct(io : Io, sink : Box(Dyn(Emit)))` 和带方法 `ping` 的类型 `Conn` 的
 模块：
 
@@ -104,7 +104,7 @@ lib.yo
 `{"name", "bounds", "duck"}`。每个效果有 `param`、`type`、`via`（`"param"`、
 `"implicit"` 或 `"result"`）和 `kinds`：
 
-- 参数的效果加上 `path`，即到所找到之物的字段路径（`"c.sink"`）；handler 再加上
+- 参数的效果加上 `path`，即通向所找到的东西的字段路径（`"c.sink"`）；handler 再加上
   `traits` 和 `dispatch`（`"static"` 或 `"dyn"`）；
 - 结果的效果（`"param": "result"`）加上 `protocol`（`"future"`、`"stream"`、
   `"iterator"`、`"coroutine"`、`"fn"` 或 `null`）、`erased`（装箱形式）和
@@ -253,8 +253,8 @@ export(main);
   `yield(helper(...))`，每个 `yield` 都写在函数体自己的文本里。
 - 第一次 `resume` 提供函数体的参数，所以在第一个 `yield` 之前什么也没有被询问。之后每个 `yield` 的值，
   就是对它交出的请求的答案。
-- 函数体不做 `io.await`（E0945）。必须等待答案的驱动方，在两次恢复之间、于它自己的 `io.async` 体中 await，
-  该体可以跨 `await` 持有协程。稍后才恢复的驱动方把协程停放为 `Option(type_of(c))`，因为它的 `Impl` 类型没有名字。
+- 函数体不做 `io.await`（E0945）。必须等待答案的驱动方，在两次恢复之间、在它自己的 `io.async` 体中 await，
+  这个体可以跨 `await` 持有协程。稍后才恢复的驱动方把协程停放为 `Option(type_of(c))`，因为它的 `Impl` 类型没有名字。
 - 协议可以在返回协程的函数上用 `accepts`、`yields` 和 `completes` 陈述；它们在每一步作为断言运行
   （[GENERATORS.md](./GENERATORS.md#逐步契约acceptsyieldscompletes)）。
 - 协程不是被调用方能找到的处理器：一次恢复返回到调用之后的语句，一步的失败是协程的 `Return`，即一个
@@ -263,11 +263,11 @@ export(main);
 ## 处理器的契约
 
 通过处理器的调用是一次 trait 调用：调用方依赖 trait 声明的契约，而不是依赖某个实现。处理器的
-trait 陈述一个操作需要什么（`requires`）和承诺什么（`ensures`）；以 `Impl(Tr)`、有界类型变量或
+trait 陈述一个操作需要什么（`requires`）和承诺什么（`ensures`）；以 `Impl(Tr)`、带约束的类型变量或
 `&Dyn(Tr)` 接收处理器的函数，对所有处理器都依赖它。每个 `impl` 都为同一个契约负责，而不写
 任何子句的 `impl` 成员会继承 trait 的子句，并在运行时断言它。契约要谈论 `self` 背后状态的 trait，通过观察者
 指称该状态，即契约读取的 `self : &Self` 成员。规则与示例见
-[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约可变性--继承)、
+[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约型变--继承)、
 [观察者](./FORMAL_VERIFICATION.md#观察者关于处理器状态的契约)
 以及[泛型调用规则](./FORMAL_VERIFICATION.md#泛型函数)。
 
