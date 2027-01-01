@@ -6230,6 +6230,8 @@ _snapshot_state_of :: (fn(snap : &LoopFlowSnapshot, id : usize, pre : &Option(To
 /// - Every way out (the condition turning false, when it is not
 ///   compile-time `true`, and each `break`) must agree on whether the value is
 ///   moved: its drop after the loop is decided statically (E0907).
+/// - A value moved before the loop is moved again by every iteration that gives
+///   it a new value, or what the iteration finds differs (E0907).
 ///
 /// The condition is part of every iteration: `lc.log_start` is taken before
 /// it is evaluated, so a move it makes is judged as the body's are (a move
@@ -6320,6 +6322,24 @@ check_loop_flow :: (
           entries2.push(TokenAndError(token : match(exit_live.get(usize(0)).cloned(), .Some(t) => t, .None => Rc.clone(v.*.token)), error_message : String.from("Not moved on the way out here:")));
           return(.Err(dyn(Box.new(with_code(format_error_messages(&entries2), E_MOVED_ON_SOME_PATHS)))));
         });
+        // Moved before the loop and given a new value that an iteration leaves:
+        // the first iteration finds no value, the others one to drop where it
+        // is assigned again or the loop is left.
+        match(
+          (pre.clone(), back_live.get(usize(0)).cloned()),
+          (.Some(moved), .Some(left)) => if(type_needs_drop(&variable_value_type(&v)), {
+            entries3 := ArrayList(TokenAndError).new();
+            entries3.push(
+              TokenAndError(
+                token : moved,
+                error_message : `Variable "${v.*.name}" is moved before the loop, and an iteration leaves it with a new value: the first iteration finds no value to drop and the others do. Give it a value before the loop, or declare a variable inside. Moved here:`
+              )
+            );
+            entries3.push(TokenAndError(token : left, error_message : String.from("An iteration leaves it with a value:")));
+            return(.Err(dyn(Box.new(with_code(format_error_messages(&entries3), E_MOVED_ON_SOME_PATHS)))));
+          }),
+          _ => ()
+        );
         final := match(exit_moved.get(usize(0)).cloned(), .Some(t) => Option(Token).Some(t), .None => Option(Token).None);
         if((exit_moved.len() > usize(0)) || (exit_live.len() > usize(0)), {
           v.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));

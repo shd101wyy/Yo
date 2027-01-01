@@ -226,6 +226,9 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Loops.** The ways out of a loop (each `break`, and the condition turning
   false) must agree: a value moved on some of them and not on others is
   E0907. Record what the loop found and move the value once, after the loop.
+  A value moved before the loop that an iteration leaves with a new value is
+  E0907 too: the first iteration would find nothing to drop, and the next one
+  would.
 
 ### `Drop`
 
