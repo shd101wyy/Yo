@@ -1271,11 +1271,12 @@ class Read:
         elif far == 'long':
             out.append(f'{head}) -> unit)({{ consume(m); (mut(y0) : u32) = v; ' + ' '.join(f'y0 = (y0.wrapping_mul(u32({2 * j + 3})) ^ u32({j}));' for j in range(60)) + f' consume(y0); {act}; }});')
         elif far == 'clause':
-            clause = {'signal': f'napped{n}()', 'wait': f'waited{n}(m, m, &mut f.*)'}.get(what, f'(({e} ^ m) >= u32(0))')
+            clause = {'signal': f'napped{n}()', 'wait': f'unsafe(waited{n}(m, m, addr_of(f.*)))'}.get(what, f'(({e} ^ m) >= u32(0))')
             if what == 'signal':
                 out.append(f'napped{n} :: (fn() -> bool)({{ nap(); true }});')
             elif what == 'wait':
-                out.append(f'waited{n} :: (fn(m : u32, v : u32, f : &mut Flags) -> bool)({{ consume(m); consume(v); {act}; true }});')
+                # A clause lends no `&mut` of a parameter (E0959), and behind a `&` the flags would be a copy.
+                out.append(f'waited{n} :: (fn(m : u32, v : u32, f : *Flags) -> bool)({{ consume(m); consume(v); unsafe({{ {act.replace("f.done", "f.*.done")}; }}); true }});')
             far_address = 'mut(far) := v; consume(unsafe(addr_of(far)));' if rnd.random() < 0.6 else 'consume(v);'
             out.append(f'{head}, {rnd.choice(["requires", "ensures"])}({clause})) -> unit)({{ {far_address} }});')
         does = [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])}{f})']
