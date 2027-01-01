@@ -73,7 +73,8 @@
 { type_to_string } :: import("../../types/string.yo");
 { push_copy_pending, copy_pending_mark, truncate_copy_pending, flip_prelude_env } :: import("../trait-checking.yo");
 { debug_knob, stable_type_id_owner, canonical_module_path, canonical_module_dir, private_member_blocked } :: import("../../utils.yo");
-{ type_decl_module, is_some_type } :: import("../../types/guards.yo");
+{ type_decl_module, is_some_type, get_adopted_extern_c_type } :: import("../../types/guards.yo");
+{ type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_std_module_path } :: import("../memory-safety.yo");
 { declared_field_value } :: import("../types/field.yo");
 { Token, TokenKind } :: import("../../token.yo");
@@ -404,6 +405,23 @@ _derive_clone_members :: (fn(shape : &_DeriveShape) -> String)({
   );
   `clone : (self -> ${body})`
 });
+/// The clone of a value that a header lays out. The Yo type may name a part of
+/// C's fields, so the copy is C's whole value, and the fields that have a clone
+/// of their own are made in it.
+_derive_clone_of_a_header :: (fn(shape : &_DeriveShape, ensures(r.starts_with("clone : "))) -> (r : String))({
+  copy := "unsafe(__yo_ptr_read(addr_of(self.*)))";
+  owned := match(
+    shape,
+    .Struct(fields) => fields.iter().filter(f => type_requires_explicit_copy(&f.ty)).map(f => f.name.clone()).collect(ArrayList(String)),
+    .Enum(_) => ArrayList(String).new()
+  );
+  if(owned.is_empty(), {
+    return(`clone : (self -> ${copy})`);
+  });
+  (mut(steps) : String) = `mut(__whole) := ${copy};`;
+  for(&owned, name => steps.push_str(`\n    unsafe(__yo_ptr_write(addr_of(__whole.${name}), self.${name}.clone()));`.as_str()));
+  `clone : (self -> {\n    ${steps}\n    __whole\n  })`
+});
 _derive_eq_members :: (fn(shape : &_DeriveShape) -> String)({
   body := match(
     shape,
@@ -681,7 +699,7 @@ _derive_members :: (fn(which : _DeriveTrait, shape : &_DeriveShape, target_type 
   match(
     which,
     .Copy => .Ok(String.new()),
-    .Clone => .Ok(_derive_clone_members(shape)),
+    .Clone => .Ok(if(get_adopted_extern_c_type(target_type).is_some(), _derive_clone_of_a_header(shape), _derive_clone_members(shape))),
     .Eq => .Ok(_derive_eq_members(shape)),
     .Hash => .Ok(_derive_hash_members(shape)),
     .Ord => .Ok(_derive_ord_members(shape)),

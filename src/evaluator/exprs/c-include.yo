@@ -31,7 +31,7 @@
 { new_expr_info, expr_info_table_set, expr_info_table_get, register_extern_c_global, register_extern_c_module_id } :: import("../../expr-info.yo");
 { stable_module_id, fnv1a64, debug_knob, note_c_declaration } :: import("../../utils.yo");
 { Environment, Frame, new_frame, add_variable_to_env, get_variables_from_env, frame_truncate_variables, env_adopt } :: import("../../env.yo");
-{ EvalContext } :: import("../context.yo");
+{ EvalContext, define_type_of_a_header, header_type_member } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_runtime_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
 { get_adopted_extern_c_type, is_function_type, is_struct_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -486,6 +486,17 @@ evaluate_c_include :: (
   field_labels := ArrayList(String).new();
   field_types := ArrayList(TypeValue).new();
   field_vals := ArrayList(EvalValue).new();
+  // A Yo type that a member says is the header's may stand below this statement.
+  for(
+    &all_args,
+    arg => match(
+      header_type_member(arg),
+      .Some(Tuple(name, _)) => if(get_variables_from_env(&env, &name).is_empty(), {
+        match(define_type_of_a_header(&name, &env.module_path().*), .Some(failed) => return(.Err(dyn(Box.new(failed)))), .None => ());
+      }),
+      .None => ()
+    )
+  );
   (scratch_frame : Frame) = match(env.last_frame(), .Some(f) => f, .None => new_frame(false));
   scratch_base := scratch_frame.variables_len();
   (args_idx : usize) = usize(1);
