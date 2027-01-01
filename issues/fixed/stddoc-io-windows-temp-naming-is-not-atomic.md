@@ -3,8 +3,17 @@
 **Severity:** S2 — name-invention and creation split with no retry over ≤26 candidates — temp loops spuriously fail `EEXIST` on Windows
 
 **Found:** 2026-09-11, during the `std/` `///` documentation sweep (code reading).
-**Status:** OPEN — filed, not fixed (documentation-only PR).
-**Severity:** spurious failure + a name-prediction window. Not memory-unsafe.
+**Status:** fixed 2027-01-01 (v0.2.99), from the code: not run on Windows yet.
+
+## The fix
+
+`__yo_sync_mkdtemp` and `__yo_sync_mkstemp` (`src/codegen/async/runtime-io-windows.yo`)
+pick six characters of `[0-9a-z]` (the process, a counter and the performance
+counter, mixed), create the entry exclusively, and pick again on a taken name,
+up to 10000 times. Test: "temporaries held at once all get their own name" in
+`tests/fs/temp.test.yo`; the Windows battery runs it.
+
+The rest is the report as filed.
 
 ## What the code does
 
@@ -79,7 +88,7 @@ NAME generation but not the retry loop or the atomicity that make the POSIX
 functions safe. `std/sys/temp.yo`'s doc calls both "wrappers for
 `mkdtemp`/`mkstemp`", which is true on three platforms out of four.
 
-## Suggested fix (not applied here)
+## Suggested fix
 
 Give the Windows branch the loop POSIX has, in the runtime rather than in
 `std/`, so `std/sys/temp.yo`'s contract holds on every platform:
