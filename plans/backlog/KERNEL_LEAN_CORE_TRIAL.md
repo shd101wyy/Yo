@@ -13,8 +13,8 @@
 2. **Cost (M).** Against Lean's own kernel on the same files and the same machine: 1.24, 1.28 and 1.85 times the
    instructions, and 1.8 to 2.2 times the memory. The time grows with the size of the file. There is no
    declaration that takes more than 6.5 s. These are the figures before v0.2.98; §4 has the ones of v0.2.99.
-3. **Mathlib (M).** Accepted: 820,384 constants, 0 refused, 0 not judged. It took 3.74 T instructions, 78 minutes of CPU and 5.5 GB on one
-   core of the machine used here, and the exporter 13.6 GB beside it. The first run and the second stopped short, and each showed a
+3. **Mathlib (M).** Accepted: 820,384 constants, 0 refused, 0 not judged. With `yo kernel check` of v0.2.99's source it took 3.25 T instructions, 72 minutes of CPU and 5.5 GB on one
+   core of the machine used here; the exporter needs 13.5 GB before that. The first run and the second stopped short, and each showed a
    fault of the kernel that nothing smaller had (§5).
 4. **What must change first.** The export is read as a stream, and an axiom that is declared and never used stops being a refusal
    (§6). Everything after these two makes the check faster and is not needed to start.
@@ -134,27 +134,35 @@ Share of the samples, by the part of `src/kernel/` that ran (`perf record`, on t
 
 ## 5. Mathlib
 
-**Yo's kernel accepts all of Mathlib (M, 2026-12-31).** `yo kernel check` ended with exit code 0, as a program that
-holds the kernel alone. Nothing was refused, left unjudged or assumed.
+**Yo's kernel accepts all of Mathlib (M, 2026-12-31, and again on 2027-01-01).** `yo kernel check` ended with exit code 0 both times.
+Nothing was refused, left unjudged or assumed.
 
 | | |
 | --- | --- |
 | Source | Mathlib at `59eeb892afd065d2c2235b764388c2ea2f47e00b`, Lean 4.38.0-rc1, exported by Lean's own `leanexport` 3.2.0 |
 | The export | 118,667,316 lines, 6,744,548,877 bytes, sha256 `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`: the arena's `mathlib`, byte for byte |
-| Checked | 573,487 theorems, 235,623 definitions, 3,695 opaque constants, 7,575 inductive types, 4 quotient constants |
+| Checked | 573,487 theorems, 235,623 definitions, 3,695 opaque constants, 7,575 inductive types, 4 quotient constants, the same in both runs |
 | Axioms used | `propext`, `Quot.sound`, `Classical.choice`. `sorryAx` is stated and used by nothing |
-| The kernel's cost | 3,735 G instructions, 4,672 s of CPU on one core, 5.5 GB |
-| The exporter's memory | 13.6 GB; both together 18.7 GB |
-| On the clock | 2 h 22 min, with exporter and kernel at the same time on a machine that other jobs shared |
+
+| | 2026-12-31 | 2027-01-01 |
+| --- | --- | --- |
+| The program | the kernel alone | **the whole compiler**, `yo`, built from the source of `c2b9e2d3b7` (v0.2.99) |
+| The kernel's cost | 3,735 G instructions, 4,672 s of CPU on one core, 5.5 GB | 3,249 G instructions, 4,309 s of CPU on one core, 5.5 GB |
+| The exporter's memory | 13.6 GB; both together 18.7 GB | 13.5 GB, before the kernel started |
+| On the clock | 2 h 22 min, both at the same time | 32 min for the export to a file, then 1 h 42 min for the kernel |
+
+Other jobs shared the machine in both runs. Between the two, `src/kernel` lost some unused imports and two methods that nothing called, and nothing else. So
+the 13% fewer instructions come from the compiler that built it or from std. Which of the two was not measured.
 
 The arena gives 7,245 G instructions for Lean's own kernel on this file. That is its published figure, on its machine, and was not measured here.
 
 **What it says, and what not.**
 
-- Every declaration in the file has the type it claims, by this kernel's rules, over those three axioms. It is one run, on one machine.
+- Every declaration in the file has the type it claims, by this kernel's rules, over those three axioms. Two runs say so, both on one machine. The binary
+  that the release publishes is another build of the same source, and it was not run.
 - That the file is what Mathlib's source says rests on Lean's exporter, which skips `unsafe` and `partial` declarations.
 - It is no evidence that the kernel refuses what is wrong. The arena's suite, the altered exports and the planted mistakes test that, and they ran
-  on the same kernel: 455 of 455 exports of the arena, and 2,725 altered ones with none wrong.
+  on the same rules (#3104): 455 of 455 exports of the arena, and 2,725 altered ones with none wrong.
 - The kernel is that of v0.2.99. The kernel of v0.2.98 stops at the first declaration below.
 
 **What it took.** A run ends at the first declaration that the kernel cannot judge. `trial --go-on` names it, assumes it and goes on.
@@ -172,7 +180,8 @@ a wrong proof in: both ended in "not judged".
 say how good the estimate was. The memory was expected at 7.0 to 9.0 GB without the text, which is no longer held, and is 5.5 GB: 48 bytes for each of the 113 M terms, where
 65 to 80 were expected.
 
-**For the nightly job:** exporter and kernel together do not fit a runner of 16 GB. The export goes to the disk first, or the runner is larger. The kernel alone fits.
+**For the nightly job:** exporter and kernel together do not fit a runner of 16 GB. The export goes to the disk first, as in the second run, or the runner is larger. The kernel alone fits; 13.5 GB for
+the exporter leave little room there.
 
 ## 6. What has to change, in order
 
@@ -247,8 +256,11 @@ leanchecker --from-export Init.ndjson    # Lean's own kernel
 yo compile scripts/kernel-trial/trial.yo --std-path ./std --optimize 2 --cc clang -o trial
 ./trial Init.ndjson > init.tsv
 ./trial Init.ndjson --lines 700000       # a prefix
-# Mathlib, with its compiled files and those of its packages in LEAN_PATH. Nothing is written to the disk:
+# Mathlib, with its compiled files and those of its packages in LEAN_PATH. Both at once take 19 GB, nothing is written to the disk:
 leanexport Mathlib | yo kernel check - --axioms propext,Quot.sound,Classical.choice
+# One after the other: 13.5 GB, then 5.5 GB, and 6.7 GB of disk:
+leanexport Mathlib > mathlib.ndjson && sha256sum mathlib.ndjson
+yo kernel check - --axioms propext,Quot.sound,Classical.choice < mathlib.ndjson
 leanexport Mathlib | ./trial --go-on     # names every declaration that fails; never an acceptance
 # The prover's proofs over the slice:
 yo check ./std --std-path ./std --report --proofs-to std.ndjson
@@ -261,7 +273,8 @@ yo check ./std --std-path ./std --report --proofs-to std.ndjson
 - CSLib or any other export but the three and Mathlib's.
 - Anything on a GitHub runner. Its speed is assumed.
 - `unsafe` and `partial` declarations.
-- A second run of Mathlib's check, or of the times of §3. The machine was busy: read a difference of 15% in CPU time as noise. The
+- Mathlib with the binary that a release publishes, or on another machine.
+- A second run of the times of §3. The machine was busy: read a difference of 15% in CPU time as noise. The
   instructions repeat to within 0.1%.
 
 ## 10. How the fastest checkers do it, and what Yo's kernel can take

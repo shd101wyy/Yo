@@ -1232,7 +1232,7 @@ The same kernel accepts the proofs that `--report` finds ([What is proved](#what
 
 The kernel accepts all of [Mathlib](https://github.com/leanprover-community/mathlib4) at commit
 `59eeb892`: 573,487 theorems and 235,623 definitions, over the three axioms `propext`,
-`Classical.choice` and `Quot.sound`, in 78 minutes of CPU time and 5.5 GB. That shows that valid proofs
+`Classical.choice` and `Quot.sound`, in 72 minutes of CPU time and 5.5 GB. That shows that valid proofs
 pass. Whether an invalid one is refused is another question, and Yo's tests ask it with
 altered proofs and with files made to fool a kernel.
 
