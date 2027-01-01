@@ -78,7 +78,9 @@ _abort_after_an_open :: (fn(victims : Rc(RefCell(ArrayList(_Listing))), io : Io)
   io.async({ victims }(e : Io) => {
     path := `/dev/null`.to_cstr();
     fd := e.await(unsafe(IO_file.openat(i32(-100), path.ptr().unwrap(), i32(0), i32(0), e)));
-    match(victims.*.with_mut(xs => xs.pop()), .Some(h) => h.abort(), .None => assert(false, "the victim"));
+    // No victim where an open completes at its start (macOS, epoll): the
+    // awaiter then runs on at once, and the moment does not exist.
+    match(victims.*.with_mut(xs => xs.pop()), .Some(h) => h.abort(), .None => ());
     // `fd` is the lower of the two, so it stays open: a leak of the other shows.
     IO_file.close_sync(fd);
   })
