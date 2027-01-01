@@ -60,3 +60,4 @@ have. A change that renames or deletes something the records use adds its row he
 | `src/evaluator/shared/suspension-analysis.yo`, `analyze_suspension_points`, `analyze_await_points`, `compute_cross_boundary_variables`, `sm->var_<id>`, `__yo_mv_…` move flags | gone (v0.2.99): `src/yir/frames.yo` lays out the frame of a body that suspends; `src/evaluator/shared/yield-walk.yo` counts a generator's `yield`s |
 | `YO_CHECK_RECORDS`, `YO_DROP_TRACE`, `tests/origins/facts/DROPS.tsv`, `scripts/yir-drop-compare.sh` | gone (v0.2.99): they compared the two emitters |
 | `__yo_idx_chk`, `__yo_div_guard`, `__yo_add_chk_*`, `__yo_sh_chk` in the emitted C | gone (v0.2.99): a `check` of the lowered body calls `__yo_ir_check_failed` |
+| `Tr(Item := T)`: `Iterator(Item := i32)`, `Add(T)(Output := T)`, `Coroutine(R)(Yield := Y, Return := T)` | `Tr(Item :: T)` (v0.2.99, VERDICTS-139; `:=` there is E0645, repaired by `yo fix`) |

@@ -66,7 +66,7 @@ lib.yo
   sort: xs : &mut ArrayList(T) [handler: Ord]
   add: (none)
   later: io : Io [io]; -> Impl(Future(Result(i32, String))) [suspends, fallible]
-  numbers: -> Impl(Iterator(Item := Result(i64, String))) [lazy, fallible]
+  numbers: -> Impl(Iterator(Item :: Result(i64, String))) [lazy, fallible]
 ```
 
 参数类型会被完整遍历：结构体字段和枚举载荷、类型参数（`Box`、`Rc`、`Option`、
@@ -205,7 +205,7 @@ impl(
 );
 
 // 计算无法调用处理器：它挂起，并说出自己需要什么。
-total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
+total :: (fn() -> Impl(Coroutine(i64)(Yield :: String, Return :: i64)))(
   coro((_first : i64) => {
     a := yield(String.from("alpha"));
     b := yield(String.from("be"));
@@ -215,7 +215,7 @@ total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
 
 // 驱动方持有协程和处理器，并带着每个答案恢复。
 run :: (
-  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64)), where(H <: Lookup)) -> i64
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield :: String, Return :: i64)), where(H <: Lookup)) -> i64
 )({
   mut(answer) := i64(0);
   while(true, {

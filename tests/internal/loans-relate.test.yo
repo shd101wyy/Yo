@@ -484,11 +484,11 @@ _bounded :: (fn(name : &(str, static), bounds : ArrayList(TypeValue)) -> TypeVal
     )
   )
 );
-/// `Get(Item := a)`, `Get :: trait(Item : Type)`.
+/// `Get(Item :: a)`, `Get :: trait(Item : Type)`.
 _get_of :: (fn(a : &TypeValue) -> TypeValue)(
   Rc.new(TypeValueNode.TraitT(String.from("Get"), trait_t_body(_strs("Item"), _strs("Item"), _one(&t_type()), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from("get_id"), Option(TypeValue).None, shared_list(_strs("Item")), shared_list(_one(a))))
 );
-/// `Bag(Item := a)`, `Bag :: trait(Item : Type, put : (fn(v : Self.Item) -> unit))`.
+/// `Bag(Item :: a)`, `Bag :: trait(Item : Type, put : (fn(v : Self.Item) -> unit))`.
 _bag_of :: (fn(a : &TypeValue) -> TypeValue)({
   put := t_func_simple(_strs("v"), _one(&_bounded("Item", ArrayList(TypeValue).new())), &t_unit());
   Rc.new(TypeValueNode.TraitT(String.from("Bag"), trait_t_body(_strs("Item put"), _strs("Item put"), _two(&t_type(), &put), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from("bag_id"), Option(TypeValue).None, shared_list(_strs("Item")), shared_list(_one(a))))
@@ -503,7 +503,7 @@ _flows :: (fn(slots : &ArrayList(TypeValue), names : &(str, static), types : &Ar
   flows.iter().any({ from, into }(f) => ((f.from == `${from}_id`) && (f.into == `${into}_id`)))
 });
 test("§4.6 a call: a variable that only a bound writes has its type, and passes on what it holds", {
-  // `fn(it : I, f : F, where(I <: Get(Item := A), F <: (Fn(a : A) -> B)))`.
+  // `fn(it : I, f : F, where(I <: Get(Item :: A), F <: (Fn(a : A) -> B)))`.
   a := _bounded("A", ArrayList(TypeValue).new());
   b := _bounded("B", ArrayList(TypeValue).new());
   slots := _two(&_bounded("I", _one(&_get_of(&a))), &_bounded("F", _one(&_fn_of(&a, &b))));
@@ -516,7 +516,7 @@ test("§4.6 a call: a variable that only a bound writes has its type, and passes
   assert(_flows(&slots, "I F A B", &types, "I", "F"), "f may keep the A it is given");
   assert(_flows(&slots, "I F A B", &types, "I", "B"), "f may give back the A it is given");
   assert(!_flows(&slots, "I F A B", &types, "B", "I"), "nothing goes back into the iterator");
-  // `fn(s : S, v : A, where(S <: Bag(Item := A)))`: a member takes the item.
+  // `fn(s : S, v : A, where(S <: Bag(Item :: A)))`: a member takes the item.
   takes := _two(&_bounded("S", _one(&_bag_of(&a))), &a);
   two := _two(&r, &r);
   assert(_flows(&takes, "S A", &two, "A", "S"), "s may keep the A that put is given");
@@ -1367,7 +1367,7 @@ _with_positions :: (fn(body : &Body, counts : &(str, static)) -> Result(Facts, F
 // ---------------------------------------------------------------------------
 // What a bound says of an associated type
 // ---------------------------------------------------------------------------
-/// The type variable `name`, bounded by `Iterator(Item := item)` when there is one.
+/// The type variable `name`, bounded by `Iterator(Item :: item)` when there is one.
 _iterates :: (fn(name : &(str, static), item : Option(TypeValue)) -> TypeValue)({
   mut(bounds) := ArrayList(TypeValue).new();
   mut(levels) := ArrayList(usize).new();
@@ -1398,7 +1398,7 @@ _it :: (fn(t : &TypeValue, p : &TypeValue) -> TypeValue)(_struct("it", "It", "ct
 _counted :: (fn(i : &TypeValue) -> TypeValue)(_struct("counted", "Counted", "ctor_counted", "inner at", _two(i, &t_usize()), _one(i), false));
 _params_t_p :: (fn(ty : &TypeValue) -> ArrayList(String))(match(ty, Rc(.Struct({ id })) => if(id.* == "it", _strs(" p"), _strs("")), _ => ArrayList(String).new()));
 /// `impl(generic(T, p : Origin), It(T, p), Iterator(Item : &(T, p)))` and
-/// `impl(generic(I, A), where(I <: Iterator(Item := A)), Counted(I), Iterator(Item : Tuple(usize, A)))`.
+/// `impl(generic(I, A), where(I <: Iterator(Item :: A)), Counted(I), Iterator(Item : Tuple(usize, A)))`.
 _items :: (fn(receiver : &TypeValue, _trait : &TypeValue, _label : &String) -> Option(TypeValue))({
   t := _iterates("T", .None);
   a := _iterates("A", .None);
@@ -1409,7 +1409,7 @@ _items :: (fn(receiver : &TypeValue, _trait : &TypeValue, _label : &String) -> O
     _ => .None
   )
 });
-/// For `J <: Iterator(Item := B)` at `J := of_`, `B := item`: what each position
+/// For `J <: Iterator(Item :: B)` at `J := of_`, `B := item`: what each position
 /// of `B` holds, as `B`'s index and those of `J`.
 _items_of :: (fn(of_ : &TypeValue, item : &TypeValue, ask : Option(AssociatedTypeFn)) -> String)({
   mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), ask);

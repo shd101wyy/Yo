@@ -1477,22 +1477,22 @@ _gbc_arith_trait_name :: (fn(op : &String) -> Option(String))(
   )
 );
 /// The bound that provides the operator `op` on the type variable `t`, as a
-/// signature writes it (`Add(T)(Output := T)`, `Eq(T)`); `unary` for a prefix
+/// signature writes it (`Add(T)(Output :: T)`, `Eq(T)`); `unary` for a prefix
 /// operator. A shift's count type is the author's: no suggestion.
 _gbc_operator_bound :: (fn(op : &String, t : &String, unary : bool) -> Option(String))(
   cond(
     unary => cond(
-      (op.* == "-") => Option(String).Some(`Neg(Output := ${t.*})`),
-      (op.* == "neg") => Option(String).Some(`Neg(Output := ${t.*})`),
+      (op.* == "-") => Option(String).Some(`Neg(Output :: ${t.*})`),
+      (op.* == "neg") => Option(String).Some(`Neg(Output :: ${t.*})`),
       (op.* == "!") => Option(String).Some(String.from("LogicalNot")),
-      (op.* == "~") => Option(String).Some(`BitNot(Output := ${t.*})`),
+      (op.* == "~") => Option(String).Some(`BitNot(Output :: ${t.*})`),
       true => Option(String).None
     ),
     ((op.* == "==") || (op.* == "!=")) => Option(String).Some(`Eq(${t.*})`),
     ((op.* == "<") || (op.* == ">") || (op.* == "<=") || (op.* == ">=")) => Option(String).Some(`Ord(${t.*})`),
     true => match(
       _gbc_arith_trait_name(op),
-      .Some(n) => Option(String).Some(`${n}(${t.*})(Output := ${t.*})`),
+      .Some(n) => Option(String).Some(`${n}(${t.*})(Output :: ${t.*})`),
       .None => Option(String).None
     )
   )
@@ -1559,7 +1559,7 @@ _gbc_arg_text :: (fn(a : &TypeValue, env : &Option(Environment)) -> String)({
   )
 });
 /// A parameterized trait's application as its constructor call wrote it
-/// (`Same(Q)`, `Eq(K)`, `Add(T)(Output := T)`): the constructor's name, the
+/// (`Same(Q)`, `Eq(K)`, `Add(T)(Output :: T)`): the constructor's name, the
 /// type arguments the mint recorded (`register_trait_ctor_head`,
 /// `register_trait_type_args`) and the associated-type constraints. `env`
 /// resolves a type variable a call bound (the callee's `Q` to the caller's
@@ -1585,7 +1585,7 @@ _gbc_applied_text :: (fn(tr : &TypeValue, env : Option(Environment)) -> Option(S
           while(ap_j < ap_al.len(), {
             match(
               (ap_al.*.*.items.get(ap_j).cloned(), ap_at.*.*.items.get(ap_j).cloned()),
-              (.Some(ap_l), .Some(ap_t)) => ap_assoc.push(`${ap_l} := ${_gbc_arg_text(&ap_t, &env)}`),
+              (.Some(ap_l), .Some(ap_t)) => ap_assoc.push(`${ap_l} :: ${_gbc_arg_text(&ap_t, &env)}`),
               _ => ()
             );
             ap_j = (ap_j + usize(1));
@@ -1601,10 +1601,10 @@ _gbc_applied_text :: (fn(tr : &TypeValue, env : Option(Environment)) -> Option(S
     _ => Option(String).None
   )
 );
-/// A trait a `Dyn` lists, as its source writes it: `Iterator(Item := i32)`,
-/// `Coroutine(i64)`, `Coroutine(i64)(Yield := i64)`. Each label of `open`
+/// A trait a `Dyn` lists, as its source writes it: `Iterator(Item :: i32)`,
+/// `Coroutine(i64)`, `Coroutine(i64)(Yield :: i64)`. Each label of `open`
 /// the trait does not bind is appended as `Label := …`, the binding a
-/// diagnostic asks the writer to add (`Coroutine(i64)(Yield := …, Return := …)`).
+/// diagnostic asks the writer to add (`Coroutine(i64)(Yield :: …, Return :: …)`).
 trait_written_text :: (fn(tr : &TypeValue, open : &ArrayList(String)) -> String)(
   match(
     tr,
@@ -1625,14 +1625,14 @@ trait_written_text :: (fn(tr : &TypeValue, open : &ArrayList(String)) -> String)
       while(j < tw_al.len(), j = (j + usize(1)), {
         match(
           (tw_al.*.*.items.get(j).cloned(), tw_at.*.*.items.get(j).cloned()),
-          (.Some(l), .Some(t)) => binds.push(`${l} := ${_gbc_arg_text(&t, &Option(Environment).None)}`),
+          (.Some(l), .Some(t)) => binds.push(`${l} :: ${_gbc_arg_text(&t, &Option(Environment).None)}`),
           _ => ()
         );
       });
       (k : usize) = usize(0);
       while(k < open.len(), k = (k + usize(1)), {
         if(!tw_al.*.*.items.contains(&open(k)), {
-          binds.push(`${open(k)} := …`);
+          binds.push(`${open(k)} :: …`);
         });
       });
       if(binds.len() > usize(0), {

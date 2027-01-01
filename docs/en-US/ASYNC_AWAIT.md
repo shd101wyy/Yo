@@ -1630,8 +1630,8 @@ whether to go on.
    ```
 
 3. **A generic consumer is an ordinary generic function.**
-   `where(S <: Stream)`, `where(S <: Stream(Item := i32))` and
-   `where(S <: Stream(Item := A))` with a generic `A` all accept sources and
+   `where(S <: Stream)`, `where(S <: Stream(Item :: i32))` and
+   `where(S <: Stream(Item :: A))` with a generic `A` all accept sources and
    combinator chains. A generic `A` is bound from the argument's `Stream` impl,
    so the body can use it (`ArrayList(A)`, `A <: Add(A)`), and the blanket
    combinators (`s.collect(io)`, `s.map(f)`) can be called on the parameter.
