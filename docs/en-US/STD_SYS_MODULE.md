@@ -5,8 +5,8 @@ function per system call, the same on Linux, macOS and Windows, and the event lo
 waits for them. This page says what is in it, how to call it, and how the event loop
 waits on each system.
 
-Most programs never import it. `std/fs`, `std/net`, `std/process`, `std/io` and
-`std/time` are built on it, take safe types instead of raw pointers, and return a
+Most programs never import it. `std/fs`, `std/net`, `std/process`, `std/io`,
+`std/signal` and `std/time` are built on it, take safe types instead of raw pointers, and return a
 `Result`. Use `std/sys` for an operation that they do not offer.
 
 ## The Modules

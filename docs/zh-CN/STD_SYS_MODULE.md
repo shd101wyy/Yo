@@ -1,428 +1,160 @@
-# std/sys 模块
+# `std/sys` 模块
 
-## 设计理念
+`std/sys` 是标准库与操作系统之间的一层：每个系统调用对应一个很薄的函数，在 Linux、macOS 和 Windows
+上相同，再加上等待它们的事件循环。本页说明其中有什么、如何调用，以及事件循环在各个系统上如何等待。
 
-Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成：
+大多数程序从不导入它。`std/fs`、`std/net`、`std/process`、`std/io`、`std/signal` 和 `std/time`
+建立在它之上，接受安全的类型而不是裸指针，并返回 `Result`。只有它们没有提供的操作才用 `std/sys`。
 
-| 平台        | 后端     | 状态      | 描述                                                                       |
-| ----------- | -------- | --------- | -------------------------------------------------------------------------- |
-| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；自有环形层，无库依赖）        |
-| **macOS**   | kqueue   | ✅ 已完成 | kqueue 事件循环：socket/pipe 使用非阻塞 I/O，常规文件使用同步 pread/pwrite |
-| **Windows** | IOCP     | ✅ 已完成 | 使用重叠 I/O 的 I/O 完成端口                                               |
+## 各个模块
 
-所有异步 I/O 操作都与其他异步任务运行在**同一线程**上，只有一个例外：`getaddrinfo` 没有非阻塞形式，所以对名称的 DNS 查询在辅助线程上运行（同时最多四个），其结果在事件循环上处理。
-
-### 为什么使用原生后端？
-
-每个平台直接使用自己的 API，中间没有 **libuv**（Node.js 的跨平台异步 I/O 库）这样的可移植层：
-
-| 因素         | libuv                | 原生后端（Yo）                  |
-| ------------ | -------------------- | ------------------------------- |
-| **事件循环** | 拥有自己的事件循环   | 与 Yo 的 async/await 调度器集成 |
-| **依赖项**   | 需要 libuv 运行时    | 无运行时依赖（静态链接）        |
-| **性能**     | 良好，但有抽象层开销 | 最优——直接使用原生 API          |
-| **控制力**   | 受限于 libuv 的模型  | 完全控制状态机集成              |
-| **复杂度**   | 初期较低，集成时较高 | 初期较高，长期更简洁            |
-
-**核心洞察**：Yo 的 async/await 编译为状态机。平台原生异步 I/O（io_uring、kqueue、IOCP）与此模型完美契合——完成事件直接唤醒状态机。libuv 基于回调的设计需要一个尴尬的桥接层。
-
-## 设计目标
-
-1. **单线程**：所有异步 I/O 在事件循环线程上运行
-2. **无需同步**：事件循环的状态只由一个线程访问，不需要原子操作或锁
-3. **跨平台**：Linux/macOS/Windows 统一 API
-4. **高效**：使用平台原生后端（io_uring/kqueue/IOCP）
-5. **简洁 API**：async/await 语法，无回调
-6. **内存高效**：操作位于等待它的任务的帧中，不分配任何内存
-
----
-
-## 模块结构
-
-`std/sys/` 目录提供底层异步 I/O 基础设施。用户直接导入子模块——没有 barrel `index.yo`：
-
-```
-std/sys/
-├── advise.yo       — fadvise/madvise 文件建议提示
-├── clock.yo        — clock_gettime（实时时钟 + 单调时钟）
-├── constants.yo    — 文件模式、权限、AT_*、DT_*、open 标志、O_*
-├── copy.yo         — copyfile、sendfile
-├── dir.yo          — mkdir、unlink、rename、symlink、link、readlink、getdents/readdir
-├── dns.yo          — getaddrinfo、getnameinfo、addrinfo 访问器
-├── errors.yo       — IoError 枚举与 errno 映射、Display 实现
-├── events.yo       — TTY/poll/FS 事件常量 + FS 事件/poll 包装器
-├── externs.yo      — 运行时辅助 extern（同步系统调用、访问器、waker）
-├── fallocate.yo    — fallocate（预分配文件空间）
-├── fcntl.yo        — getfl/setfl/getfd/setfd（文件描述符标志）
-├── file.yo         — 异步 + 同步文件操作（openat、read、write、stat、fsync 等）
-├── future.yo       — park、yield、complete（IoFuture 在 prelude 中）
-├── iov.yo          — readv/writev/preadv/pwritev + iovec 辅助函数
-├── lock.yo         — flock 建议性锁
-├── mmap.yo         — mmap、munmap、mprotect、msync
-├── pages.yo        — 页大小；映射与释放整页的零填充内存
-├── path.yo         — realpath
-├── perm.yo         — fchmod、chmodat、fchown、chownat、access
-├── pipe.yo         — pipe、dup、dup2
-├── process.yo      — spawn、waitpid、kill
-├── seek.yo         — lseek 包装器
-├── signal.yo       — on_signal、off_signal、kill
-├── signals.yo      — 平台感知的 POSIX 信号编号常量
-├── socket.yo       — 平台感知的 AF_*、SOCK_*、SO_*、TCP_* 常量 + NI_* 常量
-├── socketpair.yo   — 已连接的 socket 对
-├── sockinfo.yo     — getsockname、getpeername、getsockopt、setsockopt
-├── statfs.yo       — statfs + 访问器（同步）
-├── statx.yo        — 文件元数据访问器对象（包装 __yo_statx_t）
-├── sysinfo.yo      — uname、gethostname
-├── tcp.yo          — Socket、bind、listen、accept、connect、send、recv、close
-├── temp.yo         — mkdtemp、mkstemp
-├── time.yo         — utime、futime、lutime（文件时间戳操作）
-├── timer.yo        — sleep(ms)
-├── tty.yo          — tty 初始化/模式/窗口大小/isatty
-├── udp.yo          — Socket、bind、sendto、recvfrom、send、recv、close
-├── umask.yo        — 进程文件创建掩码
-└── unix.yo         — Unix 域 socket
-```
-
-**导入模式**：使用命名空间导入以避免命名冲突，例如：
+没有一个导出全部内容的 `std/sys` 模块。导入你需要的那个，并给它一个名字：
 
 ```yo
 file :: import("std/sys/file");
 dir :: import("std/sys/dir");
-tcp :: import("std/sys/tcp");
-timer :: import("std/sys/timer");
 ```
 
-**每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把一个 `Io` 作为最后
-一个参数。操作是冷 future（`Impl(Future(i32))`）：在被 await 时才通过 await 它的任务的 `Io`
-表提交（`e.raw_vtable().*.read(e.raw_ctx(), op, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
-条目在 `op` 中启动操作，`op` 是 await 它的帧中的一个 `IoOp`，所以被 await 的操作不做任何分配。
-`events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收 `Io`，并立即调用它的表。在创建操作的地方就 await 它：
+| 模块 | 函数 | 在事件循环上等待 |
+| --- | --- | --- |
+| `file` | `openat`、`close`、`read`、`write`、`statx`、`fsync`、`fdatasync`、`ftruncate`、`OwnedFd` | 是 |
+| `file` | `open_sync`、`close_sync`、`write_sync`、`fstat`、`file_size` | 否 |
+| `dir` | `mkdir`、`unlink`、`rename`、`symlink`、`link`、`getdents` | 是 |
+| `dir` | `readlink`、`dirent_*`（读取 `getdents` 的条目） | 否 |
+| `tcp`、`udp`、`unix` | `connect`、`accept`、`send`、`recv`、`sendto`、`recvfrom`、`close`……以及套接字地址 | 是 |
+| `dns` | `getaddrinfo`、`getnameinfo` | 是 |
+| `timer` | `sleep`（毫秒） | 是 |
+| `process` | `spawn`、`spawn_cwd`、`waitpid` | 是 |
+| `process` | `kill`、`exit_status`、`term_signal` | 否 |
+| `events` | `poll_*`（监视描述符）、`fs_event_*`（监视目录） | 回调 |
+| `future` | `park`、`yield_now`、`join_wait`、`complete`：`std/async` 的基础 | 是 |
+| `pipe` | `pipe`、`dup`、`dup2` | 否 |
+| `iov` | `readv`、`writev`、`preadv`、`pwritev` | 否 |
+| `seek`、`copy`、`fallocate`、`advise`、`lock` | `lseek`；`copyfile`、`sendfile`；`fallocate`；`fadvise`、`madvise`；`flock` | 否 |
+| `perm`、`time`、`umask` | `access`、`fchmod`、`chmodat`、`fchown`、`chownat`；`utime`、`futime`、`lutime`；`umask` | 否 |
+| `path`、`temp`、`statfs` | `realpath`；`mkdtemp`、`mkstemp`；`statfs` | 否 |
+| `mmap`、`pages` | `mmap`、`munmap`、`mprotect`、`msync`；整页的清零内存 | 否 |
+| `sockinfo`、`socketpair` | `getsockname`、`getpeername`、`getsockopt`、`setsockopt`；`socketpair` | 否 |
+| `signal`、`signals` | `on_signal`、`off_signal`、`kill`；信号编号 | 否 |
+| `tty` | `tty_init`、`tty_set_mode`、`tty_reset`、`tty_winsize`、`isatty` | 否 |
+| `clock`、`sysinfo`、`fcntl` | `clock_gettime`；`uname`、`gethostname`；`getfl`、`setfl`、`getfd`、`setfd` | 否 |
+| `constants`、`socket`、`statx` | `O_*`、`S_*`、`AT_*`、`DT_*`；`AF_*`、`SOCK_*`、`SO_*`；`Statx`，即文件元数据的各个字段 | |
+| `errors` | `IoError`：作为值的错误码 | |
+| `externs` | 运行时自己的函数；不供程序使用 | |
+
+`yo context std/sys/file` 会打印一个模块的签名。
+
+## 调用方式
+
+需要等待的函数返回 future，并以 `Io` 作为最后一个参数。与所有 future 一样，在被 await 之前它什么也不做。结果是一个
+`i32`：成功时是非负的值，失败时是**取负的错误码**。`IoError.check(r)` 把它变成 `Result(i32, IoError)`：
 
 ```yo
-file :: import("std/sys/file");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ IoError } :: import("std/sys/errors");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
+file :: import("std/sys/file");
+
+// 把文件开头的字节读入 `buf`。
+read_start :: (fn(path : &str, buf : &mut ArrayList(u8), io : Io) -> Impl(Future(Result(i32, IoError))))({
+  name := path.to_owned().to_cstr(); // C 字符串：这些字节加一个 0
+  io.async({ name, buf : &mut buf.* }(io : Io) => {
+    fd := try(IoError.check(io.await(unsafe(file.openat(AT_FDCWD, name.ptr().unwrap(), O_RDONLY, i32(0), io)))));
+    o := file.OwnedFd.new(fd); // 无论如何离开都会关闭描述符
+    IoError.check(io.await(unsafe(file.read(o.fd(), buf.ptr().unwrap(), u32(buf.len()), u64(0), io))))
+  })
+});
 
 main :: (fn(io : Io) -> unit)({
-  fd := io.await(unsafe(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io)));
-  if(fd >= i32(0), {
-    _c := io.await(file.close(fd, io));
-  });
+  mut(buf) := ArrayList(u8).new();
+  buf.resize(usize(64), &u8(0));
+  match(
+    io.await(read_start("/etc/hostname", &mut buf, io)),
+    .Ok(n) => println(`${n} bytes`),
+    .Err(e) => println(`${e}`)
+  );
 });
 export(main);
 ```
 
-在每条退出路径上都必须关闭的文件描述符（包括在 `await` 处被中止的情况）放进 `std/sys/file` 的
-`OwnedFd`：`OwnedFd.new(fd)` 拥有它，`o.fd()` 读取它，`o.take()` 把它交出去，丢弃时关闭没有被取走的描述符。
+- 缓冲区和名字都是裸指针，所以这样的调用写在 `unsafe(...)` 里。在操作结束之前，缓冲区必须一直存在，并且不能移动。
+- `OwnedFd` 在被释放时关闭它的描述符，任务在 `await` 处被中止时也一样。`o.take()` 把描述符交出去。
+- 不在事件循环上等待的函数，运行时会阻塞线程。多数很短；不带 `LOCK_NB` 的 `flock` 和对大文件的 `copyfile` 则不然。
+- 用描述符所属模块的 `close` 关闭它，不要用 `std/libc` 的：事件循环必须知道这个描述符已经不在了。
 
-同步辅助函数（`open_sync`、`fcntl`、`mmap`、地址与 stat 访问器）是阻塞调用，不接收 `Io`。
+操作在你传入的 `Io` 的事件循环上运行（[`Io` 值](./ASYNC_AWAIT.md#io-值)）。
 
----
+## 后端
 
-## 组件状态
+每个需要等待的线程都有自己的事件循环，线程之间互不触碰。事件循环在第一个需要它的操作处启动后端：
 
-### Yo 模块（`std/sys/`）
+| 系统 | 后端 | 文件 | 套接字和管道 |
+| --- | --- | --- | --- |
+| Linux | io_uring 或 epoll | 由内核在后台完成 | 由内核完成，或就绪时进行 |
+| macOS | kqueue | 立即在事件循环的线程上完成 | 描述符就绪时进行 |
+| Windows | I/O 完成端口 | 由内核在后台完成 | 由内核在后台完成 |
 
-| 组件        | 文件            | 状态      | 备注                                                     |
-| ----------- | --------------- | --------- | -------------------------------------------------------- |
-| 常量        | `constants.yo`  | ✅ 已完成 | 文件模式、权限、AT*\*、DT*\*、open 标志                  |
-| Socket 常量 | `socket.yo`     | ✅ 已完成 | 平台感知的 AF*\*、SOCK*\_、SO\_\_、TCP*\*、NI*\*         |
-| 信号        | `signals.yo`    | ✅ 已完成 | 平台感知的 POSIX 信号编号                                |
-| 事件        | `events.yo`     | ✅ 已完成 | TTY/poll/FS 事件常量 + FS/poll 包装器                    |
-| IoError     | `errors.yo`     | ✅ 已完成 | 枚举与 errno 映射、Display 实现                         |
-| Future      | `future.yo`     | ✅ 已完成 | `park`、`yield`、`complete`；`IoFuture` 在 prelude 中    |
-| Externs     | `externs.yo`    | ✅ 已完成 | 运行时辅助 extern；操作经过 `Io`                         |
-| Statx       | `statx.yo`      | ✅ 已完成 | 文件元数据访问器对象                                     |
-| Timer       | `timer.yo`      | ✅ 已完成 | `sleep(ms)`                                              |
-| File        | `file.yo`       | ✅ 已完成 | 异步+同步文件操作（openat、read、write 等）              |
-| Dir         | `dir.yo`        | ✅ 已完成 | mkdir、unlink、rename、symlink、link、readlink、getdents |
-| TCP         | `tcp.yo`        | ✅ 已完成 | Socket、bind、listen、accept、connect、send、recv、close |
-| UDP         | `udp.yo`        | ✅ 已完成 | Socket、bind、sendto、recvfrom、send、recv、close        |
-| Unix        | `unix.yo`       | ✅ 已完成 | Unix 域 socket + 测试                                    |
-| Process     | `process.yo`    | ✅ 已完成 | spawn、waitpid、kill + 测试                              |
-| DNS         | `dns.yo`        | ✅ 已完成 | getaddrinfo、getnameinfo、addrinfo 访问器                |
-| Perm        | `perm.yo`       | ✅ 已完成 | fchmod、chmodat、fchown、chownat、access                 |
-| Time        | `time.yo`       | ✅ 已完成 | utime、futime、lutime（文件时间戳操作）                  |
-| Pipe        | `pipe.yo`       | ✅ 已完成 | pipe、dup、dup2 + 测试                                   |
-| Copy        | `copy.yo`       | ✅ 已完成 | copyfile、sendfile + 测试                                |
-| Signal      | `signal.yo`     | ✅ 已完成 | on_signal、off_signal、kill + 测试                       |
-| TTY         | `tty.yo`        | ✅ 已完成 | tty 初始化/模式/窗口大小/isatty + 测试                   |
-| Temp        | `temp.yo`       | ✅ 已完成 | mkdtemp、mkstemp + 测试                                  |
-| Path        | `path.yo`       | ✅ 已完成 | realpath + 测试                                          |
-| Statfs      | `statfs.yo`     | ✅ 已完成 | statfs + 访问器（同步）                                  |
-| Fcntl       | `fcntl.yo`      | ✅ 已完成 | getfl/setfl/getfd/setfd + 测试                           |
-| Mmap        | `mmap.yo`       | ✅ 已完成 | mmap、munmap、mprotect、msync + 测试                     |
-| Pages       | `pages.yo`      | ✅ 已完成 | 页大小、映射与释放整页 + 测试                            |
-| Lock        | `lock.yo`       | ✅ 已完成 | flock 建议性锁 + 测试                                    |
-| SockInfo    | `sockinfo.yo`   | ✅ 已完成 | getsockname、getpeername、getsockopt、setsockopt + 测试  |
-| SocketPair  | `socketpair.yo` | ✅ 已完成 | 已连接的 socket 对 + 测试                                |
-| Clock       | `clock.yo`      | ✅ 已完成 | clock_gettime（实时时钟 + 单调时钟）+ 测试               |
-| SysInfo     | `sysinfo.yo`    | ✅ 已完成 | uname、gethostname + 测试                                |
-| Umask       | `umask.yo`      | ✅ 已完成 | 进程文件创建掩码 + 测试                                  |
-| Iov         | `iov.yo`        | ✅ 已完成 | readv/writev/preadv/pwritev + iovec 辅助函数 + 测试      |
-| Seek        | `seek.yo`       | ✅ 已完成 | lseek 包装器                                             |
-| Fallocate   | `fallocate.yo`  | ✅ 已完成 | fallocate（预分配文件空间）                              |
-| Advise      | `advise.yo`     | ✅ 已完成 | fadvise/madvise 文件建议提示                             |
+在所有系统上：
 
-### API 覆盖范围
+- 能够立即完成的操作就立即完成，不经过事件循环转一圈。数据已经到达的 `recv` 只花一次系统调用。
+- 定时器是线程的一张表中的一项。启动或取消它不调用系统。单位是毫秒。
+- DNS 查询没有不阻塞的形式，所以它在辅助线程上运行，同时最多四个。结果在事件循环上处理。
+- 接受路径的操作（`mkdir`、`rename`、`unlink`、打开并创建文件）在事件循环的线程上运行。在缓慢的网络文件系统上，它们会拖住事件循环。
 
-| 类别               | API                                                                                   | 状态      |
-| ------------------ | ------------------------------------------------------------------------------------- | --------- |
-| **定时器**         | `sleep`                                                                               | ✅ 已完成 |
-| **文件 I/O**       | `read`、`write`、`open`、`close`、`stat`、`truncate`、`fsync`、`fdatasync`            | ✅ 已完成 |
-| **文件扩展**       | `access`、`realpath`、`utime`、`mkdtemp`、`mkstemp`、`copyfile`、`sendfile`、`statfs` | ✅ 已完成 |
-| **文件建议**       | `fadvise`、`madvise`、`fallocate`、`lseek`                                            | ✅ 已完成 |
-| **目录操作**       | `mkdir`、`unlink`、`rename`、`symlink`、`link`、`readdir`、`getdents`                 | ✅ 已完成 |
-| **权限**           | `chmod`、`chown`、`access`                                                            | ✅ 已完成 |
-| **文件描述符操作** | `dup`、`dup2`、`pipe`、`fcntl`                                                        | ✅ 已完成 |
-| **内存映射**       | `mmap`、`munmap`、`mprotect`、`msync`                                                 | ✅ 已完成 |
-| **文件锁**         | `flock`                                                                               | ✅ 已完成 |
-| **Socket**         | `socket`、`bind`、`listen`、`accept`、`connect`、`send`、`recv`、`sendto`、`recvfrom` | ✅ 已完成 |
-| **Socket 选项**    | `setsockopt`、`getsockopt`、`shutdown`、`getsockname`、`getpeername`、`socketpair`    | ✅ 已完成 |
-| **DNS**            | `getaddrinfo`、`getnameinfo`                                                          | ✅ 已完成 |
-| **信号**           | `on_signal`、`off_signal`、`kill`                                                     | ✅ 已完成 |
-| **TTY**            | `tty_init`、`tty_set_mode`、`tty_reset_mode`、`tty_get_winsize`、`isatty`             | ✅ 已完成 |
-| **FS 事件**        | `fs_event_init`、`fs_event_start`、`fs_event_stop`、`fs_event_close`                  | ✅ 已完成 |
-| **Poll**           | `poll_init`、`poll_start`、`poll_stop`、`poll_close`                                  | ✅ 已完成 |
-| **时钟**           | `clock_gettime`（实时时钟 + 单调时钟）                                                | ✅ 已完成 |
-| **系统信息**       | `uname`、`gethostname`、`umask`                                                       | ✅ 已完成 |
-| **进程**           | `spawn`、`waitpid`、`kill`                                                            | ✅ 已完成 |
-| **向量化 I/O**     | `readv`、`writev`、`preadv`、`pwritev`                                                | ✅ 已完成 |
+### Linux：io_uring 与 epoll
 
----
+当内核具备 io_uring（5.6 或更新）并且允许使用时，运行时就使用它。例如，Docker 的默认配置会阻止它。否则运行时使用 epoll，并在每个线程上向标准错误输出说明一次：
 
-## C 运行时架构
-
-C 运行时被拆分为 `src/codegen/async/` 下的多个专注模块：
-
-| 文件                    | 职责                                                                       |
-| ----------------------- | -------------------------------------------------------------------------- |
-| `runtime.yo`            | 轻量协调器——调用其他运行时模块                                             |
-| `runtime-core.yo`       | 核心调度器：continuation 队列、spawn、wait、并发辅助函数                   |
-| `runtime-io-linux.yo`   | Linux io_uring 异步 I/O                                                    |
-| `runtime-io-macos.yo`   | macOS kqueue 异步 I/O（socket/pipe 非阻塞，常规文件同步 pread/pwrite）     |
-| `runtime-io-windows.yo` | Windows IOCP 异步 I/O                                                      |
-| `runtime-io-common.yo`  | 跨平台：stat 辅助函数、定时器、文件扩展功能、信号、TTY、FS 事件、poll |
-| `runtime-dns.yo`        | 在辅助线程上运行 `getaddrinfo` |
-| `runtime-io-wasm.yo`    | WebAssembly 目标 |
-
-### 各平台功能矩阵
-
-| 类别                        | Linux (io_uring)      | macOS (kqueue)        | Windows (IOCP)                                     |
-| --------------------------- | --------------------- | --------------------- | -------------------------------------------------- |
-| **事件循环集成**            | ✅                    | ✅                    | ✅ (IOCP)                                          |
-| **文件读写**                | ✅                    | ✅                    | ✅ (IOCP)                                          |
-| **文件打开/关闭**           | ✅                    | ✅                    | ✅（同步包装器）                                   |
-| **Stat**                    | ✅ (statx)            | ✅ (struct stat)      | ✅ (\_\_yo_win_stat_t + FILETIME 100ns 精度)       |
-| **fstat（按描述符）**       | ✅ (statx + `AT_EMPTY_PATH`) | ✅ (`fstat`)   | ✅ (`_fstat64` + GetFileInformationByHandle)       |
-| **mkdir/unlink/rename**     | ✅                    | ✅（同步包装器）      | ✅（同步包装器）                                   |
-| **symlink/link**            | ✅                    | ✅（同步包装器）      | ✅ (CreateSymbolicLinkW/CreateHardLinkW)           |
-| **fsync/fdatasync**         | ✅                    | ✅（同步包装器）      | ✅ (`_commit`)                                     |
-| **ftruncate**               | ✅                    | ✅（同步包装器）      | ✅ (`_chsize_s`)                                   |
-| **chmod/chown**             | ✅（同步）            | ✅（同步）            | ✅（同步；仅 chmod；chown 对 -1/-1 返回 0）        |
-| **readlink**                | ✅（同步）            | ✅（同步）            | ✅ (同步，FSCTL_GET_REPARSE_POINT)                 |
-| **dup/dup2/pipe**           | ✅（同步）            | ✅（同步）            | ✅（同步）                                         |
-| **Socket 操作**             | ✅                    | ✅（kqueue 就绪通知） | ✅ (IOCP WSASend/WSARecv)                          |
-| **定时器 (sleep)**          | ✅（每线程定时器堆，限定 io_uring/epoll 的等待） | ✅（每线程定时器堆，限定 `kevent()` 的等待）     | ✅（IOCP 等待超时）                                |
-| **getdents/readdir**        | ✅ (getdents64)       | ✅（readdir 模拟）    | ✅ (FindFirstFileW/FindNextFileW)                  |
-| **access/realpath**         | ✅（同步）            | ✅（同步）            | ✅（同步）                                         |
-| **utime**                   | ✅（同步）            | ✅（同步）            | ✅（同步，FILE_WRITE_ATTRIBUTES 重新打开）         |
-| **mkdtemp/mkstemp**         | ✅（同步）            | ✅（同步）            | ✅（同步）                                         |
-| **copyfile/sendfile**       | ✅（同步）            | ✅（同步）            | ✅ (CopyFileW；sendfile 通过 read/write 实现)      |
-| **statfs**                  | ✅（同步）            | ✅（同步）            | ✅ (GetDiskFreeSpaceEx)                            |
-| **DNS**                     | ✅（辅助线程）            | ✅（辅助线程）            | ✅（辅助线程，WSAStartup 自动初始化）                  |
-| **信号**                    | ✅（同步）            | ✅（同步）            | ✅（本地处理器 + kill(pid=0) + kill(pid,SIGKILL)） |
-| **TTY**                     | ✅（同步）            | ✅（同步）            | ✅ (Console API, GetConsoleScreenBufferInfo)       |
-| **Unix socket**             | ✅ (sockaddr_un)      | ✅ (sockaddr_un)      | ✅ (AF_UNIX Win10 1803+)                           |
-| **进程 spawn**              | ✅ (posix_spawn)      | ✅ (posix_spawn)      | ✅ (CreateProcessW)                                |
-| **fcntl**                   | ✅（同步）            | ✅（同步）            | ✅（尽力抽象）                                     |
-| **mmap**                    | ✅（同步）            | ✅（同步）            | ✅ (CreateFileMapping/MapViewOfFile)               |
-| **flock**                   | ✅（同步）            | ✅（同步）            | ✅ (LockFileEx/UnlockFileEx)                       |
-| **FS 事件**                 | ✅ (inotify)          | ✅ (kqueue+快照)      | ✅ (ReadDirectoryChangesW)                         |
-| **Poll**                    | ✅ (poll)             | ✅ (poll)             | ✅ (select/PeekNamedPipe)                          |
-| **lseek**                   | ✅（同步）            | ✅（同步）            | ✅ (`_lseeki64`)                                   |
-| **getsockname/getpeername** | ✅（同步）            | ✅（同步）            | ✅（同步，Winsock）                                |
-| **socketpair**              | ✅（同步）            | ✅（同步）            | ✅（回环模拟）                                     |
-| **clock_gettime**           | ✅（同步）            | ✅（同步）            | ✅（实时 FILETIME + 单调 QPC）                     |
-| **uname/gethostname**       | ✅（同步）            | ✅（同步）            | ✅（Winsock gethostname + uname 模拟）             |
-| **umask**                   | ✅（同步）            | ✅（同步）            | ✅（自定义模拟——CRT `_umask` 存在缺陷）            |
-| **readv/writev**            | ✅（同步）            | ✅（同步）            | ✅ (Win32 ReadFile/WriteFile + WSA 用于 socket)    |
-| **fallocate**               | ✅（同步）            | ✅（同步）            | ✅ (FileAllocationInfo)                            |
-| **fadvise/madvise**         | ✅（同步）            | ✅（同步）            | ✅（fadvise 无操作 + MADV_DONTNEED 尽力实现）      |
-
----
-
-## 架构
-
-### 带异步 I/O 的事件循环
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                    事件循环（主线程）                           │
-│                                                                │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │                      就绪队列                           │   │
-│  │  ┌─────┐ ┌─────┐ ┌─────┐                               │   │
-│  │  │任务1│ │任务2│ │任务3│  ...                          │   │
-│  │  └─────┘ └─────┘ └─────┘                               │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                         │                                      │
-│                         ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │              取出下一个就绪任务                          │   │
-│  │    - 运行直到 await                                     │   │
-│  │    - 若为 I/O await，提交到平台后端                      │   │
-│  │    - 若已就绪，继续执行                                  │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                         │                                      │
-│                         ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │              I/O 完成检查（非阻塞轮询）                  │   │
-│  │    - 提取结果（读写字节数、错误）                        │   │
-│  │    - 唤醒等待中的状态机                                  │   │
-│  │    - 加入就绪队列                                        │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                         │                                      │
-│                         ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │    若无就绪任务但有待处理 I/O，阻塞在后端上              │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
+```text
+[Yo] io_uring unavailable (Operation not permitted); async I/O running on the epoll fallback
 ```
 
-### 平台抽象层
+两者的结果相同。使用 epoll 时，普通文件在事件循环的线程上立即读写。内核有 io_uring 但缺少某个操作时，这个操作也立即完成。不需要安装任何东西：这些代码是程序的一部分。
 
-```c
-// 初始化平台后端（事件循环启动时调用一次）
-void __yo_io_init(void);
-void __yo_io_cleanup(void);
-
-// 检查待处理 I/O
-bool __yo_has_pending_io(void);
-
-// 轮询/等待完成
-int __yo_io_poll(void);   // 非阻塞，返回完成数量
-int __yo_io_wait(void);   // 阻塞，等待至少一个完成
-```
-
-### Linux：io_uring
-
-io_uring 是 Linux 的现代异步 I/O 接口（内核 5.1 引入；本运行时的版本下限见下表）：
-
-- **提交队列 (SQ)**：用于提交 I/O 请求的环形缓冲区
-- **完成队列 (CQ)**：用于已完成 I/O 结果的环形缓冲区
-- **零拷贝**：用户空间与内核之间的共享内存
-- **批处理**：每次系统调用可提交多个 I/O 操作
-- **真正异步**：由内核执行 I/O，而非仅通知
-
-**无库依赖**：环形层（setup/mmap、提交、完成、每种操作一个函数）是 Yo 自己依据内核接口编写的，作为生成的 C 代码的一部分，使用 `__yo_kring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
-
-**内核版本要求：**
-
-| 内核版本            | 功能                                                                |
-| ------------------- | ------------------------------------------------------------------- |
-| **5.6+**           | 核心操作集：read/write、openat/close/statx/fsync、socket（accept/connect/send/recv/sendmsg/recvmsg） |
-| **5.11+**          | `renameat` / `unlinkat`（重命名、删除文件或目录）                    |
-| **5.15+**          | `mkdirat` / `symlinkat` / `linkat`（创建目录、符号链接、硬链接）      |
-| **5.19 / 6.0 / 6.1** | `COOP_TASKRUN` / `SINGLE_ISSUER` / `DEFER_TASKRUN` 设置标志——一并请求，内核拒绝时自动降级重试 |
-| **6.14+**          | 异步 `ftruncate`（更早的内核通过 future 返回 `-EINVAL`）              |
-
-若内核支持 io_uring 但早于某项操作所在行的版本，运行时会像 epoll 回退那样同步完成该操作。它在建立环形队列时向内核查询一次支持哪些操作码（`IORING_REGISTER_PROBE`），因此该操作仍然可用，而不会以 `-EINVAL` 失败。若 io_uring 完全无法初始化（Docker 默认 seccomp 配置、gVisor、加固内核等），运行时改用 epoll 回退，名称类操作以同步方式完成（见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md) 中的后端阶梯）。
+环境变量 `YO_IO_BACKEND` 用来选择：`auto`（默认）、`uring` 或 `epoll`。指定的后端无法启动时，程序以错误结束；写成其他值也是如此。
 
 ### macOS：kqueue
 
-macOS 使用 `kqueue` 进行异步 I/O——一种单线程、拉取式的事件通知机制。
+`kqueue` 报告描述符何时就绪。普通文件的读写立即完成。系统会合并定时器唤醒，所以 1 ms 的 sleep 大约需要 1.25 ms。
 
-对于**文件 I/O**，macOS 对常规文件使用同步 `pread`/`pwrite`（得益于统一缓冲区缓存，在 macOS 上速度很快）。`pread` 返回 `ESPIPE`（pipe、socket、FIFO）或 `ENXIO`（TTY）时，操作改用带 `EVFILT_READ`/`EVFILT_WRITE` 就绪通知的非阻塞 I/O；以 `O_APPEND` 打开的描述符写在文件末尾（macOS 的 `pwrite` 会遵循给定的偏移）。
+### Windows：完成端口
 
-对于 **socket I/O**，运行时创建的每个 socket 都设置为 `O_NONBLOCK`：
+`recv`、`send`、`recvfrom`、`sendto`、`accept` 以及文件读写是重叠操作，由系统在后台完成。打开和关闭文件，以及针对名字的操作，立即完成。Winsock
+的错误会转换成与其他系统相同的错误码，所以 `IoError` 给它们同样的名字（`AddressInUse`、`WouldBlock`……）。
 
-- 每次 `accept`/`recv`/`recvfrom`/`send`/`sendto` 首先尝试非阻塞调用（`MSG_DONTWAIT`），除非同一描述符上仍有更早的同方向操作在挂起；返回 `EAGAIN`/`EWOULDBLOCK` 时挂起在该描述符的注册上
-- 每个描述符每个方向一个 `EV_DISPATCH` knote，每次挂起时重新启用（`EV_ADD|EV_ENABLE`，随事件循环的下一次 `kevent()` 一并提交）；挂起的操作按方向排成 FIFO，通过按 fd 索引的槽位表以 `(ident, filter)` 查找；`connect` 完成后检查 `SO_ERROR`
-- 中止任务会取消其挂起的操作（`-ECANCELED`）；关闭描述符或对其执行 `dup2` 会让其上挂起的操作以 `-EBADF` 失败
-- 所有完成事件通过 `kevent()` 在事件循环线程上收集——无需跨线程同步
+## 操作的保证
 
-**定时器**：每线程定时器堆；事件循环阻塞的 `kevent()` 以最早的截止时间为界，因此设置与取消一次 sleep 都不需要系统调用。
+以下各点在每个系统上都成立：
 
-### Windows：IOCP
+- **关闭描述符会结束在它上面等待的操作**，错误为 `EBADF`。用 `dup2` 覆盖它也一样。
+- **中止任务会取消它所等待的操作**，被中止的 `recv` 不取走任何数据。系统无法立即收回操作时，任务和它的缓冲区会保留到操作结束
+  （[取消任务](./ASYNC_AWAIT.md#取消任务)）。
+- **向已关闭的对端写入，在 `std/net` 中是一个错误**（`BrokenPipe`），绝不会是信号 `SIGPIPE`。在 `std/sys` 中，这是
+  `stream_write` 的行为；`send` 则原样传递你的标志。
+- **同一个流套接字上同时有两个 `recv`** 时，它们得到的字节各不相同，但在 io_uring 上，后发出的那个可能得到较早的字节。请只在一个任务中读一个流。
 
-IOCP 是 Windows 原生的异步 I/O 机制：
+有一点不同：在 macOS 上以及使用 epoll 时，`accept`、`connect`，以及对管道或终端的 `read` 和
+`write`，需要非阻塞的描述符（`O_NONBLOCK`）。std 创建的每个套接字和管道都是。阻塞的描述符会在调用期间一直拖住事件循环。
 
-- **基于完成**：在 I/O 操作完成时通知
-- **真正异步**：由内核执行 I/O 操作
-- **重叠 I/O**：使用 OVERLAPPED 结构管理异步状态
-- Socket 在创建/accept 时关联到 IOCP
-- TCP send/recv 使用带 OVERLAPPED 的 `WSASend`/`WSARecv`
-- 文件句柄在打开时通过 `CreateIoCompletionPort` 关联；重复关联会被容忍（第二次调用的 `ERROR_INVALID_PARAMETER` 被忽略）
-- Winsock 通过 `__yo_io_init()` 中的 `WSAStartup` 延迟初始化
-- Winsock 错误码在每个 socket 错误出口处被翻译成 errno（`__yo_wsa_to_errno`），因此 `IoError.from_errno` 在 Windows 上也能像其他平台一样分类：`WSAEADDRINUSE` 表现为 `AddressInUse`，would-block 表现为 `WouldBlock`，没有 errno 对应项的错误码表现为 `EIO`
-- `readlink` 读取重解析点（`FSCTL_GET_REPARSE_POINT`）：符号链接/联接（junction）返回去掉对象管理器前缀的 substitute 名称，非链接以 `EINVAL` 失败 —— 与 POSIX `readlink` 契约一致
+## Windows 上的差异
 
-**头文件冲突保护**：Windows 上每个生成的 C 文件都会输出 `WIN32_LEAN_AND_MEAN` 和 `_WINSOCKAPI_`，以防止 `winsock.h`/`winsock2.h` 重定义错误。
+- `symlink` 需要管理员权限或开发者模式。
+- 文件时间的精度是 100 ns。
+- `on_signal` 对 `SIGINT`、`SIGTERM` 以及 C 库的其他信号有效。`kill` 可以探测一个进程（信号 0）和结束它（`SIGKILL`）。
+- `fchown` 和 `chownat` 不改变任何东西。`fadvise` 什么也不做。
+- `setfl` 只能对套接字和管道设置 `O_NONBLOCK`，`getfl` 返回 0。
+- `flock` 的锁是强制性的：没有请求锁的程序也会被挡住。
 
-### 状态机集成
+## WebAssembly
 
-任务内的 `io.await(file.read(fd, buf, n, offset, io))` 启动这个冷 future，由它在自己帧的
-一个字段中放置一个操作（`IoOp`，即运行时的 `__yo_io_future_t`，布局与状态机相同：future
-前缀加 `result`），并用它调用该 `Io` 的 `read` 条目；对原生 `Io` 而言，该条目把操作提交给
-本线程的后端，或当场完成它。整个过程不做任何分配。随后 await 读取操作的 `state`：已经完成的操作（`-1`，macOS 和 Windows 上普通文件的常见情况）
-内联继续；否则任务把自己登记为该 future 的续体并返回事件循环，由后端的完成事件唤醒它。
+| | `wasm32-unknown-emscripten` | `wasm32-wasip1` |
+| --- | --- | --- |
+| 任务、定时器 | 有 | 有 |
+| 读写已打开的描述符 | 有 | 有 |
+| 按名字访问文件 | 有 | `ENOSYS` |
+| 套接字、DNS、进程、监视文件 | `ENOSYS` | `ENOSYS` |
 
----
-
-## 性能特征
-
-### 内存使用
-
-**10,000 个并发异步 I/O 操作：**
-
-| 资源                         | 开销                             |
-| ---------------------------- | -------------------------------- |
-| 小任务                       | 10,000 × ~100 字节 = **约 1 MB** |
-| io_uring SQE（环形，可复用） | 1024 × 64 字节 = **64 KB**       |
-| **合计**                     | **约 1 MB**                      |
-
-10,000 个各保留 1 MB 栈的线程占用 10 GB 地址空间。
-
-### 吞吐量
-
-- io_uring 批量提交：减少系统调用次数
-- 许多操作零拷贝（Linux）
-- 无线程上下文切换（单线程）
-- 状态机恢复执行：约 10–50 ns
-
-### 延迟
-
-| 阶段            | 大致开销    |
-| --------------- | ----------- |
-| io_uring 提交   | ~50–100 ns  |
-| io_uring 完成   | ~100–200 ns |
-| kqueue kevent() | 有就绪事件时约 200 ns；零超时且什么也没找到时约 12 µs（macOS 26），运行时以约 0.2 µs 的 `select()` 探测避免这种调用 |
-| IOCP 完成       | ~100–300 ns |
-
----
-
-## 已知的 Windows 限制
-
-- **符号链接需要提升权限**：`CreateSymbolicLinkW` 需要管理员权限或开发者模式。`lutime` 符号链接测试在未提升权限时预期会失败。
-- **NTFS 纳秒精度为 100 ns**：FILETIME 以 100 纳秒为间隔存储时间。不能被 100 整除的纳秒值会被截断（例如 123456789 ns → 123456700 ns）。
-- **UDP sendto/recvfrom 是同步的**：与 TCP send/recv (IOCP) 不同，UDP 使用阻塞的 Winsock 调用（数据报在实践中会立即完成）。
-
----
-
-## 参考资料
-
-### Linux (io_uring)
-
-- [io_uring 文档](https://kernel.dk/io_uring.pdf)
-- [io_uring man pages](https://man7.org/linux/man-pages/man7/io_uring.7.html)
-
-### macOS (kqueue)
-
-- [kqueue(2) man page](https://www.freebsd.org/cgi/man.cgi?query=kqueue&sektion=2)
-- [Apple kqueue 文档](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/kqueue.2.html)
-
-### Windows (IOCP)
-
-- [I/O 完成端口 (MSDN)](https://learn.microsoft.com/en-us/windows/win32/fileio/i-o-completion-ports)
-- [Winsock 2 参考](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-reference)
+在 `wasm32-wasip1` 下，调用了以下任一函数的程序会在启动时得到 WebAssembly 运行时的错误 `unknown import`：`pipe`、`dup2`、
+`readlink`、`realpath`、`access`、`fchmod`、`chmodat`、`fchown`、`chownat`、`utime`、`futime`、`lutime`、`statfs`、
+`fallocate`、`umask`。见 [WASM.md](./WASM.md)。

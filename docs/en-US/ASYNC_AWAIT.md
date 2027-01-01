@@ -209,7 +209,7 @@ with the address sanitizer, which is its default.
 | `select(f, g, io)` | two futures | `.Some(.First(a))` or `.Some(.Second(b))`, whichever completed first; the other is aborted |
 | `timeout(f, limit, io)` | a future and a `Duration` | `.Ok(value)`, or `.Err(TimeoutError.Elapsed)`, and then `f` is aborted |
 
-The four that take a list panic when it is empty. `select` is `.None` when
+`race`, `race_first`, `any` and `any_first` panic on an empty list. `select` is `.None` when
 both futures were aborted, and `timeout` is `.Err(TimeoutError.Aborted)` when `f`
 was.
 
@@ -286,6 +286,9 @@ main :: (fn(io : Io) -> unit)({
 });
 export(main);
 ```
+
+`interval(period, io)` of `std/time/sleep` is for work that repeats: each `io.await(t.tick(io))` waits for the
+next point of a fixed rhythm, however long the work in between took.
 
 Give `timeout` the work itself. A task that is already spawned can be waited for
 with a limit, `timeout(h.join(io), d, io)`, but when the limit passes, only the
@@ -381,7 +384,8 @@ export(main);
 
 The task owns its connection (`{ conn }` moves it in), and the socket is closed when
 the task ends, however it ends. `SocketAddr.any(port)` listens on every network
-interface, `SocketAddr.loopback(port)` on this machine alone.
+interface, `SocketAddr.loopback(port)` on this machine alone. `std/net` also has `UdpSocket` and, for
+sockets that are files, `UnixListener` and `UnixStream`.
 
 For HTTP, `std/http` has a small server. It handles one connection at a time and
 one request per connection, which is right for a local tool or a test:
