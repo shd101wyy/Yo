@@ -388,7 +388,8 @@ error: the unsafe functions of 1 module(s) rose above the unsafe baseline (RV-1,
 - **程序是正确的。** 安全代码仍可能有逻辑错误、panic、死循环或耗尽内存。对付第一种的工具是契约
   （[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)）。
 - **什么都不泄漏。** 引用环会泄漏（[见上文](#引用环会泄漏)）。
-- **栈溢出时给出消息。** 递归过深会以操作系统的段错误结束。它不会继续写进别的内存。
+- **栈用尽时有序结束。** 递归过深时，操作系统会结束进程，此后程序中的任何代码都不再运行。调用能有多深，见
+  [FUNCTIONS.md](./FUNCTIONS.md#调用能有多深)。
 - **关于不安全代码和 C 的任何事。** 一处错误的 `unsafe(...)`，或一个错误的 C 声明，都可能破坏离它很远的安全代码。std 和依赖
   中的这类代码也包括在内。
 - **检查本身没有 bug。** 借用检查器经过测试，但没有被证明。依赖它的程序最好用 `yo test` 测试：它的 AddressSanitizer 运行能看到

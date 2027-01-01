@@ -429,8 +429,9 @@ beside each block, and its report at exit never changes the exit status.
   safe code. Contracts are the tool for the first of these
   ([FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)).
 - **That nothing leaks.** A reference cycle leaks ([above](#reference-cycles-leak)).
-- **A message for a stack overflow.** Recursion that is too deep ends in a segmentation fault from the
-  operating system. It does not run on into other memory.
+- **An orderly end when the stack is exhausted.** Recursion that is too deep makes the operating system end the
+  process, and nothing in the program runs after it. [FUNCTIONS.md](./FUNCTIONS.md#how-deep-a-call-can-go) says how
+  deep a call can go.
 - **Anything about unsafe code and C.** One wrong `unsafe(...)`, or one wrong C declaration, can break safe code
   far away from it. That includes the code in std and in your dependencies.
 - **That the checks have no bug.** The borrow checker is tested, not proved. Programs that lean on it are best

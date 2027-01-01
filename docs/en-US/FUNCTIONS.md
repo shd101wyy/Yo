@@ -533,7 +533,7 @@ The compiler answers a few bounds from the structure of a type, without an `impl
   closure that captures by `&` and a future that borrows are not `Escapable`. `Rc.new` and `Arc.new` ask for it, and a
   call that does not meet it is E0909.
 - `TrivialDrop`: nothing runs when the value is dropped
-  ([OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#trivialdrop)).
+  ([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md#trivialdrop-what-a-reset-may-forget)).
 
 ## Partial Application with `_`
 

@@ -469,7 +469,7 @@ Iterator: its associated type Item is String, not i32.`
   含有裸指针的类型两者都没有，除非作者用 `unsafe(impl(T, Send()))` 作出担保。
 - `Escapable`：值不持有引用，所以可以比任何借用活得更久。引用、持有引用的类型、以 `&` 捕获的闭包和带借用的 future
   都不是 `Escapable`。`Rc.new` 与 `Arc.new` 要求它，不满足的调用是 E0909。
-- `TrivialDrop`：值被丢弃时什么也不运行（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#trivialdrop)）。
+- `TrivialDrop`：值被丢弃时什么也不运行（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md#trivialdropreset-可以遗忘的值)）。
 
 ## 使用 `_` 进行偏应用（Partial Application）
 
