@@ -191,6 +191,32 @@ deferred_error_count :: (fn() -> usize)(g_pending_deferred_errors.with(_c_len_1)
 truncate_deferred_errors :: (fn(n : usize) -> unit)({
   g_pending_deferred_errors.with_mut({ n }(xs) => xs.truncate(n));
 });
+/// Whether an error with a repair is recorded where that is possible, and the
+/// evaluation goes on: `yo fix` asks for it, so one evaluation repairs every site
+/// of a file. `comptime_expect_error` takes it back for its argument, whose
+/// error is wanted.
+(mut(g_repairs_collected) : bool) = false;
+/// Sets that and returns what it was.
+set_repairs_collected :: (fn(on : bool, ensures(was == old(g_repairs_collected)), ensures(g_repairs_collected == on)) -> (was : bool))({
+  was := g_repairs_collected;
+  g_repairs_collected = on;
+  was
+});
+/// Records those of `found` that have a repair, when they are collected. Whether
+/// there was one.
+collect_repairs :: (fn(found : &ArrayList(Diagnostic), ensures(!any || (g_repairs_collected && !found.is_empty()))) -> (any : bool))({
+  if(!g_repairs_collected, {
+    return(false);
+  });
+  (any : bool) = false;
+  for(found, d => {
+    if(d.repair.is_some(), {
+      emit_deferred_error(d);
+      any = true;
+    });
+  });
+  any
+});
 /// ── Diagnostic codes (P2, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md §5) ──────────
 /// `E` + 4 digits, allocated per error FAMILY (never renumbered once
 /// published). Bands: E00xx–E02xx syntax (lexer+parser), E03xx–E05xx
@@ -1814,7 +1840,7 @@ export(render_diagnostics_human, render_diagnostics_short, render_diagnostics_js
 export(render_diagnostics_sarif);
 export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, with_std_directory, emit_chatter, keep_stdout_for_data);
 export(set_color_enabled, color_enabled);
-export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors);
+export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors, set_repairs_collected, collect_repairs);
 export(forget_warnings, take_user_warnings, flush_user_warnings, rendered_user_warnings);
 export(edit_distance, suggest_name);
 export(register_std_export, lookup_std_exporters, lookup_std_modules_under);

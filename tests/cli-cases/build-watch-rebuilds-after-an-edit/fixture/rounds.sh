@@ -15,13 +15,26 @@ after() {
   done
   echo "no round after $1"; cat yo-out-log.txt; exit 1
 }
-says() { echo "$1"; yo-out/*/bin/$2 || { cat yo-out-log.txt; exit 1; }; }
+# One edit can make two rounds: under load the watch sees the `touch` too. So the
+# program of a round is waited for, by its name.
+says() {
+  echo "$1"
+  for i in $(seq 1 2400); do
+    ls yo-out/*/bin/$2 > /dev/null 2>&1 && break
+    kill -0 $watch 2>/dev/null || break
+    sleep 0.1
+  done
+  yo-out/*/bin/$2 || { cat yo-out-log.txt; exit 1; }
+}
+# The new text comes in one step: a poll between the emptying of the file and the
+# writing would be a round of its own, for an empty module.
+edit() { mkdir -p yo-out; echo "$2" > yo-out/edit; mv yo-out/edit "$1"; }
 
 after 0
 says "round 1" one
-n=$(rounds); echo 'words :: (fn() -> &(str, static))("the new text of round 2"); export(words);' > src/words.yo
+n=$(rounds); edit src/words.yo 'words :: (fn() -> &(str, static))("the new text of round 2"); export(words);'
 after $n src/words.yo
 says "round 2" one
-n=$(rounds); echo 'program_name :: "three"; export(program_name);' > settings.yo
+n=$(rounds); edit settings.yo 'program_name :: "three"; export(program_name);'
 after $n settings.yo
 says "round 3" three
