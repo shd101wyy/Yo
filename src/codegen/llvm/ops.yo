@@ -794,11 +794,11 @@ check_failed :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contain
 CHECK_FAILED_WITH :: "__yo_ll_check_failed_with";
 CHECK_FAILED_AT :: "__yo_ll_check_failed_at";
 /// How to read the two numbers a check shows, and the two.
-_Shown :: struct(how : u32, found : IrValue, limit : IrValue);
-derive(_Shown, Clone);
+Shown :: struct(how : u32, found : IrValue, limit : IrValue);
+derive(Shown, Clone);
 /// End the program with `message` and `detail` at `token`, in a file that is
 /// named as `report_site` names it.
-fixed_failure :: (fn(p : &mut Printer, message : &String, detail : &Option(String), token : &Token, written : bool, shown : &Option(_Shown), ensures(p.w.current == old(p.w.current))) -> unit)({
+fixed_failure :: (fn(p : &mut Printer, message : &String, detail : &Option(String), token : &Token, written : bool, shown : &Option(Shown), ensures(p.w.current == old(p.w.current))) -> unit)({
   how := match(shown, .Some(s) => s.how, .None => u32(0));
   path := (p.site_path)(&token.*.*.module_path.*, written);
   report := fixed_report_of(&path, message, detail, how, token.*.*.row + u32(1), token.*.*.column + u32(1));
@@ -886,7 +886,7 @@ report_site :: (fn(p : &mut Printer, body : &Body, location : Option(Operand), t
   .Ok(())
 });
 /// The tested value and its limit, as `check_failed` takes them.
-_shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), ensures(match(&r, .Ok(both) => (both.is_none() == shown.is_none()), .Err(_) => true))) -> (r : Result(Option(_Shown), Unprinted)))({
+_shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), ensures(match(&r, .Ok(both) => (both.is_none() == shown.is_none()), .Err(_) => true))) -> (r : Result(Option(Shown), Unprinted)))({
   pair := match(shown, .Some(s) => s, .None => return(.Ok(.None)));
   num := try(_num_of(p, &try(type_of_operand(body, pair.found))));
   signed := match(num, .Int(s) => s, _ => return(.Err(_form(String.from("a check shows a value that is no integer")))));
@@ -895,7 +895,7 @@ _shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), ensure
   });
   found := try(operand_word(p, body, pair.found));
   limit := try(operand_word(p, body, pair.limit));
-  .Ok(.Some(_Shown(how : if(signed, u32(2), u32(1)), found : p.w.emit_int_cast(found, I64, signed), limit : p.w.emit_int_cast(limit, I64, signed))))
+  .Ok(.Some(Shown(how : if(signed, u32(2), u32(1)), found : p.w.emit_int_cast(found, I64, signed), limit : p.w.emit_int_cast(limit, I64, signed))))
 });
 /// Whether `kind` is a clause the program wrote; the others are the lowering's
 /// guards.
@@ -975,4 +975,4 @@ check :: (fn(p : &mut Printer, body : &Body, kind : CheckKind, operand : Operand
   p.w.start_block(passed);
   .Ok(())
 });
-export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, CHECK_FAILED_WITH, CHECK_FAILED_AT, check_failed, fixed_failure, PANICKED, panicked, report_site, check);
+export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, CHECK_FAILED_WITH, CHECK_FAILED_AT, check_failed, Shown, fixed_failure, PANICKED, panicked, report_site, check);
