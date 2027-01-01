@@ -33,6 +33,7 @@ More shapes of it:
 - The same with the members in impls of their own: `impl(T, go : ... self.val() ...)` above `impl(T, val : ...)`. With a type called `T` the answer was right by chance: `std` has an impl over the references of a parameter `T`, and a receiver of that name had its pending impls evaluated first.
 - `impl(T, go : ... self.val() ..., C(val : ...))`: a trait entry that stands after the member. With no other `val` on the type it is E0610.
 - `G(i32).val(&x)`, where a generic impl gives every `G(X)` a trait's `val` and `G(i32)` has a `val` of its own: the trait's, in every order, while `x.val()` is the type's own.
+- `T.inner(b)` in a member above `inner : (fn(x : &Box(i32)) -> i32)(...)`, with an owned `b` passed bare to the `&` parameter: accepted, and E0914 with the two members swapped.
 - `f := T.val` as a value, with a method of the type's own and a trait's of that name: `Failed to evaluate`, in one order.
 
 **Workaround (v0.2.99 and before):** write the member that is called before the one that calls it. It does not help two members that call each other: give one of them a name that no trait of the type has.
@@ -50,8 +51,10 @@ A lookup knows the candidates before it answers:
 - `_member_at_hand` (`src/evaluator/exprs/property-access.yo`) does both for a read through the type's name, and the type's registered method comes before a generic impl's.
 - An `impl` with several parts, own members or trait entries, is an impl for each part (`module_statements`, `src/evaluator/context.yo`), so their order is the order of impls.
 
+In the body of a function, statements are evaluated in their order, and two `impl`s of one type there are two statements: a call in the first does not know the second. Inside one `impl` the order does not matter there either.
+
 A program that depended on the order changes: a call that took a trait's method takes the type's own, and one that took the first of two traits' is E0616.
 
 ## Test
 
-`tests/member-order.test.yo` has each shape in every order of its parts. `tests/cli-cases/check-the-order-of-members-and-the-ambiguous-call` has the E0616 in both orders.
+`tests/member-order.test.yo` has each shape in every order of its parts. `tests/cli-cases/check-the-order-of-members-and-the-ambiguous-call` has the E0616 and the E0914 in both orders.
