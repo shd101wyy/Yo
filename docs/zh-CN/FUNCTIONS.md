@@ -670,3 +670,51 @@ Yo 不保证对 `recur` 或任何调用做尾调用消除，因此很深的递�
   )
 );
 ```
+
+### 调用能有多深
+
+每个尚未返回的调用都在其线程的栈上占有一个栈帧，而栈不会超过自己的大小：
+
+| 线程 | 栈 |
+| --- | --- |
+| 运行 `main` 的线程 | 系统给进程主线程的大小：在 Linux（`ulimit -s`）和 macOS 上通常是 8 MiB。在 Windows 上，`main` 运行在自己的 1 GiB 线程上 |
+| 程序启动的线程：`Thread`、`ThreadPool` 的工作线程、`spawn_blocking` | 2 MiB；Windows 上是 1 MiB |
+| WebAssembly | 1 MiB；`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变它 |
+
+小函数在不优化时每次调用约占 100 字节，使用 `--optimize 2` 时占 16 到 50 字节：不优化时，
+在 `main` 中大约可以嵌套 85,000 层，在 `Thread` 中大约 20,000 层。格式化文本或返回大值的
+函数占几千字节。丢弃一个很长的 box 链表也是递归，每个节点一次调用；它的 `clone`、`==` 和
+`Debug` 也一样。
+
+栈用尽时程序结束。在 Linux 和 macOS 上，它会说明是哪一个栈：
+
+```text
+stack overflow in the main thread, whose stack has 8 MiB
+help: a root module that declares `main_stack_size :: usize(...)` runs main on a stack of that many bytes
+```
+
+来自程序外部的文本不能决定 std 解析器的递归深度：数组与对象（或表）嵌套超过 128 层时
+`json.parse` 和 `toml.parse` 拒绝它，分组嵌套超过 128 层时 `Regex.new` 拒绝它，错误都是
+`NestedTooDeep(limit, pos)`。128 层在表中的每个栈上都放得下。
+
+深度没有已知上限的递归，最好写成在 `ArrayList` 上的循环，它在堆上增长。如果递归是正确的写法，
+只是需要更多空间，就由根模块（传给 `yo compile` 的文件，或 `build.yo` 中 `root` 指定的文件）
+提出：
+
+```yo
+main_stack_size :: usize(268435456); // 256 MiB
+
+depth :: (fn(n : u64) -> u64)(
+  if(n == u64(0), u64(0), u64(1) + depth(n - u64(1)))
+);
+main :: (fn() -> unit)({
+  _levels := depth(u64(1000000));
+});
+export(main);
+```
+
+此时 `main` 运行在一个拥有该栈的线程上，因此**不在**进程的主线程上，而某些系统库要求主线程
+（例如 macOS 上的窗口）。该大小是地址空间：只有调用加深时才会使用内存。环境变量
+`YO_MAIN_STACK_MB` 以 MiB 为单位替换这个大小，并且只对这样的程序有效（在 Windows 上对所有程序有效）。该声明是根模块中一个大于
+0 的 `usize`；在被导入的模块或库中是错误（E0969）。在测试文件中，它对该文件的测试有效。
+WebAssembly 忽略它。

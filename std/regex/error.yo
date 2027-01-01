@@ -32,7 +32,7 @@
 //! message is a compile error), which is exactly what makes it
 //! unsafe to freeze while the engine is still growing. Every new syntax the
 //! parser learns to reject adds a variant, and a caller who matched all
-//! fourteen arms without a `_` then fails to compile — so additions here are
+//! fifteen arms without a `_` then fails to compile — so additions here are
 //! not additive in practice. Freezing waits on the parser's grammar settling,
 //! or on a documented "non-exhaustive, always write a `_` arm" promise. The
 //! shape (one variant per fixable fault, byte offsets into the pattern, `Error`
@@ -61,6 +61,8 @@ RegexError :: enum(
   UnterminatedGroup(pos : usize),
   /// A `)` appeared with no `(` to close.
   UnmatchedCloseParen(pos : usize),
+  /// The group that opens at `pos` is inside `limit` others.
+  NestedTooDeep(limit : usize, pos : usize),
   /// A `{m,n}` quantifier is malformed — a missing bound, or a missing `,`/`}`.
   InvalidQuantifier(pos : usize),
   /// A `{m,n}` quantifier whose upper bound is below its lower bound.
@@ -93,6 +95,7 @@ impl(
           .UnterminatedCharClass(pos) => `regex error: unterminated character class, expected ']' at byte ${pos}`,
           .UnterminatedGroup(pos) => `regex error: unterminated group, expected ')' at byte ${pos}`,
           .UnmatchedCloseParen(pos) => `regex error: unmatched ')' at byte ${pos}`,
+          .NestedTooDeep(limit, pos) => `regex error: groups nested more than ${limit} deep at byte ${pos}`,
           .InvalidQuantifier(pos) => `regex error: invalid '{m,n}' quantifier at byte ${pos}`,
           .QuantifierOutOfOrder(min, max, pos) => `regex error: quantifier '{${min},${max}}' has max below min at byte ${pos}`,
           .InvalidBackreference(group, pos) => `regex error: backreference to group ${group} exceeds the number of groups at byte ${pos}`,

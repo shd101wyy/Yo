@@ -140,6 +140,7 @@ json :: import("std/encoding/json");
   E_CLAUSE_STATES_ONE_THING,
   E_RECURSIVE_ORIGIN_CHANGED,
   E_WRITE_IN_CLAUSE,
+  E_MAIN_STACK_SIZE,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1574,6 +1575,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// flags.h: typedef struct { unsigned int low : 3; unsigned int high : 5; } Flags;\nFlags :: struct(low : uint, high : uint);\nc_include(\"\\\"flags.h\\\"\", Flags : Type);\nbump :: (fn(x : &mut uint) -> unit)({\n  x.* = (x.* + uint(1));\n});\nf :: (fn(flags : &mut Flags) -> unit)({\n  mut(high) := flags.high;\n  bump(&mut high);\n  flags.high = high;\n});\nexport(f);\n",
       "The second program changes a variable and writes it back into the bit-field.",
       "第二个程序修改一个变量，再把它写回位域。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_MAIN_STACK_SIZE,
+      "`main_stack_size` is no stack size, or not in the root module",
+      "`main_stack_size` 不是栈大小，或不在根模块中",
+      "`main_stack_size` is declared outside the root module of a program, in a library build, or with a value that is not a `usize` above 0.",
+      "`main_stack_size` 声明在程序的根模块之外、声明在库构建中，或者它的值不是大于 0 的 `usize`。",
+      "`main` runs on the process's main thread, with the stack the system gives it: usually 8 MiB (on Windows, on a thread of 1 GiB). A program whose recursion needs more declares `main_stack_size :: usize(n);` in its root module, the file given to `yo compile` or named as `root` in `build.yo`, and its `main` then runs on a thread with a stack of `n` bytes. A module the root imports cannot choose, and a library has no `main`. WebAssembly ignores the declaration.",
+      "`main` 运行在进程的主线程上，使用系统给它的栈：通常是 8 MiB。递归需要更多栈的程序，在根模块（传给 `yo compile` 的文件，或 `build.yo` 中 `root` 指定的文件）中声明 `main_stack_size :: usize(n);`，它的 `main` 就运行在一个栈为 `n` 字节的线程上。被根模块导入的模块不能选择，库也没有 `main`。WebAssembly 忽略此声明。",
+      "main_stack_size :: i32(67108864);\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "main_stack_size :: usize(67108864);\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "The size is a `usize`, a number of bytes: 64 MiB.",
+      "大小是 `usize`，即字节数：64 MiB。"
     )
   );
   out.push(
