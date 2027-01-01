@@ -46,7 +46,7 @@ A member of an impl that is not registered yet was evaluated early only when the
 A lookup knows the candidates before it answers:
 
 - `in_flight_instance_members` gives the type's own member of the impl being evaluated, and otherwise the member of its trait entry beside the other traits'.
-- `force_members_declared_later` (`src/evaluator/context.yo`) evaluates the impls of the type that declare the name further down the module.
+- `force_members_declared_later` (`src/evaluator/context.yo`) evaluates the impls and derives of the type that declare the name further down the module. What it leaves out stands in `plans/reference/LAZY_TOPLEVEL_BINDINGS.md` §4.4.
 - `_member_at_hand` (`src/evaluator/exprs/property-access.yo`) does both for a read through the type's name, and the type's registered method comes before a generic impl's.
 - An `impl` with several parts, own members or trait entries, is an impl for each part (`module_statements`, `src/evaluator/context.yo`), so their order is the order of impls.
 
