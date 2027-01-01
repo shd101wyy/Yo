@@ -17,9 +17,8 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`main` 必须返回 `unit`，编译器会拒绝其他返回类型。程序主体在一个大栈的工作线程上运行，
-因此从 `main` 返回的值无处可去。请用 `std/process` 的
-`exit(code)` 设置进程退出状态：
+`main` 必须返回 `unit`，编译器会拒绝其他返回类型。进程的退出状态用 `std/process` 的
+`exit(code)` 设置：
 
 ```yo
 { exit } :: import("std/process");
@@ -62,10 +61,8 @@ func(x, y); // 带两个参数 x 和 y 的函数调用。
 (:=)(x2, true);
 (::)(y2, 14);
 // 虽然通常我们不会这么写 ^
-// Yo 中没有算术优先级
-// 除了 "." 不被视为运算符，但它具有最高优先级。
-// "." 有自己的解析规则，例如 a.b + c.d 被解析为 .(a, b) + .(c, d)
-// 每个中缀运算符接受左右两个参数。
+// "." 不是运算符，它比所有运算符结合得更紧：
+// a.b + c.d 就是 (a.b) + (c.d)
 //
 // Yo 没有运算符优先级。相同运算符的链是左结合的，因此不需要括号：
 3 + 4 + 5; // 解析为 (3 + 4) + 5
@@ -77,10 +74,14 @@ func(x, y); // 带两个参数 x 和 y 的函数调用。
 3 + (4 - 5);
 // 或者
 (3 + 4) - 5;
+// `:=`、`=`、`::` 和 `=>` 也是运算符，所以它们右侧的中缀表达式要加括号：
+//   sum := 3 + 4; // error[E0003]
+sum := (3 + 4);
 
 // Yo 的运算符集合是封闭的。
-// 一串运算符字符会按两张固定的表贪心切分；
+// 一串运算符字符会按下面几张固定的表贪心切分；
 // 不在表中的写法是词法错误，不是用户自定义的运算符。
+//   三字符：==>（只用于契约子句）
 //   双字符：!= && -> :: := <: << <= == => >= >> ?= ||
 //   单字符：! % & * + - / : < = > ? ^ | ~
 //   点系列：. .. ..= ...
@@ -107,35 +108,20 @@ Yo 中的变量使用 `:=`（运行时）或 `::`（编译期）声明。
 
 ```yo
 // "comptime" 在这里表示编译期已知
-x := 5; // x: i32，运行时变量
-y :: 5; // y: comptime_int，编译期变量
-// 带显式类型声明
-(x : i32) = 5; // x: i32，运行时变量
-(comptime(y) : comptime_int) = 5; // y: comptime_int，编译期变量
-// 或者
-comptime(y) := 5;
-
-// (:) 函数用于标注类型
-// (=) 函数用于更新变量的值，或用一个值初始化变量
-// (:=) 函数用于声明一个类型自动推断的运行时变量
-// (::) 函数用于声明一个类型自动推断的编译期变量
-x : i32; // 定义一个运行时变量
-comptime(x) : i32; // 定义一个编译期变量
-// 初始化变量
-(comptime(x) : comptime_int) = 12;
-(y : i32) = 14;
-(z : i32) = 16;
-
-// 可以写成：
-(=)((:)(comptime(x), comptime_int), 12);
-(=)((:)(y, i32), 14);
-(=)((:)(z, i32), 16);
-
-// 它们等价于：
-x :: 12;
-y := 14;
-z := 16;
+a := 5; // a : i32，运行时变量
+b :: 5; // b : comptime_int，编译期常量
+comptime(c) := 5; // 等同于 `c :: 5`
+// 写出类型时，运算符是 `=`
+(d : i32) = 5; // d : i32，运行时变量
+(comptime(e) : comptime_int) = 5; // e : comptime_int，编译期常量
+// 没有值的声明要在第一次读取之前赋值
+f : i32;
+f = 14;
+// 这些运算符也是函数：`:` 给出类型，`=` 初始化或写入
+(=)((:)(g, i32), 16); // 等同于 `(g : i32) = 16`
 ```
+
+`:=` 和 `::` 的类型来自值，所以 `(x : T) := v` 与 `(x : T) :: v` 是错误 E0647。
 
 ### 绑定默认不可变，除非声明为 `mut(name)`
 
@@ -252,6 +238,16 @@ println(&x); // 编译错误：x 未初始化。
 x = 1; // x : i32，已初始化
 ```
 
+### 其他字面量
+
+`true` 和 `false` 是 `bool` 的两个值。整数可以写成十六进制（`0xFF`）、二进制（`0b1010`）或八进制（`0o17`），
+十进制数字之间可以用 `_` 分隔（`1_000_000`）。带小数部分或指数的数是浮点数：`1.5`、`1e5`。
+
+字符字面量是无类型的整数，值是引号中那一个字符的码点：`'a'` 是 97，`'\n'` 是 10。它适合任何放得下该值的整数槽位，
+所以字节可以写成 `b == 'a'` 来比较。有自己类型的字符是 `rune`（`std/string`）。
+
+`"…"` 字面量是 `&(str, static)`，模板 `` `…${x}…` `` 是 `String`；两者见 [STRINGS.md](./STRINGS.md)。
+
 ### 整数字面量与编译期整数
 
 整数字面量、`::` 常量和折叠后的常量表达式的类型是 `comptime_int`，它没有位宽上限。只有进入某个定宽类型的“槽位”——
@@ -277,9 +273,13 @@ sizes :: [200, 300];
 (i : Array(u8, 2)) = sizes; // error[E1102]: the compile-time value 300 does not fit in u8
 ```
 
+没有槽位时，元素仍是 `comptime_int`，这样的数组没有运行时形式：`i := [1, 2, 3]` 是错误。
+请给其中一个元素写上类型，`[i32(1), 2, 3]`，或者写出数组的类型。
+
 编译期的 `f32` 就是同一表达式在运行时得到的 `f32`：整数或浮点字面量直接从它的数字一次舍入到 `f32`，
 每个运算的结果也是如此（`f32(16777217) == f32(16777216.0)`）。`comptime_float` 常量以 `f64` 保存，
-所以进入 `f32` 槽位时舍入的是那个 `f64`。
+所以进入 `f32` 槽位时舍入的是那个 `f64`。一个运算符的两个无类型常量必须是同一种：`7.0 / 2` 是 E0601，
+`7.0 / 2.0` 是 3.5；而与 `f64` 的值相除时，`x / 2` 和 `x / 2.0` 都可以。
 
 没有槽位时，`comptime_int` 在成为运行时值时默认取 `i32`（`comptime_float` 取 `f64`），并且和写出的类型一样必须放得下：
 `x := 5000000000` 是 `error[E1102]`，应写成 `(x : i64) = 5000000000`。在 `cond` 或 `match` 中，
@@ -325,10 +325,11 @@ ones := ~u8(0); // 正确：255
 
 | 操作 | 行为 |
 | --- | --- |
-| `+`、`-`、`*` 溢出；`-MIN` | 中止：`integer addition overflow (at …)`。适用于所有整数宽度，有符号与无符号皆然 |
+| `+`、`-`、`*` 溢出；`-MIN` | 中止：`integer addition overflow (at …)`，其余三种是 `subtraction`、`multiplication` 和 `negation`。适用于所有整数宽度，有符号与无符号皆然 |
 | `/` 或 `%` 除以零；`MIN / -1` | 中止：`integer division or remainder by zero (at …)` |
 | 移位位数 ≥ 位宽 | 中止：`shift count out of range: 64 not in [0, 64) (at …)` |
-| `Array(T, N)` / `s.as_bytes()(i)` 下标越界 | 中止：`index out of bounds: i not in [0, n) (at …)` |
+| 下标越界：`Array(T, N)` 上的 `a(i)` | 中止：`index out of bounds: 5 not in [0, 3) (at …)` |
+| 下标越界：`ArrayList`、`[T]` 或其他带有 `Index` 实现的类型上的 `xs(i)` | 中止：其 `index` 的 `requires` 为假，`requires failed: … (at …)` |
 | 浮点 → 整数转换 | 饱和到目标类型的 MIN/MAX；`NaN` 变为 `0` |
 | 整数 → 更窄整数转换 | 截断 |
 | 浮点 `+`、`-`、`*`、`/` 与 `%` | IEEE 结果（`inf`、`nan`），在每个目标平台上每次运算只舍入一次：`(a * b) + c` 从不融合为一次舍入，只舍入一次的形式是 `a.mul_add(b, c)`（`std/math`）。从不中止 |
@@ -353,15 +354,15 @@ use_cond :: (fn(x : i32) -> unit)(
 );
 ```
 
-> 注意：最后一个条件必须是编译期已知的值 `true`，以充当默认分支。
+最后一个条件必须是编译期已知的 `true`，它是默认分支。没有它的 `cond` 是错误，即使各分支的类型是 `unit`。
 
 ### if/else
 
-`if(condition, then, else)`
+`if(condition, then)` 或 `if(condition, then, else)`
 
-`if` 是内置形式，是 `cond` 的语法糖：编译器在解析阶段将每个 `if(...)`
-调用脱糖为 `cond(condition => then, true => else)`，因此后续所有编译阶段
-（包括 async 状态机）看到的是真正的 `cond` 节点。
+`if(c, a, b)` 是 `cond(c => a, true => b)` 的简写，`if(c, a)` 是
+`cond(c => a, true => ())`，所以没有 `else` 的 `if` 的类型是 `unit`。`if` 是表达式：
+`x := if(c, i32(1), i32(2))`。
 
 用法：
 
@@ -369,7 +370,6 @@ use_cond :: (fn(x : i32) -> unit)(
 { println } :: import("std/fmt");
 
 main :: (fn() -> unit)({
-  // 如果没有返回类型，则为 unit
   number := 3;
 
   if(
@@ -413,7 +413,8 @@ factorial2 :: (fn(n : i32) -> i32)({
 ```
 
 循环体中的 `continue` 接着执行步进，然后是条件；`break` 离开循环。写在条件或步进里的
-`break`、`continue` 属于外层循环；没有外层循环时是错误。
+`break`、`continue` 属于外层循环；没有外层循环时是错误。`break`、`continue` 和 `return(...)`
+写在所在块的最后：同一个块里它们之后还有语句是错误。
 
 循环的证明子句是循环头部的参数，写在步进之后、循环体之前：
 `while(condition, [step,] [invariant(p),]... [decreases(m),] body)`；`for` 循环写作
@@ -466,16 +467,29 @@ IntoIterator :: trait(
 );
 ```
 
-`for` 是内置形式，编译器在解析阶段把它脱糖为一个 `while` 循环：循环中调用 `.next()`，并对其返回的 `Option` 进行模式匹配：
+`for(source, x => body)` 是内置形式：它反复调用迭代器的 `next()`，把每个元素交给循环体，直到得到 `.None`。
+逗号之前写的是什么，决定了元素以什么方式持有：
 
-```yo
-// for 循环语法
-for(iter_expr, variable => {
-  // 循环体
-});
-```
+| 循环 | `x` 是 | 集合 |
+| --- | --- | --- |
+| `for(xs, x => …)` | 元素本身 | 被消耗：之后再使用 `xs` 是 E0901 |
+| `for(&xs, x => …)` | `&T`，用 `x.*` 读取 | 保留；循环体可以读取它，但不能写入（E0911） |
+| `for(&mut xs, x => …)` | `&mut T`，`x.* = …` 写入元素 | 保留；循环体只能通过 `x` 触及它（E0911） |
+| `for(iterator, x => …)` | 迭代器的元素 | 由迭代器决定如何持有 |
 
-`for` **按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：对它们的读取要写在 `unsafe(...)` 里，且集合必须比遍历活得更久。循环体拥有每个元素，而元素的绑定不可变，所以要修改它先写 `mut(y) := x;`。元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
+- **按值。** `for(xs, …)` 遍历 `xs.into_iter()`。要保留集合，就用 `&xs` 遍历，或遍历一份副本
+  `for(xs.clone(), …)`。元素的绑定不可变；要修改它的循环体先写 `mut(y) := x;`。
+- **映射** 给出键和值：`for(&m, (k, v) => …)` 与 `for(&mut m, (k, v) => …)`，其中键是只读的。
+  按值遍历映射得到 `Tuple(K, V)`。
+- **哪些集合可以遍历。** 每个 std 集合和每个 `Array(T, N)` 都有按值遍历和只读遍历。`HashSet`、`BTreeSet` 与
+  `PriorityQueue` 没有 `&mut` 遍历，因为写入会破坏它们的次序。`String` 和 `str` 自身不能遍历，要写明遍历什么：
+  `s.chars()`、`s.char_indices()`（每个 rune 及其字节偏移）、`s.bytes()` 或 `s.lines()`。
+- **区间** 就是迭代器：`for(i32(0) .. i32(3), i => …)` 给出 0、1、2。
+- **要在遍历列表时读取或扩充它**，请遍历它的位置：`for(xs.indices(), i => …)` 配合 `xs(i)`。
+- **在 `Rc` 之后** 的来源是其载荷：`for(&xs.*, …)`。
+
+每种遍历借出什么、冻结什么，见
+[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)。
 
 ```yo
 // 值形式 — 每个 `x` 按值产出。
@@ -504,26 +518,36 @@ while(i < usize(3), {
 // arr 现在是 [10, 20, 30]。
 ```
 
-组合器链（`coll.into_iter().map(f)`、`.filter(p)`、`.fold(init, f)` 等）保持值产出的 `Iterator` 形状；一个全覆盖的 `into_iter` 实现 `generic(I), where(I <: Iterator), I, into_iter : (fn(self) -> Self)`（恒等函数）使得 `for(combinator_chain, (x) => body)` 与 `for(coll, (x) => body)` 一致。
+#### 集合的迭代器与组合器
 
-组合器闭包像 Rust 那样接收元素。按值接收：`map`、`fold((acc, x) => …)`、`for_each`、`any`、`all`、`position`、`filter_map`、`find_map`、`flat_map` 与 `reduce`，以及 `Option`/`Result` 上的 `map`、`map_err`、`is_some_and`、`is_none_or`、`is_ok_and` 与 `is_err_and`。借出（`x : &A`）：`filter`、`min_by_key`、`max_by_key`、`partition` 与 `Option.inspect`；`min_by((a, b) => …)` 与 `max_by` 借出两个元素（返回 `Ordering`，按 `compare(best, next)` 调用：`min_by` 在相等时保留第一个，`max_by` 保留最后一个）。`Option`/`Result` 的组合器消耗其接收者；`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`（`Copy` 载荷用 `copied()`）把 `Option(&T)` 变回拥有的 `Option(T)`，与 Rust 的 `Option<&T>::cloned` 相同。`zip` 与 `enumerate` 产出 `Tuple`（`p.0`、`p.1`），`unzip(ArrayList(A), ArrayList(B))` 把成对元素拆回两个集合。`step_by`、`flatten`（作用于 `IntoIterator` 元素，即集合而非迭代器）、`product`（`One`）以及 `a.max(b)` / `a.min(b)`（所有 `Ord`）与 Rust 相同；`Ordering` 有 `is_lt`、`is_le`、`is_gt`、`is_ge`、`is_eq`、`is_ne`、`reverse`、`then` 与 `then_with`，并可用 `==` 比较。映射键的快照是 `m.keys().cloned().collect(ArrayList(K))`。
-
-借用形式 `for(&mut coll, x => body)` 把每个元素原地交给循环体：写 `x.* = …` 即写入该元素。借用符号写在来源上，元素的模式随之而定。对映射，`for(&mut m, (k, v) => body)` 借出每个值（键为只读）。循环是基于 `(&mut coll).into_iter()` 的值形式：`impl(&mut C, IntoIterator)` 返回的游标在整个循环期间持有对集合的借出，因此循环体只能通过 `x` 触及集合：在循环体中提到集合本身是 E0911。只读遍历 `for(&coll, x => body)`（映射为 `for(&m, (k, v) => body)`）同样作用于 `(&coll).into_iter()`，并把每个元素绑定为只读的 `&` 引用：不复制任何东西，经由 `x` 写入是 E0908，循环体可以读取集合但不能写入它（E0911）。每个 std 集合都支持只读遍历，`Array(T, N)` 也支持，并且还支持原地遍历；`HashSet`、`BTreeSet` 与 `PriorityQueue` 没有原地遍历，`String` 两者都没有（请遍历 `s.chars()`）。若要在遍历列表时读取或扩充它，请遍历它的位置：`for(xs.indices(), i => …)` 配合 `xs(i)`。经由 `Rc` 触及的来源写成 `for(&xs.*, …)`（见 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)）。
+`xs.iter()` 是迭代器形式的只读遍历，每个元素是 `&T`（映射上是 `Tuple(&K, &V)`，`keys()` 与 `values()` 只给出其中一半），
+`iter_mut()`（映射上是 `values_mut()`）是写遍历。迭代器存活期间集合被冻结。`xs.into_iter()`，以及映射上的
+`into_keys()` 与 `into_values()`，会消耗集合。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()`
+给出指向存储的裸指针，读取它们要写在 `unsafe(...)` 里。
 
 ```yo
-mut(xs) := ArrayList(i32).new();
-xs.push(i32(1));
-for(&mut xs, x => {
-  x.* = (x.* + i32(10));
-});
-// 现在 xs(usize(0)) 为 11。
+xs := ArrayList(i32).from([3, 1, 2]);
+doubled := xs.iter().map(x => (x.* * i32(2))).collect(ArrayList(i32)); // [6, 2, 4]
+total := xs.iter().copied().fold(i32(0), (acc, x) => (acc + x)); // 6
+large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 ```
 
-字符串有专门的 `chars()`（rune 迭代）、`char_indices()`（携带每个 rune
-字节偏移的 rune 迭代）和 `bytes()`（字节迭代）方法。字符串索引本身以
-**字节**为单位，与 Rust 和 Go 一致：`len()` 以 O(1) 返回字节数，字符串方法
-接受和返回的每个索引都是位于 UTF-8 字符边界上的字节偏移。rune 数量用
-`s.chars().count()` 获得。完整契约见 [STRINGS.md](./STRINGS.md)。
+组合器以与 Rust 相同的方式向闭包传递参数：
+
+| 闭包接收 | 组合器 |
+| --- | --- |
+| 元素本身 | `map`、`fold((acc, x) => …)`、`for_each`、`any`、`all`、`position`、`filter_map`、`find_map`、`flat_map`、`reduce` |
+| 元素的 `&` | `filter`、`min_by_key`、`max_by_key`、`partition`；`min_by((a, b) => …)` 与 `max_by` 借出两个元素，返回 `Ordering` |
+| `Option` 或 `Result` 的载荷 | `map`、`map_err`、`is_some_and`、`is_none_or`、`is_ok_and`、`is_err_and` |
+
+- 元素相等时，`min_by` 与 `min_by_key` 保留第一个，`max_by` 与 `max_by_key` 保留最后一个。
+- `zip` 与 `enumerate` 给出 `Tuple`（`p.0`、`p.1`），`unzip(ArrayList(A), ArrayList(B))` 把成对元素拆成两个集合。
+- `collect` 接收集合的类型，如上例。映射键的快照是 `m.keys().cloned().collect(ArrayList(K))`。
+- `step_by`、`flatten`（元素是集合时）、`sum`、`product`、`skip`、`take`、`chain` 与 `rev` 与 Rust 相同。
+- `Option` 与 `Result` 的组合器消耗其接收者。`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`
+  （`Copy` 载荷用 `copied()`）把 `Option(&T)` 变回 `Option(T)`。
+- 每个带 `Ord` 的类型都有 `a.max(b)`、`a.min(b)` 和 `a.cmp(&b)`。`cmp` 返回的 `Ordering` 有 `is_lt`、`is_le`、`is_gt`、
+  `is_ge`、`is_eq`、`is_ne`、`reverse`、`then` 与 `then_with`，并可用 `==` 比较。
 
 ## 命名规范
 
@@ -544,7 +568,7 @@ for(&mut xs, x => {
   - `目录名`
   - `[modules]` 键
 
-模块路径只是 `import(...)` 的字符串：没有任何东西从它推导出标识符，因此整条路径使用同一种分隔符（`import("markdown-yo/block-parser")`）。`-` 与 `_` 是不同的名字，不会被互相规范化；名字可以包含 `[A-Za-z0-9_-]`，且不能以 `-` 开头或结尾（`yo check -foo.yo` 会被读成选项）。`check` 与 `compile` 会对名字含 `_` 或大写字母的项目本地模块文件或目录给出警告，`yo fix <path> --module-names` 会重命名它们，并改写指向它们的每个 import、`[modules]` 条目与 `build.yo` 的 root（`ERROR_DIAGNOSTICS.md`）。
+模块路径只是 `import(...)` 的字符串：没有任何东西从它推导出标识符，因此整条路径使用同一种分隔符（`import("markdown-yo/block-parser")`）。`-` 与 `_` 是不同的名字，不会被互相规范化；名字可以包含 `[A-Za-z0-9_-]`，且不能以 `-` 开头或结尾（`yo check -foo.yo` 会被读成选项）。`check` 与 `compile` 会对名字含 `_` 或大写字母的项目本地模块文件或目录给出警告，`yo fix <path> --module-names` 会重命名它们，并改写指向它们的每个 import、`[modules]` 条目与 `build.yo` 的 root（[ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md#修复与-yo-fix)）。
 
 ## 用 `yo fmt` 格式化
 

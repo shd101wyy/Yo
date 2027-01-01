@@ -695,6 +695,15 @@ scripts/check-std-targets.sh` compiles one program per platform-dependent module
 The whole list takes about 20 CPU minutes, `JOBS=<n>` at a time. It reads top-level code and plain functions, not
 generic bodies that nothing instantiates, and no C compiler runs.
 
+### The answer of `check` does not depend on an order
+
+`python3 scripts/check-orders.py <binary>` checks the small modules of `tests/orders/` in orders of the files on the
+command line, of the imports of one program, and of the same definitions in one file: 20 processes, about 5 CPU
+minutes (CI job `origins-corpus`, part `gates`). Any three of the parts stand in each of their orders; `--all` runs every
+order. Run it when a change touches what `check` keeps of a module after its table is gone
+(`summarize_function_bodies`, a memo by function id) or what a registered impl makes stale. A new part is a file whose
+first line is `// expect: accept` or a part of its error, with names of its own, and a line in `USES` of the script.
+
 ## The proof kernel's gate: the Lean Kernel Arena's suite
 
 `python3 -I scripts/kernel-arena.py --bin <binary> --suite <tarball> --jobs 2` runs `yo kernel check` over 455 exports:
@@ -1030,8 +1039,11 @@ yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --togethe
 - Build-system and CLI subsystems are tested here too (`build-runner`, `lock-file`, `resolver`,
   `manifest`, `toml-edit`, `target`, `fetch`, `install-command`, `cache`, `init`, `version`
   `.test.yo`); end-to-end CLI behaviour is in `tests/cli-cases/`.
-- **Stack:** every emitted binary runs `main` on a worker thread with a 1 GiB stack (`__yo_main_stack`;
-  `YO_MAIN_STACK_MB` overrides; a no-op on WASM). Big evaluator frames (`evaluate_match`,
+- **Stack:** a test file that imports from `src/` declares `main_stack_size :: usize(1073741824);` (1 GiB), since
+  the evaluator then runs in the test's binary and a program's `main` has the 8 MiB of the main thread
+  otherwise. A batch of several files (`--together`) has the largest stack that one of them asks for, and
+  `YO_MAIN_STACK_MB` replaces the size. `stack overflow in the main thread` on stderr (a program without a
+  sanitizer) or ASan's `stack-overflow` says that the line is missing. Big evaluator frames (`evaluate_match`,
   `evaluate_function_call`) are several MB at `-O0` and larger under ASan, so keep recursive comptime
   test inputs small (`fib(1)`, `countdown(1)`). `ASAN_OPTIONS=stack_size=N` sets the fake stack, not the
   real one.
@@ -1062,7 +1074,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
 - `tests/internal/uring-runtime.test.yo` pins the emitted Linux and macOS runtime text (call the emitters,
   assert on the C, like `gc-runtime-atomics.test.yo`). An emit-diff of the runtime must pin `YO_STD` (see
   "Comparing emitted C"); all hunks must then sit between `Platform-specific sync helpers (Linux)` and
-  `__yo_main_thread_entry`.
+  `__yo_main_body`.
 - Performance: `scripts/io-budget-check.sh` is the hard gate (syscall counts);
   `scripts/bench-io-backends.sh` and `scripts/bench-vs-libuv.sh` (needs libuv headers;
   `LIBUV_CFLAGS`/`LIBUV_LIBS` without pkg-config) are informational. Take medians (`REPS=7`) on a shared

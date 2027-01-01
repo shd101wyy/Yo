@@ -5,7 +5,9 @@ its scrutinee. Enums and ADTs are in [DATA_TYPES.md](./DATA_TYPES.md).
 
 ## Overview
 
-The compiler performs exhaustive checking on pattern matching.
+`match(value, pattern => result, …)` takes the first arm whose pattern fits the
+value and gives its result. The arms must cover every value the type has: a
+`match` that leaves one out does not compile (E0607).
 
 ```yo
 Coin :: enum(
@@ -15,9 +17,6 @@ Coin :: enum(
   Quarter
 );
 
-// Reference:
-// - https://doc.rust-lang.org/book/ch06-02-match.html
-// - https://github.com/tc39/proposal-pattern-matching
 value_in_cents :: (fn(coin : Coin) -> u8)(
   match(
     coin,
@@ -112,7 +111,7 @@ to the arm. `_` is also how a positional pattern skips some fields and binds
 others (`.Rect(w, _)`), and a variant with one field is as often written
 `.Some(_)` as `.Some(..)`. `yo fix <path> --rest-patterns` writes `.V(..)` for
 every variant pattern that lists two or more `_` and nothing else
-([Repairs and `yo fix`](./ERROR_DIAGNOSTICS.md#repairs-and-yo-fix)).
+([Rewrites on request](./ERROR_DIAGNOSTICS.md#rewrites-on-request)).
 
 A bare `.Rect` on a variant with fields, parentheses on a variant without
 fields, and an empty list (`.Rect()`, `.Rect({})`) are errors (E0626) that

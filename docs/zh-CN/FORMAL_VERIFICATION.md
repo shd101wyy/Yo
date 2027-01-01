@@ -6,8 +6,8 @@
 并报告证明了哪些（[证明了什么](#证明了什么)）；已证明的检查仍然运行。无法运行的子句只计数
 （[运行与计数](#运行与计数)）。
 
-下文各节说某个证明欠下什么，说的就是该子句陈述了什么：以这种方式读取子句的验证器只在
-编译器自己的 CI 中运行，覆盖 std 与语言的测试。
+下文各节说某个证明欠下什么时，说的是该子句的含义。`--report` 只证明会运行的检查。引理、法则以及
+无法运行的子句，只在编译器自己的 CI 中得到证明，范围是 std 与语言的测试。
 
 ## 契约
 
@@ -55,7 +55,8 @@ apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(
 
 一次调用除结果之外可能改变的东西是它的**框架**，调用的框架就是它的 `&mut` 实参：调用者
 拥有或借用的其他每个值都保持调用前的样子，因为一个值只有一个所有者，没有传给被调用者的
-值，被调用者就够不到。
+值，被调用者就够不到。有两类位置例外：`Cell`、`RefCell`、`Mutex` 或原子变量所持有的内容，可能在任何能够到达它的
+调用中改变，无论是通过 `&`、`Rc` 这样的句柄，还是模块级绑定；模块级 `mut` 变量可能在任何调用中改变。
 
 ### 每个子句一个条件
 
@@ -75,6 +76,9 @@ clamp :: (
 `&mut` 借出它，是 E0959：子句是否运行不能改变程序的行为。子句自己声明的局部变量可以写入，它所调用函数的
 局部变量也可以。`assert` 是语句而不是子句，可以写入。
 
+编译器只检查子句本身，不检查子句所调用的函数。会写入模块级 `mut` 变量的函数可以出现在子句中，子句每次
+运行时它都会写入：请只调用不改变任何东西的函数。
+
 ### `requires` 的消息
 
 `requires` 失败是调用者的错误，因此它可以说明要求是什么。它的第二个参数就是消息，类型为 `&str`，
@@ -83,7 +87,7 @@ clamp :: (
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
-// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:42)
+// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:56)
 average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average of nothing")) -> i32)({
   mut(sum) := i32(0);
   for(xs, x => {
@@ -300,7 +304,7 @@ sum_to :: (
 失败会结束进程，并显示为假的子句：
 
 ```text
-invariant failed: i <= n (at sum.yo:14:15)
+invariant failed: i <= n (at sum.yo:14:17)
 ```
 
 | 一轮去往何处 | 检查什么 |
@@ -404,7 +408,7 @@ member_frame :: lemma(
 任何东西，只是一个定义；递归的逻辑函数欠下它的终止性，由其函数体自己的守卫给出。
 
 引理体是证明，证明在每条路径上都正常结束：`panic` 和提前 `return` 都是 `E0930`（不可能
-的情况写作 `assert(false)`），其中的每个 `while` 都需要 `decreases(...)`。引理必须声明
+的情况写作 `assert(false)`）。其中的 `while` 欠下一个 `decreases(...)`；缺少时编译器不会报告。引理必须声明
 某些东西，所以它有 `ensures`。公理是标记了 `assumed()` 的引理，其函数体是 `()`。
 
 引理返回 `unit`，或者返回它找到的东西：一个带标签的幽灵值，由其 `ensures` 命名。使用处
@@ -428,12 +432,18 @@ half_witness :: lemma(
 ```yo
 append :: (
   fn(
-    a : ArrayList(i32),
-    b : ArrayList(i32),
+    a : &ArrayList(i32),
+    b : &ArrayList(i32),
     requires((a.len() + b.len()) >= a.len()),
-    ensures(seq_of(r) == seq_append(seq_of(a), seq_of(b)))
+    ensures(seq_of(r) == seq_append(seq_of(a.*), seq_of(b.*)))
   ) -> (r : ArrayList(i32))
-)({ ... });
+)({
+  mut(out) := a.clone();
+  for(b.iter(), x => {
+    out.push(x.*);
+  });
+  out
+});
 ```
 
 两个列表之间、或两个基于列表的 Seq 之间的相等是外延的：长度相等，并且长度以下的每个元素
@@ -469,7 +479,8 @@ std 的 `push` 陈述它追加的元素并保留旧元素（§列表上的序列
 所以它可以命名 `x =>` 绑定的东西；其中一个名字如果同时被绑定和外层作用域绑定，就是
 E0949，修复方法是重命名其中之一。能够运行的不变式在取每个元素之前检查，包括最后没有剩余
 元素的那一次。使用绑定名所绑定名字的不变式在每一轮开始时检查，针对该轮的元素；循环结束处没有
-元素，所以那里不检查它。读取遍历 `for(&xs, x => …)` 读起来相同，元素读作 `x.*`。
+元素，所以那里不检查它。请借出列表，写成 `for(&xs, x => …)`，元素读作 `x.*`：`for(xs, …)` 把列表移入循环，
+所以在它的子句中写 `produced(xs)` 是 E0901。
 
 ### 两个列表：`distinct`
 
@@ -497,8 +508,8 @@ append_all :: (
 });
 ```
 
-把同一个列表同时作为两者传入是编译错误（`append_all(&xs, &mut xs)` 是 E0910）。`distinct`
-只能用在 `requires` 中，它从不运行：该子句计为 `unchecked`。
+把同一个列表同时作为两者传入是编译错误（`append_all(&xs, &mut xs)` 是 E0910）。请把
+`distinct` 写在 `requires` 中，在那里它向函数体说明实参的情况。它从不运行：该子句计为 `unchecked`。
 
 ### 生成器的项：`yields`
 
@@ -620,6 +631,10 @@ next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
 `invariant` 或它们的 `logic` 函数陈述。在规约或证明内部，代码本身已经是幽灵代码，在那里
 写 `ghost(...)` 也是 `E0929`。
 
+`forall` 与 `exists` 先写一个或多个绑定 `name : Type`，再写条件。`forall` 是保留名字；
+`exists` 是普通名字（`std/fs/file` 导出了函数 `exists`）：在子句和 `assert` 中，第一个实参是绑定时，
+`exists(...)` 是量词，否则就是对程序自己的 `exists` 的调用。
+
 `assert` 可以读取幽灵名字、使用量词或调用 `logic` 函数。这时它整体都是规约，任何部分都不会运行，
 即使其条件中有一部分本可以运行；本次运行把它计为 `unchecked`，并指出该 `assert` 与原因。
 要保留能运行的部分，请写成两个 `assert`：
@@ -653,7 +668,8 @@ std 的 `ArrayList` 核心操作（`new`、`with_capacity`、`push`、`insert`�
 `refine(T, p)` 标注“满足谓词 `p` 的 `T`”。该标注求值为 `T`——被擦除，零运行时开销；
 值的绑定、分发与降级与普通类型完全相同——而精化附着在函数签名上。谓词是一个单参数的
 `logic` 函数，所以它从不运行：函数可以依赖每个精化参数的精化，每个调用点为它传入的实参
-欠下它，运行时没有任何东西检查两者。每个精化参数计为 `unchecked`：
+欠下它，运行时没有任何东西检查两者。写有精化类型的地方也接受普通的 `T`，包括违反谓词的字面量。每个精化参数计为
+`unchecked`：
 
 ```yo
 non_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));
@@ -670,8 +686,9 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 别名书写——`NonZeroI32 :: refine(i32, non_zero)`，然后 `d : NonZeroI32`（别名绑定的就是
 精化类型本身）。
 
-**std/spec 的类型族是真正的精化。** `NonZero(T)`、`Bounded(T, lo, hi)`、`Positive(T)`、
-`Even(T)` 等通过在别名体**内部**拼写谓词幽灵来附加具体谓词——别名的编译期参数在创建幽灵时
+**std 提供了现成的精化。** `std/spec/refine` 有 `NonZero(T)` 与 `Bounded(T, lo, hi)`；
+`std/spec/numeric` 有 `Positive(T)`、`Negative(T)`、`NonNegative(T)`、`NonPositive(T)`、`Even(T)` 与
+`Odd(T)`。`Odd` 的谓词是 `(x % 2) == 1`，任何负数都不满足它。它们通过在别名体**内部**拼写谓词幽灵来附加具体谓词——别名的编译期参数在创建幽灵时
 可见，所以每次求值 `NonZero(i32)` 都会创建一个完全具体的谓词。每个类型族及其门函数声明其
 谓词需要的约束：`NonZero`、`Positive`、`Negative`、`NonNegative`、`NonPositive`、`Even`
 与 `Odd` 接受 `where(T <: Integer)`，`Bounded` 接受 `where(T <: (Comptime, Ord(T)))`，
@@ -685,10 +702,11 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 `*NonZeroI32` 就是 `*i32`。这样的容器里存放的值既不检查也不计数；请用 `requires`
 或 `ensures` 写明。函数类型保留其参数和结果的精化。
 
-组合——`refine(refine(T, p), q)`——作为链中每个谓词的合取（类型本身保持嵌套区分）。值通过
-运行时门函数构造——`check_non_zero(x)` / `check_bounded(x, lo, hi)` 返回
-`Option(Refined)`——或通过受信转换 `unchecked_non_zero(x)` / `unchecked(p, x)`（在
-`unsafe(...)` 里调用）。返回编译期值的函数要求所有参数都是编译期的，所以
+组合——`refine(refine(T, p), q)`——作为链中每个谓词的合取（类型本身保持嵌套区分）。值由
+运行时的门函数构造：`check_non_zero(&x)` 与 `check_bounded(&x, lo, hi)` 返回精化类型的
+`Option`，`std/spec/numeric` 的每个类型族也有自己的门函数，例如 `check_positive(&x)`。受信转换不做任何检查：
+`unsafe(unchecked_non_zero(&x, addr_of(x)))`，`unchecked_bounded` 与 `unchecked(p, …)` 的用法相同。这个指针
+不会被读取，它的作用是让只有 unsafe 代码才能调用该转换。返回编译期值的函数要求所有参数都是编译期的，所以
 通用包装把它的谓词参数写成 `comptime(p)`；编译期谓词永远不能在运行时被*调用*，这就是类型族
 的门函数内联拼写谓词、而不是把幽灵作为运行时值接收的原因。
 
@@ -715,7 +733,7 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 （`seq_*`、`seq_of`、`ms_*`、`set_*`、`str_bytes`）、使用 `distinct`，或调用 `logic`
 函数（包括精化参数的谓词）的子句。从不运行的东西也不会成为断言：`law`、`lemma`、递归
 `logic` 函数的终止性、`decreases` 测度，以及 impl 的契约与其 trait
-契约之间的对照。被调用者的 `requires` 无法运行时，调用也把该子句作为未检查的子句欠下。
+契约之间的对照。无法运行的 `requires` 在其函数的每次调用处计数，而不是在函数处计数：没有任何调用的函数不增加计数。
 函数体中的 `assert` 遵循同一规则，读取幽灵名字的 `assert` 也不能运行。
 这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个，`assert` 则列出其自身位置与原因：
 
@@ -762,7 +780,7 @@ src/table.yo:1:58: at_least: ensures: proved
 src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
+contracts: 5 check(s): 3 proved (set 3fe81093), 2 not proved; every check still runs
 ```
 
 `second` 在调用 `at_least` 之前检查了 `n`，所以被调用者的 `requires` 在那里成立。`first` 中没有任何东西
@@ -831,16 +849,18 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 或者写 `panic`。
 
 一次可能通过裸指针写入的调用（例如 `out.push(x)`），可能改变任何引用所指的内容，包括 `&ArrayList(T)`
-背后那个列表的长度。切片的长度是引用本身的一部分，因此始终已知。所以，一个循环读取一个列表并填充另一个
-列表时，通过 `xs.as_slice()` 读取，就能证明它不越界：
+背后那个列表的长度。每一轮都测试 `i < xs.len()` 的循环会重新得知长度，因此其中的 `out.push(xs(i))` 能得到证明；
+把长度保存在局部变量中（`n := xs.len()`）的循环则不能。切片的长度是引用本身的一部分，始终已知，所以在这种情况下请通过
+`xs.as_slice()` 读取：
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
 copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
   bytes := xs.as_slice();
+  n := bytes.len();
   mut(i) := usize(0);
-  while(i < bytes.len(), i = (i + usize(1)), {
+  while(i < n, i = (i + usize(1)), {
     out.push(bytes(i));
   });
 });
@@ -895,7 +915,7 @@ count_even :: (fn(xs : &ArrayList(i32), ensures(r <= xs.len())) -> (r : usize))(
   n
 });
 // 由其 trait：trait 方法上的子句属于每个 `impl`。
-Sized :: trait(
+Measured :: trait(
   size : (fn(self : &Self, ensures(r <= usize(100))) -> (r : usize))
 );
 ```

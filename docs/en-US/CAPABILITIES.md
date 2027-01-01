@@ -1,7 +1,8 @@
 # Capabilities
 
-A Yo function cannot use its caller's event loop, an explicit allocator or a
-capability the program defines unless it is handed one. Event-loop I/O,
+Capabilities are explicit: a function cannot use its caller's event loop, an
+allocator other than the global one or a capability the program defines unless
+it is handed one. Event-loop I/O,
 placement in an allocator and failure all show in its signature:
 
 | Capability   | How a function gets it                          | Example parameter or result |
@@ -11,12 +12,12 @@ placement in an allocator and failure all show in its signature:
 | Failure      | a `Result` result                               | `-> Result(i32, String)`    |
 | Anything else | a value of a trait type, passed as a parameter  | `out : &mut H`, `where(H <: Emit)` |
 
-So **the signature is the capability list**, apart from the closed set of
-operations below that every function may perform. The type checker makes it
+So **the signature is the capability list**, apart from the operations
+below that every function may perform. The type checker makes it
 hold in both directions: a body cannot reach an `Io` it was not handed, and a
 caller cannot leave out a parameter. A function with no `Io` parameter starts
 no operation on its caller's event loop, unless it reads an `Io` that a module's
-own variable keeps (see "Two things are outside the table" below). A function
+own variable keeps ([below](#outside-the-table)). A function
 that does not return a `Result` does not fail with a value its caller has to
 handle.
 
@@ -24,9 +25,9 @@ handle.
 
 These operations take no capability, and any function may perform them. Each
 is a blocking call on process-wide state, which the event loop has no
-operation for, or a read of a fact about the process. The list is closed: an
-operation std adds outside it takes an `Io`, an `Allocator` or a value the
-caller hands over.
+operation for, or a read of a fact about the process. Every other operation of
+std takes an `Io`, an `Allocator` or a value the caller hands over, such as an
+open `File`.
 
 | Operation | std | Why it needs no capability |
 | --- | --- | --- |
@@ -35,6 +36,7 @@ caller hands over.
 | Read a clock | `Instant.now`, `SystemTime.now`, `DateTime.now_utc` (`std/time`) | One `clock_gettime`. Waiting for a time goes through `io`: `sleep(d, io)` |
 | Block the thread | `sleep_blocking` (`std/time`) | It stops the thread, and every task on it. It is for threads that run no event loop |
 | Draw a random number from the thread's generator | `rand_u32`, `rand_u64`, `rand_f64`, `rand_bool`, `rand_below`, `rand_range`, `rand_range_inclusive` (`std/rand`) | Thread-local state seeded from the OS. A seeded `Rng` is a value, passed like any other, for a reproducible run |
+| Read random bytes from the operating system | `random_bytes`, `random_u32`, `random_u64`, `random_f64`, `random_range`, `uuid_v4` (`std/crypto/random`) | One call for bytes the OS always has. They are for keys and tokens |
 | Log, and set the logger's level, output and sink | `std/log`: `trace` to `error` and their `_target` and `_lazy` forms, `set_level`, `get_level`, `set_output`, `set_timestamps`, `set_sink`, `clear_sink`, `init_from_env` | One process-wide logger, which `main` configures once |
 | Query and set the terminal | `std/term`: `is_terminal`, `size`, `term_size`, `supports_color`, `enter_raw_mode`, `restore_mode` | A control call on a standard descriptor |
 | Install a signal handler | `on_signal`, `off_signal` (`std/signal`) | A process-wide disposition, set by one call |
@@ -43,11 +45,15 @@ caller hands over.
 | Start a thread | `Thread(T).spawn`, `ThreadPool.new`, `spawn`, `spawn_on` (`std/thread`) | A thread's body is handed an `Io` for the new thread's own event loop, so a function that holds no `Io` can do I/O on another thread. It never reaches its caller's loop. A program that uses threads for CPU work has no `Io` to hand them |
 | Allocate on the global allocator | every creation with no `alloc` argument (`Box.new(x)`, `ArrayList(T).new()`); `Allocator.global()` | The default placement. Placing in another allocator takes that allocator |
 
-Two things are outside the table: `unsafe` code, which can call C directly
-([FFI.md](./FFI.md)), and a module's own variables, which any function in
-scope reads by name and which are the program's state rather than a
-capability std grants. A capability the program stores in one is ambient
-because the program chose so.
+### Outside the table
+
+- `unsafe` code can call C directly ([FFI.md](./FFI.md)).
+- `std/sys` is the thin layer over the system calls under the modules above. Its
+  operations that wait take an `Io`; its direct calls (`umask`, `statfs`,
+  `mkdtemp`, …) block and take none ([STD_SYS_MODULE.md](./STD_SYS_MODULE.md)).
+- A module's own variables are the program's state: any function in scope reads
+  them by name. An `Io` or a handler that the program stores in one is within
+  reach of all of them, because the program chose so.
 
 ## One kind of exit
 

@@ -1,10 +1,11 @@
 # 编译期函数求值（CTFE）
 
-当函数的签名如此声明时，Yo 在编译期间运行它。本页介绍**编译期函数求值**（Compile-Time Function Evaluation，CTFE），以及它与 Rust 的对比。
+本页介绍编译器在编译程序时所执行的内容：常量、带 `comptime(...)` 参数的函数、断言，以及读入程序的文件。
+类型也是编译期值；读取类型的字段和变体见 [TYPE_REFLECTION.md](./TYPE_REFLECTION.md)。
 
 ## 概述
 
-参数和结果都是 `comptime(...)` 的函数由编译器执行，其结果作为常量嵌入生成的代码。参数为普通参数的函数在程序运行时运行；`comptime_fn(f)` 在编译期对它求值。
+参数和结果都是 `comptime(...)` 的函数由编译器执行，它的结果是程序中的一个常量：
 
 ```yo
 // comptime 参数 + comptime 返回值：在编译期求值
@@ -26,17 +27,121 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-## 主要特性
+由签名决定。`comptime(...)` 参数只接受编译期已知的值，传入运行时实参是 E1101，因此一次调用是否在编译期间运行，从来不需要猜测。函数体使用的运算符、循环和 `match` 与其他函数相同。
 
-### 1. 通过 `comptime` 参数进行 CTFE
+参数为普通参数的函数在程序运行时运行。`comptime_fn(f)` 是供编译器执行的同一个函数：
 
-当一个函数的输入是 `comptime(...)` 参数、返回类型是 `comptime(...)`
-时，它就在编译期求值。循环条件依赖 comptime 值时，必须用
-`while(comptime(cond), body)` 显式选择编译期展开。
+```yo
+// 普通函数：可以在运行时调用，也可以经由 `comptime_fn` 由编译器调用
+triangle :: (fn(n : i32) -> i32)(
+  cond((n <= i32(0)) => i32(0), true => (n + recur(n - i32(1))))
+);
 
-在运行时函数中，这样的循环会被逐次写出：每次迭代的循环体和步进依次执行，使用该次迭代的常量，
-运行时没有循环。`break` 跳过剩下的迭代，`continue` 接着执行本次迭代的步进。每次迭代的条件都必须
-在编译期已知。
+TEN :: comptime_fn(triangle)(i32(10));
+comptime_assert(TEN == i32(55), "1 + 2 + ... + 10");
+```
+
+它能求值由 `cond`、`match`、调用、递归和 `while(comptime(...))` 循环组成的函数体。含有普通 `while`，或在作为语句的分支中 `return` 的函数体会被拒绝：请改为给这样的函数写 `comptime(...)` 参数。
+
+## 编译期值
+
+### 定义
+
+用 `::` 定义的名字是编译期常量：
+
+```yo
+// 编译时整数
+x :: 42; // comptime_int
+y :: (x + 10); // comptime_int = 52
+// 编译时类型
+MyInt :: i32; // comptime(Type)
+value := MyInt(100); // 运行时 i32
+// 编译时计算
+factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
+  cond(
+    (n <= 1) => 1,
+    true => (n * recur(n - 1))
+  )
+);
+result :: factorial(5); // 编译时计算：120
+```
+
+### 算术
+
+数字和 `bool` 的运算符都可以在编译期使用：
+
+```yo
+// 整数运算
+a :: 100;
+b :: 25;
+sum :: (a + b); // 125
+diff :: (a - b); // 75
+prod :: (a * b); // 2500
+quot :: (a / b); // 4
+rem :: (a % b); // 0
+// 比较运算
+eq :: (a == b); // false
+lt :: (b < a); // true
+gte :: (a >= b); // true
+// 浮点运算
+pi :: f32(3.14159);
+radius :: f32(5.0);
+area :: (pi * (radius * radius)); // ~78.54
+// 布尔运算
+flag1 :: true;
+flag2 :: false;
+and_result :: (flag1 && flag2); // false
+or_result :: (flag1 || flag2); // true
+not_result :: not(flag1); // false
+```
+
+带类型的整数保持它的取值范围：放不下的结果是 E1102，除以零是 E1103。
+
+### 数组
+
+数组字面量会推断长度，长度是类型的一部分：
+
+```yo
+// 推断长度
+arr :: [1, 2, 3, 4, 5]; // Array(i32, 5)
+len := arr.len(); // 5（运行时读取；长度也在类型里）
+// Array.fill 借用它的值，返回运行时数组
+zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
+// 泛型数组函数
+create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(
+  Array(T, n).fill(&value)
+);
+
+int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
+```
+
+### 编译期与运行时对照
+
+```yo
+// 编译时：使用 :: 或 comptime(...) 声明
+COMPT_VALUE :: 42; // 编译时计算
+ComptimeType :: i32; // 编译时选择类型
+// 运行时：使用 := 声明
+runtime_value := 42; // 运行时计算
+runtime_type := i32(100); // 运行时创建值
+// 混合：编译时类型，运行时值
+(x : i32) = 42; // 类型在编译时已知
+// 值在运行时计算
+// 编译时函数参数
+array_fn :: (fn(comptime(n) : usize) -> Array(i32, n))(
+  Array(i32, n).fill(0)
+); // n 必须在编译时已知
+// 运行时函数参数
+increment :: (fn(x : i32) -> i32)(
+  x + 1
+); // x 是运行时值
+```
+
+## 在编译期运行的函数
+
+### 循环
+
+条件依赖编译期值的循环，写明之后就在编译期运行：`while(comptime(cond), body)`。
 
 ```yo
 // comptime(n) + comptime 返回值：在编译过程中运行
@@ -57,16 +162,13 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-### 2. 完整的控制流支持
+在运行时函数中，这样的循环会被逐次写出：每次迭代的循环体和步进依次执行，使用该次迭代的常量，
+运行时没有循环。`break` 跳过剩下的迭代，`continue` 接着执行本次迭代的步进。每次迭代的条件都必须
+在编译期已知；读取运行时变量的条件不会被展开，这个循环像普通的 `while` 一样运行。
 
-Yo 的 CTFE 支持所有控制流结构：
+### 控制流
 
-- **`while` 循环**（支持可变循环变量）
-- **`continue`**（跳过本次迭代）
-- **`break`**（提前退出循环）
-- **`return`**（提前返回函数）
-- **`cond`**（条件表达式）
-- **`match`**（模式匹配）
+`while`、`break`、`continue`、`return`、`cond`、`if` 和 `match` 都可以使用：
 
 ```yo
 // 示例: 使用 continue 只对奇数求和
@@ -93,9 +195,59 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-### 3. 一等类型
+```yo
+// `break` 在找到第一个因数时结束循环
+is_prime :: (fn(comptime(n) : i32) -> comptime(bool))(
+  cond(
+    (n < 2) => false,
+    true => {
+      mut(i) :: i32(2);
+      mut(result) :: true;
+      while(comptime((i * i) <= n), {
+        cond(
+          ((n % i) == 0) => {
+            result = false;
+            break;
+          },
+          true => ()
+        );
+        i = (i + i32(1));
+      });
+      result
+    }
+  )
+);
 
-在 Yo 中类型就是值，这使得强大的编译期类型操作成为可能：
+// 全部在编译期求值
+comptime_assert(is_prime(2) == true, "2 是素数");
+comptime_assert(is_prime(17) == true, "17 是素数");
+comptime_assert(is_prime(18) == false, "18 不是素数");
+main :: (fn() -> unit)({});
+export(main);
+```
+
+### 局部绑定
+
+在编译期求值的绑定写作 `x :: v`、`(comptime(x) : T) = v`、`comptime(x) := v` 或 `comptime(x) : T`。
+需要再次赋值的绑定要写 `mut`：`mut(a) :: v` 或 `comptime(mut(a)) := v`（没有写是 E0917）。
+
+- **在返回 `comptime(...)` 值的函数中**，运行时绑定（`x := v`、`(x : T) = v`、`x : T`、`y := &mut x`）是
+  E1104。`yo fix` 会把 `:=` 改写为 `::`，把 `x` 改写为 `comptime(x)`。这种函数体内的运行时函数字面量可以保留
+  运行时局部变量，经由 `comptime_fn` 调用的函数也一样。
+- **程序运行时执行的代码不能给编译期绑定赋值**（E0918），因为对该绑定的每次使用都已被替换为它的值。写入模块级
+  `::` 或外层函数的 `::`，以及把运行时值写入函数体自己的 `::`，都属于这种情况。这样的变量请用 `:=` 声明
+  （模块级写作 `mut(G) := v`）。
+- **运行时函数体可以把编译期值赋给自己的 `mut(a) ::`**，前提是编译器知道写入一定发生。在由运行中的程序决定的
+  分支或循环中（以参数为条件的 `if`、没有 `comptime` 的 `while`），写入在它之前声明的绑定是 E0918。在其中声明的
+  绑定可以在其中写入；以编译期值为条件的分支可以写入任何绑定。
+- **如果 `while(comptime(...))` 可以由运行时的 `break` 离开**，而某个绑定在各个出口的值不同，则在重新赋值之前不能
+  读取它。
+- **通过地址写入** `unsafe(addr_of(a).* = v)`，在运行时执行的代码中就是运行时写入：通过地址读取能看到它，常量的
+  名字则不会。
+
+### 类型是值
+
+类型是值，因此函数可以接收和返回类型：
 
 ```yo
 // 在编译期创建一个泛型容器类型
@@ -110,9 +262,23 @@ IntContainer :: Container(i32);
 StringContainer :: Container(String);
 ```
 
-### 4. 编译期断言
+不是类型的参数也可以是 `comptime`，结果可以依赖它：
 
-使用 `comptime_assert` 在编译期验证条件：
+```yo
+// T 必须在编译期已知，以便单态化
+FixedArray :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
+  struct(
+    data : [T ; N]
+  )
+);
+
+// 创建一个固定大小的数组类型
+IntArray5 :: FixedArray(i32, 5);
+```
+
+## 编译期断言
+
+`cond` 为 false 时，`comptime_assert(cond, message)` 以 `message` 停止编译；`message` 可以省略：
 
 ```yo
 fib :: (fn(comptime(n) : i32) -> comptime(i32))(
@@ -129,6 +295,23 @@ comptime_assert(fib0 == 0, "fib(0) = 0");
 comptime_assert(fib10 == 55, "fib(10) = 55");
 ```
 
+```yo
+test("Compile-time assertions", {
+  // 这些在编译时检查
+  comptime_assert((2 + 2) == 4);
+  comptime_assert(f32(100.5) > f32(50.0));
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
+
+  // 编译时类型检查
+  T :: i32;
+  comptime_assert(Type.to_comptime_string(T) == "i32");
+});
+```
+
+无法在编译期判定的条件是错误（E1101）：它什么也检查不了。这样的条件读取了运行时值（参数、局部变量、对运行时函数的调用，例如
+`f()`、`x.m()` 或 `T.f()`，以及 `runtime(..)`）。这类条件请使用 `assert`。在泛型函数中，条件由每个实例判定。由类型决定的关于运行时值的信息在编译期就已知，因此
+`comptime_assert(size_of(type_of(x)) == usize(4))` 会被检查。
+
 只涉及编译期值的 `requires` 子句在每个调用处都是一个 `comptime_assert`：它在编译调用时判定，结果为 `false` 时拒绝该调用（E1109），并引用子句和取值。
 
 ```yo
@@ -139,23 +322,29 @@ main :: (fn() -> unit)({
 });
 ```
 
-### 5. 编译期参数
+### 预期的错误
 
-使用 `comptime` 要求参数在编译期已知：
+`comptime_expect_error(code, text)` 用于测试：当 `code` 无法编译、且错误中包含 `text` 时通过；`text` 可以省略。
 
 ```yo
-// T 必须在编译期已知，以便单态化
-FixedArray :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
-  struct(
-    data : [T ; N]
-  )
-);
+test("Expected compile errors", {
+  // 验证此代码会产生错误
+  comptime_expect_error(
+    x :: (1 / 0),
+    // 除以零
+    "Division by zero"
+  );
 
-// 创建一个固定大小的数组类型
-IntArray5 :: FixedArray(i32, 5);
+  comptime_expect_error({
+    arr : Array(i32, _); // 无法在绑定中推断长度
+    arr = [1, 2, 3];
+  });
+});
 ```
 
-### 编译期读取文件：`comptime_read_file`
+## 文件与数据
+
+### 读取文件：`comptime_read_file`
 
 `comptime_read_file(path)` 在编译期读取文件，并把其字节作为 `comptime_str` 返回
 ——相当于 Zig 的 `@embedFile`：
@@ -230,8 +419,16 @@ comptime_assert(PORT == 8080); // 解析错误会导致**编译失败**
 这两个解析器就是 `std/encoding/json` 与 `std/encoding/toml`，在编译器自身的运行时
 执行；不存在需要同步维护的第二份实现。
 
-Yo 自己的数据则完全不需要解析器：`import("./data.yo")` 导入一个只含单个 `::`
-绑定的文件，本身就在编译期得到该值。
+用 Yo 写的数据不需要解析器：模块导出的 `::` 定义在导入处就是编译期值。
+
+## 限制
+
+编译期求值没有运行时的值，没有 I/O，也没有 C 函数，并且不读取模块的 `mut` 变量。
+
+编译期递归必须能结束。同一个函数的调用嵌套 1024 层，或在实参含类型时（`Nest` 内部的 `Nest(Option(T))`）嵌套 64 层，是错误 E1106，其附注给出第一次调用、当前调用以及两者之间经过的函数。没有提高上限的选项；更深的计数请写成编译期 `while` 循环，它没有上限。类型构造函数在自己的函数体中写出自己的实例（`List` 函数体中的 `List(T)`）不是递归：它就是正在构造的那个类型。
+
+模块级的 `mut(x) ::` 绑定由语句按源码顺序读取和重新赋值。`::` 定义在首次使用处求值，因此它本身以及它调用的函数都不能读取这样的绑定
+（E0906）：否则它的值将取决于该使用处的位置。
 
 ## 与 Rust 的对比
 
@@ -241,254 +438,3 @@ Yo 自己的数据则完全不需要解析器：`import("./data.yo")` 导入一�
 | 用什么标记编译期求值       | `comptime(...)` 参数与结果                     | `const fn`，在 `const` 上下文中调用  |
 | 两个时期共用一个函数       | `comptime_fn(f)` 在编译期对运行时函数求值      | `const fn` 也可以在运行时运行        |
 | 类型即值                   | 支持：类型可以是实参、结果、`match` 的被匹配值 | 不支持：使用泛型和宏                 |
-
-### 核心优势
-
-1. **同一种语言**：`comptime` 函数使用的运算符、循环和 `match` 与其他函数相同。
-
-2. **由签名决定**：`comptime(...)` 参数只接受编译期已知的值，传入运行时实参是 E1101。
-   一次调用是否在编译期间运行，从来不需要猜测。
-
-3. **一等类型**：类型就是值，因此类型层面的计算就是函数求值，而不是类型系统的另一项特性。
-
-## 工作原理
-
-### CTFE 上下文
-
-编译器在编译期对一次调用求值时，会：
-
-1. 把函数体中的编译期局部变量作为编译期值求值。累加器声明为 `mut(result) :: v`，
-   可以像其他绑定一样在循环中重新赋值（`result = (result * i)`）。
-   编译期形式有 `x :: v`、`(comptime(x) : T) = v`、`comptime(x) := v` 与
-   `comptime(x) : T`。运行时形式（`x := v`、`(x : T) = v`、`x : T`、
-   `y := &mut x`）出现在声明为返回编译期值的函数体中时是错误 E1104；
-   详见 `yo explain E1104`，`yo fix` 会把 `:=` 改写为 `::`、把 `x` 改写为
-   `comptime(x)`。嵌套在这种函数体内的运行时函数字面量可以保留运行时局部变量，
-   在编译期求值的运行时函数（`comptime_fn(f)`）也一样。
-   反方向是错误 E0918：程序运行时执行的代码不能给编译期绑定赋值。运行时函数体
-   写入模块级 `::`（或外层函数的 `::`），或把运行时值写入自己的 `::` 局部绑定，
-   都会被拒绝，因为对该绑定的每次使用都已被折叠为它的值。这样的绑定请用 `:=`
-   声明（模块级写作 `mut(G) := v`：被写入的全局变量需要 `mut`）；在编译器知道写入一定发生的地方，函数体自身以编译期值写的 `mut(a) :: 1; a = 2;` 可用（被写入的编译期绑定要声明为 `mut(a) ::` 或 `comptime(mut(a)) :=`，未标记的是 E0917）。
-   在程序运行时才决定的分支或循环中（以参数为条件的 `if`，或没有 `comptime` 的
-   `while`），写入在它之前声明的绑定同样是 E0918：其后的使用都被折叠为一个值。
-   在其中声明的绑定可以在其中写入；以编译期值为条件的分支可以写入任何绑定。
-   如果 `while(comptime(...))` 可以由运行时的 `break` 离开，而某个绑定在各个出口
-   的值不同，则在重新赋值之前不能读取它。
-   通过地址写入 `unsafe(addr_of(a).* = v)`，在运行时执行的代码中就是运行时写入，
-   无论常量在哪里声明：通过地址读取能看到它，常量的名字则不会。要由编译器执行的写入
-   应放在返回 `comptime(...)` 的函数中。
-2. 保留函数参数值用于编译期求值
-3. 将参数标记为仅编译期使用
-
-### 环境传播
-
-当对控制流（如 `cond` 或 `match`）进行求值且条件在编译期已知时，Yo 会：
-
-1. 仅对实际会执行的分支进行求值
-2. 从该分支传播环境（包括更新后的变量值）
-3. 跳过在编译期已知不可达的分支
-
-这使得可变变量能够在包含 `continue` 和其他控制流的循环中被正确追踪。
-
-## 限制
-
-以下情况无法使用 CTFE：
-
-- 输入仅在运行时才能确定
-- 函数执行了 I/O 操作
-- 函数使用了 async/await
-- 函数调用了外部 C 函数
-- 函数访问了可变全局状态
-
-编译期递归必须能结束。同一个函数的调用嵌套 1024 层，或在实参含类型时（`Nest` 内部的 `Nest(Option(T))`）嵌套 64 层，是错误 E1106，其附注给出第一次调用、当前调用以及两者之间经过的函数。没有提高上限的选项；更深的计数请写成编译期 `while` 循环，它没有上限。类型构造函数在自己的函数体中写出自己的实例（`List` 函数体中的 `List(T)`）不是递归：它就是正在构造的那个类型。
-
-模块级的 `mut(x) ::` 绑定由语句按源码顺序读取和重新赋值。`::` 定义在首次使用处求值，因此它本身以及它调用的函数都不能读取这样的绑定
-（E0906）：否则它的值将取决于该使用处的位置。
-
-## 最佳实践
-
-1. **纯函数**：编写纯函数（无副作用）以获得最佳 CTFE 效果。
-
-2. **使用 `comptime_assert`**：通过 `comptime_assert` 验证编译期假设。
-
-3. **善用类型参数**：为需要单态化的泛型函数使用 `comptime(T) : Type`。
-
-4. **显式声明 comptime 意图**：需要编译期求值时把参数和返回值标记为
-   `comptime`；运行期版本使用普通参数即可。
-
-```yo
-// 良好实践: 简洁清晰的代码，在编译期求值
-is_prime :: (fn(comptime(n) : i32) -> comptime(bool))(
-  cond(
-    (n < 2) => false,
-    true => {
-      mut(i) :: i32(2);
-      mut(result) :: true;
-      while(comptime((i * i) <= n), {
-        cond(
-          ((n % i) == 0) => {
-            result = false;
-            break;
-          },
-          true => ()
-        );
-        i = (i + i32(1));
-      });
-      result
-    }
-  )
-);
-
-// 全部在编译期求值
-comptime_assert(is_prime(2) == true, "2 是素数");
-comptime_assert(is_prime(17) == true, "17 是素数");
-comptime_assert(is_prime(18) == false, "18 不是素数");
-main :: (fn() -> unit)({});
-export(main);
-```
-
-## 编译时求值
-
-Yo 拥有强大的编译时求值能力。你可以在编译时执行计算和类型操作。
-
-### 编译时变量
-
-使用 `::` 声明的变量是编译时常量：
-
-```yo
-// 编译时整数
-x :: 42; // comptime_int
-y :: (x + 10); // comptime_int = 52
-// 编译时类型
-MyInt :: i32; // comptime(Type)
-value := MyInt(100); // 运行时 i32
-// 编译时计算
-factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
-  cond(
-    (n <= 1) => 1,
-    true => (n * recur(n - 1))
-  )
-);
-result :: factorial(5); // 编译时计算：120
-```
-
-### 编译时算术
-
-所有基本运算都可以在编译时执行：
-
-```yo
-// 整数运算
-a :: 100;
-b :: 25;
-sum :: (a + b); // 125
-diff :: (a - b); // 75
-prod :: (a * b); // 2500
-quot :: (a / b); // 4
-rem :: (a % b); // 0
-// 比较运算
-eq :: (a == b); // false
-lt :: (b < a); // true
-gte :: (a >= b); // true
-// 浮点运算
-pi :: f32(3.14159);
-radius :: f32(5.0);
-area :: (pi * (radius * radius)); // ~78.54
-// 布尔运算
-flag1 :: true;
-flag2 :: false;
-and_result :: (flag1 && flag2); // false
-or_result :: (flag1 || flag2); // true
-not_result :: not(flag1); // false
-```
-
-### 编译时数组
-
-具有编译时已知长度的数组：
-
-```yo
-// 推断长度
-arr :: [1, 2, 3, 4, 5]; // Array(i32, 5)
-len := arr.len(); // 5（运行时读取；长度也在类型里）
-// Array.fill 借用它的值，返回运行时数组
-zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
-// 泛型数组函数
-create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(
-  Array(T, n).fill(&value)
-);
-
-int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
-```
-
-### 编译时断言
-
-使用 `comptime_assert` 验证编译时条件：
-
-```yo
-test("Compile-time assertions", {
-  // 这些在编译时检查
-  comptime_assert((2 + 2) == 4);
-  comptime_assert(f32(100.5) > f32(50.0));
-  comptime_assert(size_of(Array(i32, 5)) == usize(20));
-
-  // 编译时类型检查
-  T :: i32;
-  comptime_assert(Type.to_comptime_string(T) == "i32");
-});
-```
-
-无法在编译期判定的条件是错误：它什么也检查不了。这样的条件读取了运行时值（参数、局部变量、对运行时函数的调用，例如
-`f()`、`x.m()` 或 `T.f()`，以及 `runtime(..)`）。这类条件请使用 `assert`。在泛型函数中，条件由每个实例判定。由类型决定的关于运行时值的信息在编译期就已知，因此
-`comptime_assert(size_of(type_of(x)) == usize(4))` 会被检查。
-
-### 编译时预期错误
-
-测试代码是否会产生编译时错误：
-
-```yo
-test("Expected compile errors", {
-  // 验证此代码会产生错误
-  comptime_expect_error(
-    x :: (1 / 0),
-    // 除以零
-    "Division by zero"
-  );
-
-  comptime_expect_error({
-    arr : Array(i32, _); // 无法在绑定中推断长度
-    arr = [1, 2, 3];
-  });
-});
-```
-
-### 编译时与运行时
-
-理解事物何时发生：
-
-```yo
-// 编译时：使用 :: 或 comptime(...) 声明
-COMPT_VALUE :: 42; // 编译时计算
-ComptimeType :: i32; // 编译时选择类型
-// 运行时：使用 := 声明
-runtime_value := 42; // 运行时计算
-runtime_type := i32(100); // 运行时创建值
-// 混合：编译时类型，运行时值
-(x : i32) = 42; // 类型在编译时已知
-// 值在运行时计算
-// 编译时函数参数
-array_fn :: (fn(comptime(n) : usize) -> Array(i32, n))(
-  Array(i32, n).fill(0)
-); // n 必须在编译时已知
-// 运行时函数参数
-increment :: (fn(x : i32) -> i32)(
-  x + 1
-); // x 是运行时值
-```
-
-### 编译时求值的优势
-
-1. **零运行时开销**：计算在编译时一次性完成
-2. **类型安全**：在执行前捕获错误
-3. **泛型编程**：无运行时开销的类型级抽象
-4. **由信息构造类型**：根据编译期的值构造类型（结构体、类型构造器的结果）
-
-更多示例请参阅 `tests/comptime.test.yo`。

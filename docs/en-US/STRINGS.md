@@ -1,8 +1,11 @@
-# Strings: the byte-indexed contract
+# Strings
 
-Yo strings are UTF-8, and **every string index is a byte offset** — the same
-model as Rust and Go. This holds across all the string types you meet in
-ordinary code and at compile time:
+Strings in Yo: the types `String`, `str` and `comptime_str`, how they are
+indexed, read and written, and template strings with their format
+specifications.
+
+Yo strings are UTF-8, and **every string index is a byte offset**, as in Rust
+and Go. This holds for every string type, at run time and at compile time:
 
 | type | `len()` | slicing | element access |
 | --- | --- | --- | --- |
@@ -10,9 +13,6 @@ ordinary code and at compile time:
 | `&str` (prelude; string literals are `&(str, static)`) | bytes | `&s(a..b)` — a `&str` over the same bytes | `as_bytes()(i)` → `u8` (aborts out of range) |
 | `StringBuilder` (`std/string`) | bytes | — | — |
 | `comptime_str` (compile time) | bytes | `slice(a, b)` / `s(a..b)` — bytes | `s(i)` → 1-rune `comptime_str` |
-
-All of them are byte-based, compile-time strings included. There is one
-string-indexing story.
 
 ## The one rule
 
@@ -38,11 +38,10 @@ speak the same unit. So do the `Pattern` trait's methods.
 
 ## Boundary policy
 
-Stated once, on `substring`, and it applies to a range `s(a..b)` too:
+For `substring(a, b)` and for a range `s(a..b)`:
 
 - **Out-of-range CLAMPS.** An endpoint past `len()` is pulled back to `len()`,
-  and `start >= end` yields the empty string. This clamp is intended, tested
-  behavior.
+  and `start >= end` yields the empty string.
 - **A non-boundary index PANICS.** An endpoint inside a rune is a programmer
   error — a byte offset that came from the wrong basis — not a range
   condition, and honouring it would hand back invalid UTF-8.
@@ -68,16 +67,17 @@ continuation byte, or on bytes that do not decode. A `while(i < s.len())`
 loop over `at(i)` therefore visits continuation bytes — iterate runes with
 `chars()` / `char_indices()` instead.
 
-## Search methods never panic — with one pinned exception
+## Search methods
 
-`find` / `rfind` / `contains` / `starts_with` / `ends_with` do
-not boundary-check their positional arguments, deliberately: UTF-8 is
+`find` / `rfind` / `contains` / `starts_with` / `ends_with` take
+a pattern, a `&str`, a `&String` or a `&rune`, and never panic. They do
+not check that a positional argument is a boundary: UTF-8 is
 self-synchronizing, so a valid-UTF-8 needle can never match starting at a
 continuation byte. A mid-rune `from_index` / `position` cannot invent a hit;
 it simply answers `false` / `.None`. For a non-empty needle, every index these
 methods return is a rune boundary.
 
-**The empty needle is the exception, and its behaviour is pinned:**
+**An empty needle is the exception:**
 
 - `find("", i)` returns `.Some(i)` **verbatim, unvalidated** — including
   an `i` inside a rune and an `i` past `len()`. (JavaScript's `indexOf("")`
@@ -235,7 +235,8 @@ A map or set keyed by `String` is looked up with a `&str`: `map.get("name")`,
 `set.contains(s.as_str())`, `tree.remove("k")`. `HashMap`'s, `HashSet`'s and
 `BTreeMap`'s lookups take any key type `Q` that is `Equivalent(K)`
 (`Comparable(K)` for `BTreeMap`), where Rust's take a `Q` that `K` borrows as;
-every type is equivalent to itself, and `str` to `String`. Inserting still
+every type is equivalent to itself, and `str` to `String`. An `OrderedMap` is
+looked up with a `&K`, so with a `&String`. Inserting
 takes the owned key (``map.insert(`name`, v)``).
 
 The view borrows the string. While it is live the string is frozen: a write
@@ -275,7 +276,7 @@ export(main);
 ## The read API lives on `str`
 
 The methods that read text are `str`'s, and `String` reaches each through a
-one-line method of the same name that forwards to `s.as_str()`: `is_empty`,
+method of the same name: `is_empty`,
 `is_ascii`, `is_char_boundary`, `contains`, `starts_with`, `ends_with`, `find`,
 `rfind`, `split`, `splitn`, `rsplit`, `split_once`, `split_whitespace`,
 `lines`, `chars`, `bytes`, `char_indices`, `trim`, `trim_start`, `trim_end`,
@@ -327,21 +328,90 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-## Copies, clones and the byte list
+## Building and writing a `String`
 
-Every mutator (`push_str`, `push_byte`, `push`,
-`reserve`, `clear`, `truncate`, `insert_str`, `insert`, `remove`, `pop`)
-takes `self : &mut Self` and writes in place. A `String` owns its bytes: it is
-a value (`newtype(_bytes : ArrayList(u8))`), never shared. `t := s` MOVES the
-string, so a later use of `s` is E0901, whose help names `s.clone()`. `clone()`
-copies the bytes (O(n)) into an independent string. A `&String` parameter,
-a `match(&s, ...)` binding or a `for(&xs, ...)` element borrows the string
-without copying it; to keep one, `.clone()` it. A string is `Send` and `Sync`,
+A `String` is a growable UTF-8 string on the heap, as in Rust. `String.from("...")`
+copies a `&str`, a template `` `...` `` builds one, `String.new()` is empty and
+allocates nothing until its first write, and `String.with_capacity(n)` reserves
+`n` bytes. `+` makes a new string and takes both operands, `concat` and a
+template borrow them:
+
+```yo
+s := String.from("Hello ");
+s2 := String.from("World!");
+both := `${s}${s2}`; // A new string; `s` and `s2` stay usable.
+s3 := (s + s2); // A new string; `s` and `s2` move into the operator.
+```
+
+The mutators `push_str`, `push_byte`, `push`, `reserve`, `clear`, `truncate`,
+`insert_str`, `insert`, `remove` and `pop` take `self : &mut Self` and write in
+place. To put a string together from many pieces, use a `StringBuilder`: a value
+that owns its byte buffer, whose `into_string()` hands the buffer over as the
+`String` without a fresh allocation.
+
+A `String` owns its bytes and never shares them. `t := s` MOVES the
+string, so a later use of `s` is E0901, whose help names `s.clone()`; `clone()`
+copies the bytes (O(n)) into an independent string. A string is `Send` and `Sync`,
 so it moves into `Thread(...).spawn` and through a `Channel(String)`.
 
-A template string appends a `String` part by borrow: `` `a${s}b` `` builds one
-new string and copies `s`'s bytes into it once. Only a template whose FIRST
-part is the `String` renders it through `to_string()`, which is `clone()`.
+A write lands where it is written:
+
+- **A `&T` parameter** `fn(out : &String)` borrows the caller's value.
+  Writing it (`out.push_str("!")`, or passing it to a `&mut T` parameter) is
+  E0908. To change the caller's string, take `out : &mut String`; to produce a
+  new one, clone it, or take `out : String` by value and rebind it
+  (`mut(t) := out;`), and return the result.
+- **A `for` or `match` binding** borrows too: `for(&xs, s => s.push_str("!"))`
+  is E0908. `for(&mut xs, s => s.push_str("!"))` writes each element in
+  place, and so does `xs(i).push_str("!")`.
+- **A struct field** is written through its place: `p.name.push_str("!")` on a
+  `p : &mut T` parameter or a `mut(p)` local.
+
+```yo
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+// A `&mut T` parameter passes the caller's variable itself.
+append_mut :: (fn(out : &mut String) -> unit)({
+  out.push_str("!");
+});
+
+// A `&T` parameter is borrowed: write a local clone and return it.
+with_bang :: (fn(s : &String) -> String)({
+  mut(t) := s.clone();
+  t.push_str("!");
+  t
+});
+
+main :: (fn() -> unit)({
+  a := String.from("hi");
+  mut(b) := a.clone(); // b has its own copy of the bytes
+  b.push_str("?"); // a is untouched
+  println(`"${a}" "${b}"`); // "hi" "hi?"
+
+  e := String.new();
+  mut(f) := e.clone();
+  f.push_str("x"); // empty or not, a clone is independent
+  println(`"${e}" "${f}"`); // "" "x"
+
+  mut(c) := String.new();
+  append_mut(&mut c);
+  d := with_bang(&a);
+  println(`"${c}" "${a}" "${d}"`); // "!" "hi" "hi!"
+
+  mut(names) := ArrayList(String).new();
+  names.push(String.new());
+  names.push(String.from("n"));
+  for(&mut names, s => {
+    s.push_str("!"); // writes the element in place
+  });
+  println(`"${names(usize(0))}" "${names(usize(1))}"`); // "!" "n!"
+});
+export(main);
+```
+
+## The bytes of a `String`
 
 Nothing outside a `String` may write its buffer, so the byte list is copied or
 moved, never lent:
@@ -355,7 +425,7 @@ moved, never lent:
 | `to_cstr_checked()` | the bytes plus a terminating `\0`, for a C boundary; `Err(.InteriorNul(index))` when the string holds a NUL byte |
 | `to_cstr()` | the bytes plus a terminating `\0`, unchecked: C sees only the prefix before an interior NUL |
 
-To read bytes, use `len()`, `byte_at(i)`, `get_byte(i)`, `as_bytes()` or the
+To read bytes, use `len()`, `s(i)`, `byte_at(i)`, `get_byte(i)`, `as_bytes()` or the
 `bytes()` iterator, which copy nothing.
 
 std getters that expose a string a value stores return a borrow of it (a
@@ -421,107 +491,9 @@ s := "Hello"; // s : &(str, static) — a string literal is a view of static byt
 s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ```
 
-## String (Growable UTF-8 String)
+## Template strings
 
-Heap-allocated, growable UTF-8 string — the same shape as Rust's `String`. It is
-NOT immutable: `push_str`, `push_byte`, `push`, `reserve`,
-`clear`, `truncate`, `insert_str`, `insert`, `remove` and `pop` take
-`self : &mut Self` and mutate in place. Operators like `+` still produce a new string.
-
-For incremental assembly use `StringBuilder`, a value that owns its byte
-buffer: `b2 := b` moves it, `b.clone()` is the
-independent copy, and `into_string()` hands the buffer over as the `String`
-without a fresh allocation. A builder several owners share is
-`Rc(RefCell(StringBuilder))`.
-
-```yo
-s := String.from("Hello ");
-s2 := String.from("World!");
-both := `${s}${s2}`; // A new string; `s` and `s2` stay usable.
-s3 := (s + s2); // A new string; `s` and `s2` move into the operator.
-```
-
-### Writing through a copy of a `String`
-
-`clone()` is the independent copy. It copies the bytes (O(n)), so nothing
-done to the clone is visible through the original, and the reverse, whether or
-not the original was empty. Every mutator takes `self : &mut Self` and writes in
-place, and an empty `String` allocates nothing until its first write.
-
-A `String` owns its bytes uniquely (`newtype(_bytes : ArrayList(u8))`, with
-`ArrayList` a value). A plain copy is therefore a move: `t := s`, a struct
-built from `s`, or `s` passed by value gives the string away, and a later use
-of `s` is E0901, whose help names `s.clone()`. A value read out of a
-collection is borrowed in place or cloned (`xs.get(i).cloned()`). Nothing shares
-a buffer, so no write can reach a string through another name.
-
-A write lands where it is written:
-
-- **A `&T` parameter** `fn(out : &String)` borrows the caller's value.
-  Writing it (`out.push_str("!")`, or passing it to a `&mut T` parameter) is
-  E0908. To change the caller's string, take `out : &mut String`; to produce a
-  new one, take `out` by value (a plain `out : String` owns its argument and
-  may write it) and return it.
-- **A `for` or `match` binding** borrows too: `for(xs, s => s.push_str("!"))`
-  is E0908. `for(&mut xs, s => s.push_str("!"))` writes each element in
-  place, and so does `xs(i).push_str("!")`.
-- **A struct field** is written through its place: `p.name.push_str("!")` on a
-  `p : &mut T` parameter or a local.
-
-```yo
-{ String } :: import("std/string");
-{ println } :: import("std/fmt");
-{ ArrayList } :: import("std/collections/array-list");
-
-// A `&mut T` parameter passes the caller's variable itself.
-append_mut :: (fn(out : &mut String) -> unit)({
-  out.push_str("!");
-});
-
-// A `&T` parameter is borrowed: write a local clone and return it.
-with_bang :: (fn(s : &String) -> String)({
-  mut(t) := s.clone();
-  t.push_str("!");
-  t
-});
-
-main :: (fn() -> unit)({
-  a := String.from("hi");
-  mut(b) := a.clone(); // b has its own copy of the bytes
-  b.push_str("?"); // a is untouched
-  println(`"${a}" "${b}"`); // "hi" "hi?"
-
-  e := String.new();
-  mut(f) := e.clone();
-  f.push_str("x"); // empty or not, a clone is independent
-  println(`"${e}" "${f}"`); // "" "x"
-
-  mut(c) := String.new();
-  append_mut(&mut c);
-  d := with_bang(&a);
-  println(`"${c}" "${a}" "${d}"`); // "!" "hi" "hi!"
-
-  mut(names) := ArrayList(String).new();
-  names.push(String.new());
-  names.push(String.from("n"));
-  for(&mut names, s => {
-    s.push_str("!"); // writes the element in place
-  });
-  println(`"${names(usize(0))}" "${names(usize(1))}"`); // "!" "n!"
-});
-export(main);
-```
-
-Because nothing outside a `String` may write its buffer, the byte API copies or
-moves instead of lending: `to_bytes()` returns an independent `ArrayList(u8)`,
-`into_bytes()` consumes the string and moves the buffer out (no copy), and `from_bytes(bytes)` / `from_utf8(bytes)`
-take the list over. Bytes are read in place with `len()`, `s(i)`,
-`byte_at(i)`, `get_byte(i)` and `bytes()` (see
-[Element access](#element-access-si-and-byte_ati)).
-
-### Template string interpolation with `${}` syntax:
-
-The template string works similarly to JavaScript's template literals, allowing you to embed expressions inside a string using `${}` syntax. The value inside `${}` must implement the `Display` trait (`std/fmt`).
+A template string is written between backticks and is a `String`. An expression inside `${}` is rendered by its `Display` trait (`std/fmt`), which its type must implement. `` \` `` and `\$` write the two characters themselves.
 
 ```yo
 name := "Alice";
@@ -562,7 +534,7 @@ r := Rc.new(String.from("yo"));
 `r = ${r}`; // "r = yo"
 ```
 
-#### Templates that span lines
+### Templates that span lines
 
 A template may span lines, and each of its line ends is one LF, also when the
 source file has CR LF line ends. A carriage return is written as the escape
@@ -580,7 +552,7 @@ two`;
 });
 ```
 
-#### Format specifications — `${value:spec}`
+### Format specifications — `${value:spec}`
 
 An interpolation may carry a format spec after a colon, using Rust's and Python's
 grammar (minus dynamic width/precision):
@@ -608,7 +580,7 @@ pi := f64(3.14159);
 
 Width is counted in CHARACTERS, and zero padding on a number goes between the
 sign or radix prefix and the digits (`${i32(-(42)):08}` is `-0000042`, not
-`000-0042`).
+`000-0042`). A negative number keeps its sign in every radix: `${i32(-(1)):x}` is `-1`.
 
 A float without a precision (`${x}`, `x.to_string()`, `println(&x)`, its `Debug`, and the text of
 `json.stringify` and `toml.stringify`) has the fewest digits that read back as the same value at

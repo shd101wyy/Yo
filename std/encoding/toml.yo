@@ -12,7 +12,8 @@
 //! nested, trailing comma, newlines inside the brackets), inline tables,
 //! `[table]` headers and `[[array of tables]]`. Everything it does not
 //! admit is an `.Err` with a byte offset — a document that parses is the
-//! document that was written.
+//! document that was written. One limit is this parser's own: arrays and
+//! tables nest at most 128 deep, so that no document uses up the stack.
 //!
 //! ## Example
 //!
@@ -27,7 +28,7 @@
 //! `
 //! ).unwrap();
 //! println(doc.get("server").unwrap().get("port").unwrap().as_int().unwrap());
-//! println(toml.stringify(doc));
+//! println(toml.stringify(&doc));
 //! ```
 //!
 //! ## Stability
@@ -156,7 +157,10 @@ TomlError :: enum(
   RedefinedTable(key : String, pos : usize),
   /// A dotted key or header path that runs THROUGH a value which is not a
   /// table (`a = 1` then `a.b = 2`).
-  ExpectedTable(key : String, pos : usize)
+  ExpectedTable(key : String, pos : usize),
+  /// The array or table that opens at `pos`, or the one a header or a dotted
+  /// key there names, is inside `limit` others. The document is not counted.
+  NestedTooDeep(limit : usize, pos : usize)
 );
 derive(TomlError, Clone);
 impl(
@@ -175,7 +179,8 @@ impl(
           .InvalidDatetime(pos) => `TOML error: invalid date-time at byte ${pos}`,
           .DuplicateKey(key, pos) => `TOML error: duplicate key "${key}" at byte ${pos}`,
           .RedefinedTable(key, pos) => `TOML error: table "${key}" is already defined, at byte ${pos}`,
-          .ExpectedTable(key, pos) => `TOML error: "${key}" is not a table, at byte ${pos}`
+          .ExpectedTable(key, pos) => `TOML error: "${key}" is not a table, at byte ${pos}`,
+          .NestedTooDeep(limit, pos) => `TOML error: arrays and tables nested more than ${limit} deep at byte ${pos}`
         )
       )
     )
@@ -199,7 +204,8 @@ impl(
       .InvalidDatetime({ pos }) => pos.*,
       .DuplicateKey({ pos }) => pos.*,
       .RedefinedTable({ pos }) => pos.*,
-      .ExpectedTable({ pos }) => pos.*
+      .ExpectedTable({ pos }) => pos.*,
+      .NestedTooDeep({ pos }) => pos.*
     )
   )
 );
@@ -437,6 +443,10 @@ _Step :: enum(
   Elem(index : usize)
 );
 derive(_Step, Clone);
+/// How deep arrays and tables may nest: `_parse_value` and `_store_at` call
+/// themselves once for each level, and the smallest stack they run on is a
+/// thread's 2 MiB.
+_MAX_DEPTH :: usize(128);
 /// The parser's state: the input bytes, the cursor, the PATH of the table
 /// `key = value` lines currently land in, and the provenance table above.
 ///
@@ -453,6 +463,9 @@ derive(_Step, Clone);
 _Parser :: struct(
   src : ArrayList(u8),
   pos : usize,
+  /// How many arrays and tables the value at the cursor is inside, the
+  /// document not counted.
+  depth : usize,
   /// The path from the root to the table bare `key = value` lines are
   /// inserted into, re-resolved from the root on every insert.
   cur : ArrayList(_Step),
@@ -484,6 +497,7 @@ impl(
     mut(p) := Self(
       src : src.clone(),
       pos : usize(0),
+      depth : usize(0),
       cur : ArrayList(_Step).new(),
       cur_path : String.new(),
       paths : ArrayList(String).new(),
@@ -508,6 +522,14 @@ impl(
   ),
   advance : (fn(self : &mut Self) -> unit)({
     self.pos = (self.pos + usize(1));
+  }),
+  /// Go `levels` arrays or tables deeper; `pos` is what the error names.
+  descend : (fn(self : &mut Self, levels : usize, pos : usize, ensures(r.is_err() || (self.depth == (old(self.depth) + levels)))) -> (r : Result(unit, TomlError)))({
+    if(levels > (_MAX_DEPTH - self.depth), {
+      return(.Err(.NestedTooDeep(limit : _MAX_DEPTH, pos : pos)));
+    });
+    self.depth = (self.depth + levels);
+    .Ok(())
   }),
   /// Spaces and tabs only — never a newline, which is significant everywhere
   /// except inside brackets.
@@ -1837,6 +1859,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
       // Array: newlines and comments may appear anywhere between the
       // brackets, a trailing comma is allowed, and the element types need
       // not agree (TOML v1.0.0 dropped that restriction).
+      try(p.descend(usize(1), p.pos));
       p.advance();
       mut(items) := ArrayList(TomlValue).new();
       (mut(closed) : bool) = false;
@@ -1892,11 +1915,13 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
           }
         );
       });
+      p.depth = (p.depth - usize(1));
       Result(TomlValue, TomlError).Ok(TomlValue.Array(items))
     },
     (b == _LBRACE) => {
       // Inline table: one line only (TOML v1.0.0 admits no newline between
       // the braces) and no trailing comma.
+      try(p.descend(usize(1), p.pos));
       p.advance();
       mut(tbl) := TomlValue.new_table();
       mut(dotted) := ArrayList(String).new();
@@ -1943,6 +1968,9 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
             );
             p.advance();
             p.skip_spaces();
+            // Every key of the path but the last is a table around the value.
+            outer := p.depth;
+            try(p.descend(keys.len() - usize(1), kv_pos));
             v := match(
               recur(p),
               .Ok(x) => x,
@@ -1950,6 +1978,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
                 return(Result(TomlValue, TomlError).Err(e));
               }
             );
+            p.depth = outer;
             _ins := match(
               _insert_inline(&mut tbl, &keys, v, &mut dotted, kv_pos),
               .Ok(_) => true,
@@ -1978,6 +2007,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
           }
         );
       });
+      p.depth = (p.depth - usize(1));
       Result(TomlValue, TomlError).Ok(tbl)
     },
     _looks_like_date(p) => _parse_datetime(p),
@@ -2111,6 +2141,8 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
     true => ()
   );
   last := (keys.len() - usize(1));
+  p.depth = usize(0);
+  try(p.descend(keys.len(), pos));
   mut(steps) := ArrayList(_Step).new();
   table_path := match(
     _walk_header_path(p, root, &keys, last, &mut steps, pos),
@@ -2119,6 +2151,9 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
       return(Result(unit, TomlError).Err(e));
     }
   );
+  // The path may lead through arrays of tables, which are levels too.
+  p.depth = steps.len();
+  try(p.descend(if(is_array, usize(2), usize(1)), pos));
   k := keys(last).clone();
   child_path := _path_key(table_path.as_str(), k.as_str());
   slot := _probe_at(root, &steps, usize(0), k.as_str());
@@ -2276,6 +2311,10 @@ _parse_keyval :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
   );
   p.advance();
   p.skip_spaces();
+  // Each step to the current table is a level, and so is every key of a
+  // dotted path but the last.
+  p.depth = p.cur.len();
+  try(p.descend(keys.len() - usize(1), pos));
   value := match(
     _parse_value(p),
     .Ok(v) => v,
