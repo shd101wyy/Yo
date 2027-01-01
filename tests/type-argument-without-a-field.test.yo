@@ -1,0 +1,65 @@
+//! A type argument that no field holds is a part of the type
+//! (issues/fixed/generic-inference-ignores-phantom-type-arguments-of-structs.md).
+{ assert } :: import("std/assert");
+
+Metre :: struct();
+
+Second :: struct();
+
+/// A number in the unit `U`.
+Quantity :: (fn(comptime(U) : Type) -> comptime(Type))(struct(value : i32));
+
+add :: (fn(generic(U : Type), a : Quantity(U), b : Quantity(U)) -> Quantity(U))(Quantity(U)(value : (a.value + b.value)));
+
+length :: (fn(a : Quantity(Metre)) -> i32)(a.value);
+
+test("two arguments of one parameter have one type argument", {
+  assert(add(Quantity(Metre)(value : i32(2)), Quantity(Metre)(value : i32(3))).value == i32(5), "one unit");
+  comptime_expect_error(add(Quantity(Metre)(value : i32(2)), Quantity(Second)(value : i32(3))), "Cannot unify");
+});
+
+test("the result keeps the type argument", {
+  assert(length(add(Quantity(Metre)(value : i32(2)), Quantity(Metre)(value : i32(3)))) == i32(5), "in the result");
+  comptime_expect_error(length(add(Quantity(Second)(value : i32(2)), Quantity(Second)(value : i32(3)))), "Cannot unify");
+  comptime_expect_error({
+    x := add(Quantity(Second)(value : i32(2)), Quantity(Second)(value : i32(3)));
+    (_y : Quantity(Metre)) = x;
+  }, "Incompatible types");
+});
+
+size_in :: (fn(generic(U : Type), _a : &Quantity(U)) -> usize)(size_of(U));
+
+pick :: (fn(generic(U : Type), value : U, _a : &Quantity(U)) -> U)(value);
+
+test("the type argument is known in the body", {
+  assert(size_in(&Quantity(i64)(value : i32(1))) == usize(8), "i64");
+  assert(size_in(&Quantity(u8)(value : i32(1))) == usize(1), "u8");
+  assert(pick(true, &Quantity(bool)(value : i32(1))), "beside a value of the type");
+  comptime_expect_error(pick(true, &Quantity(i32)(value : i32(1))), "Incompatible types for generic parameter \"U\"");
+});
+
+/// Two of them, one behind another type.
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(first : A, count : usize));
+
+same_second :: (fn(generic(A : Type, B : Type), _x : &Option(Pair(A, B)), _y : &Pair(A, B)) -> usize)(size_of(B));
+
+test("beside an argument that a field holds", {
+  some := Option(Pair(i32, u16)).Some(Pair(i32, u16)(first : i32(1), count : usize(2)));
+  assert(same_second(&some, &Pair(i32, u16)(first : i32(3), count : usize(4))) == usize(2), "the same");
+  comptime_expect_error({
+    other := Option(Pair(i32, u16)).Some(Pair(i32, u16)(first : i32(1), count : usize(2)));
+    same_second(&other, &Pair(i32, u8)(first : i32(3), count : usize(4)))
+  }, "Incompatible types for generic parameter \"B\"");
+});
+
+make :: (fn(generic(U : Type)) -> Quantity(U))(Quantity(U)(value : i32(size_of(U))));
+
+test("known only from the slot of the result", {
+  (a : Quantity(i64)) = make();
+  (b : Quantity(u8)) = make();
+  assert((a.value == i32(8)) && (b.value == i32(1)), "by the declared type");
+});
+
+test("known from nothing", {
+  comptime_expect_error(make(), "Cannot infer the type parameter");
+});

@@ -99,8 +99,8 @@
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation, raise_unowned_violation, raise_outlives_violation } :: import("../types/flowability.yo");
+{ E_WRITE_IN_CLAUSE, E_RUNTIME_CONSTANT, E_IMPL_HOLDS_ITSELF, suggest_name, Span, collect_repairs, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { borrow_facts_on } :: import("./loans/rejections.yo");
-{ E_RUNTIME_CONSTANT, E_IMPL_HOLDS_ITSELF, suggest_name, Span, collect_repairs, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path, module_text }
 :: import("../utils.yo");
@@ -5612,6 +5612,65 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
     .None => .Ok(())
   )
 );
+/// The variable of `env` with the id `id`.
+_variable_of_id :: (fn(env : &Environment, id : usize, ensures(match(&r, .Some(v) => (v.*.*.id() == id), .None => true))) -> (r : Option(Variable)))({
+  (fi : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    frame := match(env.frame_at(fi), .Some(f) => f, .None => continue);
+    (vi : usize) = usize(0);
+    while(vi < frame.variables_len(), vi = (vi + usize(1)), {
+      match(frame.variable_at(vi), .Some(v) => if(v.*.id() == id, return(.Some(v))), .None => ());
+    });
+  });
+  .None
+});
+/// E0959: `place` is assigned or lent `&mut` in a `requires`, `ensures`,
+/// `invariant` or `decreases`, and its root is bound outside the clause. A
+/// clause states a fact: whether it runs is the compiler's choice (a
+/// `decreases` never does, a proved clause need not), so a write in it would
+/// change the program by that choice. The clause's own locals are written
+/// freely, and so are those of a function it calls. `place` may be a target
+/// not evaluated yet; an element step is then left to the call after it.
+reject_write_in_clause :: (fn(place : &AstExpr, tok : &Token, how : &String, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  outer := match(&ctx.clause_env, .Some(e) => Rc.clone(e), .None => return(.Ok(())));
+  (cur : AstExpr) = ast_rewritten_node(&ast_expr_strip_borrow_marker(place));
+  while(!ast_expr_is_atom(&cur), {
+    next := match(
+      Rc.clone(cur),
+      Rc(.FnCall(_, wc_callee, Rc(wc_args), wc_infix, _)) => cond(
+        ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))) => wc_args.get(usize(0)).cloned(),
+        (!wc_infix && (_is_subscript_place(&cur, ctx) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&wc_callee)), .Some(ci) => is_array_type(&ci.ty()), .None => false))) => Option(AstExpr).Some(Rc.clone(wc_callee)),
+        true => Option(AstExpr).None
+      ),
+      Rc(.Atom(..)) => Option(AstExpr).None
+    );
+    cur = match(next, .Some(n) => ast_rewritten_node(&n), .None => return(.Ok(())));
+  });
+  name := ast_expr_token(&cur).*.value.*.clone();
+  (root : Variable) = match(find_variable_in_env(env, name.clone()), .Some(v) => v, .None => return(.Ok(())));
+  while(_variable_of_id(&outer, root.*.id()).is_none(), {
+    // A binding of a `&mut` match, or `y := &mut place`, writes its root.
+    lent_from := match(variable_inout_borrow_root_id(&root), .Some(id) => _variable_of_id(env, id), .None => return(.Ok(())));
+    root = match(lent_from, .Some(v) => v, .None => return(.Ok(())));
+  });
+  // The binding outside the clause, named when the write goes through another.
+  outside := root.*.name.clone();
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            &`Cannot ${how} \`${name}\` in a contract clause: \`${outside}\` is bound outside the clause, and a clause changes nothing.`,
+            Option(String).Some(`write \`${outside}\` in a statement of its own, or let the clause write a local that it declares`)
+          ),
+          E_WRITE_IN_CLAUSE
+        )
+      )
+    )
+  )
+});
 /// Decision 47 step 2: the place `place` (`x`, `x.f`, `x(i)`) is written at
 /// `tok`, by a field or element store, an exclusive lend or a `&mut self`
 /// call. The binding at its root is written unless the place reaches its
@@ -5625,6 +5684,7 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
 /// `lent_by_marker`: the place is lent by a written `&mut`
 /// (`reject_write_through_shared_reference_field`).
 place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_ok : bool, lent_by_marker : bool, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  try(reject_write_in_clause(place, tok, how, env, ctx));
   try(reject_write_through_shared_reference_field(place, tok, lent_by_marker, ctx));
   root := place_root_binding(place, env, ctx);
   try(place_root_require_writable(&root, tok, how, env, ctx));
@@ -21549,4 +21609,4 @@ export(
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names, ctor_over_variables);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, reject_write_in_clause, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);
