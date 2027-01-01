@@ -4,7 +4,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ is_source_location_type } :: import("../../types/guards.yo");
+{ get_adopted_extern_c_type, is_array_type, is_source_location_type } :: import("../../types/guards.yo");
 { integer_layout } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, can_optimize_as_simple_enum } :: import("../../layout/shape.yo");
@@ -15,7 +15,7 @@
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { CNames } :: import("./names.yo");
 { CValue, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type, as_passed } :: import("./core.yo");
-{ is_its_part, place, place_value, is_whole_local, address_of } :: import("./places.yo");
+{ is_its_part, field_member, header_array, place, place_value, is_whole_local, address_of } :: import("./places.yo");
 { constant, static_operand, function_address, aggregate_init, is_compile_time_field, expression_of, pointee_of } :: import("./constants.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// The value of `o`. A move reads as a copy does: what it leaves behind is
@@ -85,6 +85,37 @@ _counted :: (fn(n : &mut Dyn(CNames), base : &TypeValue, kind : AggregateKind, p
   code.push_str(")");
   .Ok(code)
 });
+/// The value of the header's struct `ty` with the fields `parts`. C gives an
+/// array no value, so each array is written into the value that has the others.
+_header_struct :: (fn(p : &mut Printer, n : &mut Dyn(CNames), ty : &TypeValue, parts : &ArrayList(Option(String)), ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  base := step_base(ty);
+  c_type := try(c_type_with_bytes(n, ty));
+  types := match(&base, Rc(.Struct({ field_types })) => Rc.clone(field_types), _ => return(.Err(_form(String.from("a header's struct that is no struct")))));
+  mut(others) := parts.clone();
+  mut(arrays) := ArrayList(Tuple(usize, TypeValue, String)).new();
+  for(
+    parts.indices(),
+    i => match(
+      (types.get(i), parts(i).clone()),
+      (.Some(field), .Some(code)) => if(is_array_type(&step_base(&field)), {
+        others(i) = .None;
+        arrays.push((i, field, code));
+      }),
+      _ => ()
+    )
+  );
+  init := expression_of(&c_type, &try(aggregate_init(n, AggregateKind.Struct, ty, &others)));
+  if(arrays.is_empty(), {
+    return(.Ok(CValue.Code(code : init)));
+  });
+  made := p.temp(&c_type);
+  p.line(`${made} = ${init};`.as_str());
+  for(&arrays, (i, field, code) => {
+    member := n.member(&base, &try(field_member(&base, i)));
+    p.line(`${try(header_array(n, &`${made}.${member}`, field))} = ${code};`.as_str());
+  });
+  .Ok(CValue.Code(code : made))
+});
 /// An `aggregate`, as an expression of the type it builds.
 aggregate :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : AggregateKind, ty : &TypeValue, operands : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   if(has_no_bytes(ty), {
@@ -119,6 +150,9 @@ aggregate :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : Ag
   is_ref := match(&base, Rc(.Struct({ is_reference_semantics })) => is_reference_semantics.*, Rc(.EnumT({ is_reference_semantics })) => is_reference_semantics.*, _ => false);
   if(is_ref, {
     return(.Ok(CValue.Code(code : try(_counted(n, &base, kind, &parts)))));
+  });
+  if((kind == AggregateKind.Struct) && get_adopted_extern_c_type(&base).is_some(), {
+    return(_header_struct(p, n, ty, &parts));
   });
   .Ok(CValue.Code(code : expression_of(&c_type, &try(aggregate_init(n, kind, ty, &parts)))))
 });

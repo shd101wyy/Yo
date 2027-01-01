@@ -1,0 +1,25 @@
+// A field whose type has a written `Clone` is cloned by it, in the copy of C's
+// whole value.
+{ println } :: import("std/fmt");
+Rec :: struct(high : u32, on : bool);
+impl(Rec, Clone(clone : (self -> Rec(high : self.high + u32(1), on : self.on))));
+Pair :: struct(first : Rec, n : i32);
+derive(Pair, Clone);
+c_include(
+  "\"rec.h\"",
+  Rec : Type,
+  Pair : Type,
+  rec : (fn(high : u32, on : i32, hidden : u64) -> Rec),
+  pair : (fn(first : Rec, n : i32, hidden : u64) -> Pair),
+  hidden_of_pair : (fn(p : Pair) -> u64)
+);
+main :: (fn() -> unit)({
+  p := unsafe(pair(unsafe(rec(u32(5), i32(1), u64(77))), i32(3), u64(78)));
+  q := p.clone();
+  was := p.first.high;
+  high := q.first.high;
+  n := q.n;
+  hidden := unsafe(hidden_of_pair(q));
+  println(`own ${was} ${high} ${n} ${hidden}`);
+});
+export(main);

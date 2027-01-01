@@ -3091,17 +3091,17 @@ header_type_member :: (fn(member : &AstExpr, ensures(r.is_none() || ast_expr_is_
   name := ast_expr_token(&pair(usize(0))).*.value.*.clone();
   said := Rc.clone(pair(usize(1)));
   if(ast_expr_is_atom(&said), {
-    return(if(ast_expr_token(&said).*.value.* == "Type", .Some(Tuple(name.clone(), name)), .None));
+    return(if(ast_expr_token(&said).*.value.* == "Type", .Some((name.clone(), name)), .None));
   });
   if(!ast_expr_is_fn_call_of(&said, "c_type", .Some(usize(1))), {
     return(.None);
   });
   quoted := match(&said, Rc(.FnCall(_, _, Rc(args), _, _)) => ast_expr_token(&args(usize(0))).*.value.*.clone(), Rc(.Atom(..)) => return(.None));
-  if((quoted.len() > usize(2)) && quoted.starts_with("\""), .Some(Tuple(name, quoted.substring(usize(1), quoted.len() - usize(1)))), .None)
+  if((quoted.len() > usize(2)) && quoted.starts_with("\""), .Some((name, quoted.substring(usize(1), quoted.len() - usize(1)))), .None)
 });
 /// The types that the `c_include`s among the module-level statements `stmts`
 /// declare, by their names.
-_header_types_of :: (fn(stmts : &ArrayList(AstExpr), ensures(stmts.len() > usize(0) || (r.len() == usize(0)))) -> (r : HashMap(String, String)))({
+_header_types_of :: (fn(stmts : &ArrayList(AstExpr), ensures(!stmts.is_empty() || r.is_empty())) -> (r : HashMap(String, String)))({
   mut(found) := HashMap(String, String).new();
   for(stmts, stmt => {
     said := match(
@@ -3116,7 +3116,7 @@ _header_types_of :: (fn(stmts : &ArrayList(AstExpr), ensures(stmts.len() > usize
           members,
           member => match(
             header_type_member(member),
-            .Some(Tuple(name, c_name)) => {
+            .Some((name, c_name)) => {
               _before := found.insert(name, c_name);
             },
             .None => ()
