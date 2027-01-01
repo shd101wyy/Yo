@@ -48,7 +48,7 @@
   lookup_trait_ctor_fid
 } :: import("../../expr-info.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_len, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, force_members_declared_later, flag_pending_impl_force_error, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_len, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
 { reject_impl_inside_a_written_type } :: import("../types/function.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, create_runtime_unknown_val, type_of_eval_value, is_type_value, no_values, is_unknown_val, eval_value_eq } :: import("../../value.yo");
@@ -1006,6 +1006,7 @@ _member_at_hand :: (
   fn(
     receiver : &TypeValue,
     label : &String,
+    at : &String,
     env : &Environment,
     ensures(match(&r, .Own({ member }) => member.value.is_some(), _ => true))
   ) -> (r : MemberAtHand)
@@ -1014,7 +1015,17 @@ _member_at_hand :: (
   if(match(receiver, Rc(.EnumT({ variant_names })) => find_first_field_index(&variant_names.*.*.items, label).is_some(), _ => false), {
     return(.Registered);
   });
-  known := all_member_entries(receiver, label);
+  (known : ArrayList(MethodEntry)) = all_member_entries(receiver, label);
+  if(!known.iter().any(m => m.source_trait_id.is_empty()), {
+    match(
+      force_members_declared_later(receiver, label, at),
+      .Forced => {
+        known = all_member_entries(receiver, label);
+      },
+      .Error({ msg }) => flag_pending_impl_force_error(&msg),
+      .NoneForced => ()
+    );
+  });
   own := known.iter().find(m => (m.source_trait_id.is_empty() && is_function_type(&m.ty) && m.value.is_some())).cloned();
   match(own, .Some(m) => return(.Own(member : m)), .None => ());
   if(impl_in_flight_len() == usize(0), {
@@ -2008,7 +2019,7 @@ _evaluate_property_access_node :: (
       .None => t_unit()
     );
     if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
-      at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &env);
+      at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &ast_expr_token(&property_expr).*.module_path.*, &env);
       match(
         &at_hand,
         .Own({ member }) => {
