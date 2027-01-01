@@ -58,19 +58,19 @@ yo-out/<target>/bin/yo test ./tests/internal/parser.test.yo                     
 - 用户文档要同时写在 [`docs/en-US/`](../en-US/) 和 [`docs/zh-CN/`](./) 中。
 - 在描述中写明你运行了什么，包括失败的和跳过的。
 
-## LLM 与 AI Agent 的贡献
+## LLM 与智能体的贡献
 
-Yo 是为语言模型编写代码而设计的，欢迎借助模型完成的贡献。规则对所有人都一样：理解你提交的改动，并验证它。
-Pull Request 模板会询问使用了哪个模型。Agent 应当先阅读 [AGENTS.md](../../AGENTS.md)。
+Yo 就是为了让语言模型来编写而设计的，欢迎借助模型完成的贡献。规则对所有人都一样：理解你提交的改动，并验证它。
+Pull Request 模板会询问使用了哪个模型。智能体应先阅读 [AGENTS.md](../../AGENTS.md)。
 
-## 许可证与签名
+## 许可证与签署
 
-Yo 采用 [Apache License 2.0 with LLVM Exceptions](../../LICENSE.md) 许可证，你的贡献也以同一许可证接受。无需签署
-CLA，著作权仍归你所有。请用 `git commit -s` 为每个提交签名，它会加上这一行：
+Yo 采用 [Apache License 2.0 with LLVM Exceptions](../../LICENSE.md) 许可证，你的贡献也按同一许可证接收。无需签订
+CLA，著作权仍归你所有。请用 `git commit -s` 签署每个提交，它会加上这一行：
 
 ```
 Signed-off-by: Your Name <your.email@example.com>
 ```
 
 它表示你有权提交这份工作（见 [Developer Certificate of Origin](https://developercertificate.org/)）。
-如果改动是 Agent 写的，请以你本人的名义签名。
+如果改动是智能体写的，请以你本人的名义签署。
