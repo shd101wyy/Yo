@@ -6339,7 +6339,8 @@ reset_sibling_flow_state :: (fn(env : &Environment, prev_arm : &Option(AstExpr))
     );
   });
 });
-/// Does a `match` arm pattern anywhere in `e` bind `name`?
+/// Does a `match` arm pattern anywhere in `e` bind `name`? The guard of an arm
+/// (`(p && (g))`) reads names and binds none.
 _pattern_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
@@ -6355,9 +6356,16 @@ _pattern_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
                 Rc.clone(a),
                 Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(
                   arm_args.get(usize(0)).cloned(),
-                  .Some(pat) => if(_atom_named_in(&pat, name.clone()), {
-                    return(true);
-                  }),
+                  .Some(guarded) => {
+                    pat := match(
+                      &guarded,
+                      Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(&guarded, "&&", Option(usize).Some(usize(2))), parts.get(usize(0)).cloned(), Option(AstExpr).None),
+                      Rc(.Atom(..)) => Option(AstExpr).None
+                    ).unwrap_or(guarded);
+                    if(_atom_named_in(&pat, name.clone()), {
+                      return(true);
+                    });
+                  },
                   .None => ()
                 ),
                 Rc(.Atom(..)) => ()
