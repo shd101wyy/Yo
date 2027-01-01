@@ -34,6 +34,11 @@ LLVM's IR has no names to compare, so there the program is built. With a trait `
 and `impl(generic(T : Type, N : usize), where(T <: Show), Array(T, N), Show(…))`, the
 array of the second `P` called `show` of the first: 1 for 2.
 
+## Workaround
+
+Give the two structs different names: then each array calls its own function, with C and
+with LLVM.
+
 ## Cause
 
 `type_key` and `stable_type_identity` (`src/types/type-key.yo`) have no arm for an array
