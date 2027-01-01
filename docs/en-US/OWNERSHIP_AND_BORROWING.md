@@ -1391,9 +1391,10 @@ The checker refuses some programs that are right. Each of these has a way around
 - **A borrow below a `Box`, an `Rc` or an `Arc` holds everything below that
   handle.** With `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
   `n.*.*.value` too while `cur` is live. Use the value before the re-point.
-- **No borrow through an `Rc` or an `Arc` is live across an `await`**, and none of a
-  module-level place across a call or an `await`. Copy the value out, or make the
-  borrow again afterwards.
+- **A local reference through an `Rc` or an `Arc`** (`r := &h.*.x`) **is not live across
+  an `await`**, and one to a module-level place not across a call or an `await`. Copy
+  the value out, or make the borrow again afterwards. To lend `&h.*.x` to the awaited
+  call itself is accepted.
 - **`dyn(&v)` of a `v` that holds a borrow of a local is E0912.** A `&Impl(Trait)`
   parameter takes `&v`.
 - **A constant is lent only as an argument, a payload or a field.** `r := &C` is an

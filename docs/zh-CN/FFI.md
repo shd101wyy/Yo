@@ -292,7 +292,7 @@ upper := apply(unsafe(C.toupper), i32(97));
 
 ## 两种后端的差别
 
-Yo 经由 LLVM IR 或经由 C 编译（[INSTALL.md](./INSTALL.md#c-还是-llvm-ir---backend)），一个绑定可能在其中一种可用，在另一种不可用。
+Yo 经由 LLVM IR 或经由 C 编译（[INSTALL.md](./INSTALL.md#c-还是-llvm-ir--backend)），一个绑定可能在其中一种可用，在另一种不可用。
 LLVM 后端不能编译某样东西时，构建以 E1510 停止并指出它，这时用 `--backend c`（`build.yo` 中是 `backend : .C`）可以构建这个程序：
 
 | 你的绑定中有 | LLVM 后端 | C 后端 |
