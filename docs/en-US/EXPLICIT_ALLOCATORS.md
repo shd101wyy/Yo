@@ -1085,7 +1085,8 @@ export(main);
 - **Not an `Allocator`.** There is no `allocator()`: a `Box` or a container
   placed in an arena is `ArenaAllocator`'s job, whose misuse panics at run
   time.
-- **One thread.** The arena is not `Sync`; use one arena per thread.
+- **One thread.** The arena is neither `Send` nor `Sync`: a value in it may be
+  an `Rc`. Moving it to another thread is E0602; use one arena per thread.
 - **Known gap.** Binding `t := arena.alloc(v)` in a function that takes the
   arena as `&Arena` is E0951; use the result inline or allocate in the frame
   that owns the arena.

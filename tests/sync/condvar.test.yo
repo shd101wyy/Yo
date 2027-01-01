@@ -162,7 +162,7 @@ test("a reference into the value ends at the wait, and the value is good after i
       cv.wait_with(m, v);
       assert(first.is_none(), "read after the wait");
     });
-  }, "borrowed");
+  }, "`first` borrows");
   comptime_expect_error({
     m := Mutex(ArrayList(i32)).new(ArrayList(i32).new());
     cv := Condvar.new();
@@ -171,7 +171,7 @@ test("a reference into the value ends at the wait, and the value is good after i
       _ := cv.wait_timeout_with(m, v, Duration.zero());
       assert(first.is_none(), "read after the wait");
     });
-  }, "borrowed");
+  }, "`first` borrows");
   m := Arc.new(Mutex(ArrayList(i32)).new(ArrayList(i32).new()));
   cv := Arc.new(Condvar.new());
   m.*.with_lock(v => v.*.push(i32(1)));
@@ -179,7 +179,7 @@ test("a reference into the value ends at the wait, and the value is good after i
   setter := Thread(unit).spawn({ m : Arc.clone(m), cv : Arc.clone(cv), parked : parked.clone() }(_io) => {
     _ := parked.recv();
     m.*.with_lock({ &cv }(v) => {
-      v.*.clear();
+      _ := v.*.pop();
       v.*.shrink_to_fit();
       v.*.push(i32(7));
       cv.*.*.notify_one();
