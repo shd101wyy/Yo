@@ -708,7 +708,7 @@ a stack does not grow past its size:
 | --- | --- |
 | The one that runs `main` | what the system gives the process's main thread: usually 8 MiB on Linux (`ulimit -s`) and macOS. On Windows, a thread of its own with 1 GiB |
 | One the program starts: a `Thread`, a `ThreadPool` worker, `spawn_blocking` | 2 MiB; 1 MiB on Windows |
-| WebAssembly | what the host and the linker give ([WASM.md](./WASM.md)) |
+| WebAssembly | 64 KiB, what Emscripten gives; `--cflags "-sSTACK_SIZE=1048576"` makes it 1 MiB |
 
 A small function takes about 100 bytes a call without optimization and 16 to 50
 bytes with `--optimize 2`: about 85,000 calls deep in `main`, or 20,000 in a
@@ -723,6 +723,12 @@ it was:
 stack overflow in the main thread, whose stack has 8 MiB
 help: a root module that declares `main_stack_size :: usize(...)` runs main on a stack of that many bytes
 ```
+
+Text from outside the program does not choose the depth of std's parsers:
+`json.parse` and `toml.parse` refuse arrays and objects or tables that nest more
+than 128 deep, and `Regex.new` groups that do, each with the error
+`NestedTooDeep(limit, pos)`. 128 levels fit every stack of the table but
+WebAssembly's, which needs the 1 MiB for them.
 
 Recursion without a bound you know is better a loop over an `ArrayList`, which
 grows on the heap. When the recursion is right and needs more room, the root

@@ -4,6 +4,8 @@
 
 **Found:** 2027-01-01, by the trial of the stack sizes of VERDICTS-142 A2.
 
+**Status:** fixed in v0.2.100.
+
 ## Reproducer
 
 ```yo
@@ -41,6 +43,14 @@ table, and nothing counts the depth. A level takes 4.9 KB (JSON) and 6 KB (TOML)
 
 ## Fix
 
-Count the depth in the parser and return an error above a limit of 128, the default of Rust's `serde_json`. 128 levels take about 0.8 MB at `-O0`
-for TOML, so they fit a stack of 2 MiB. A value within the limit is also written, compared and dropped without trouble. Tests: 128 levels parse on a `Thread`, 129 are refused, and 300,000 open
-brackets are refused.
+- Both parsers count the arrays and objects (tables) that are open, and the 129th is `NestedTooDeep(limit, pos)`. 128 is the default of Rust's
+  `serde_json`. In TOML a dotted key and a header are levels too, one for each table they name, since the tree is as deep whatever
+  the spelling.
+- `Regex.new` has the same limit for groups. Its parser kept a list instead of the stack, but the compiler of the pattern and the drop of its tree
+  recursed.
+- A long pattern recursed without any nesting: `a|b|c|…` was a tree as deep as it has alternatives, and the matcher followed `a{0,20000}` with a call for
+  each copy. The tree of the alternatives is balanced now, and the matcher keeps the branches it has still to follow on a list.
+- `std/encoding/html`, `csv`, `percent`, `std/url` and `std/http` do not recurse over their input. `std/glob` did, see
+  [its issue](./2027-01-01-a-glob-pattern-recurses-once-for-each-double-star.md).
+
+Test: `tests/encoding/parse-depth.test.yo` (128 levels on a `Thread`, 129 refused with the position, 300,000 open brackets refused).
