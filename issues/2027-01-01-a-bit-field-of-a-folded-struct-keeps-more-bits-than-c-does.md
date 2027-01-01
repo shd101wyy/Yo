@@ -20,7 +20,7 @@ export(main);
 ## Cause
 
 Where all fields are known, the value of the whole expression is computed by the evaluator, which has the Yo struct and not the header's. At run time C stores 9 in three bits
-and reads 1. E0638 compares the type of each field with the header's and cannot tell a bit-field from its type.
+and reads 1. The check behind E0638 is C: gcc refuses a bit-field there, and clang does not.
 
 ## Direction
 
