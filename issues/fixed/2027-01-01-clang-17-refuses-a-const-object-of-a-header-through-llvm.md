@@ -1,9 +1,9 @@
 # clang 17 refuses the C that reads a header's `const` object in an LLVM build
 
-**Severity:** S2: a program that builds with a newer clang, or with `--backend c`, does not build with the oldest clang that Yo takes.
+**Severity:** S2: a program that builds with a newer clang, or with `--backend c`, does not build with clang 17, the oldest that the LLVM backend takes once it is the default.
 
 - Filed: 2027-01-01, found by the `clangs 17.0.6` jobs of `backend-llvm.yml` on both Windows chips (run 53152531474). The target does not matter: the same C is refused for Linux.
-- Status: fixed in v0.2.100. No release has LLVM as its default; `--backend llvm` of v0.2.98 has the fault.
+- Status: fixed in v0.2.100. No release has the fault: until the flip of the default (v0.2.100) the LLVM backend asks for clang 18, and the C was the same.
 
 ## Reproducer
 
