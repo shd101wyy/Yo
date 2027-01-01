@@ -1039,6 +1039,20 @@ value_waits_for_compile_time :: (fn(v : &EvalValue, ensures(!r || value_contains
     _ => false
   )
 );
+/// Is `v`, or a part of it, known only when the program runs?
+value_holds_run_time_part :: (fn(v : &EvalValue, ensures(!r || value_contains_unknown(v))) -> (r : bool))(
+  match(
+    v,
+    Rc(.UnknownVal(_, run_time_only)) => run_time_only.*,
+    Rc(.LentVal(target, _)) => value_holds_run_time_part(&target.*),
+    Rc(.EnumVal(_, fields)) => fields.*.*.items.iter().any(f => value_holds_run_time_part(f)),
+    // A module is a set of names, not a value with parts: `m :: import("std/libc/fcntl")`.
+    Rc(.StructVal(_, _, field_values)) => (!is_module_val(v) && field_values.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f)))),
+    Rc(.TupleVal(fields)) => fields.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
+    Rc(.ArrayVal(elements)) => elements.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
+    _ => false
+  )
+);
 /// Is `v` a RUNTIME-ONLY unknown (see `UnknownVal.is_runtime_only`)?
 is_runtime_only_unknown_val :: (fn(v : &EvalValue) -> bool)(
   match(v, Rc(.UnknownVal(_, ro)) => ro.*, _ => false)
@@ -1152,6 +1166,7 @@ export(
   create_unknown_val_with_name,
   create_runtime_unknown_val_with_name,
   is_runtime_only_unknown_val,
+  value_holds_run_time_part,
   stands_for_compile_time_value
 );
 export(eval_value_eq);

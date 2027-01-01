@@ -69,7 +69,7 @@
   is_unknown_val,
   ValueCell
 } :: import("../../value.yo");
-{ instance_field_types, TypeValue, TypeValueNode, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ instance_field_types, SharedList, TypeValue, TypeValueNode, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_bool, t_never, resolve_enum_shell } :: import("../../types/creators.yo");
 {
   is_bool_type,
@@ -86,7 +86,7 @@
   is_unit_type,
   is_function_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier, is_open_impl_type } :: import("../../types/utils.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { E_USE_OF_MOVED_VALUE, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { type_implements_dispose, type_is_comptime_only_full } :: import("../trait-checking.yo");
@@ -94,7 +94,7 @@
 { generate_new_temp_variable_name, is_temp_variable_name, canonical_module_path } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { is_mut_binding, for_desugar_site_of, ast_rewritten_node } :: import("../../expr.yo");
-{ convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
+{ convert_comptime_type_to_runtime_type, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { get_gadt_variant_args, get_gadt_type_constructor_args } :: import("../types/gadt-registry.yo");
 { check_comptime_int_expr_fits } :: import("../values/integer.yo");
@@ -103,7 +103,7 @@
 { emit_warning } :: import("../../diagnostics.yo");
 { owning_param_binding_beside, move_through_sink_shadow, note_ref_payload_source, note_ref_payload_held, note_borrow_match_source, origin_held_by, capture_borrow_origin, type_holds_closure_loans, audit_copies_enabled, audit_origin_totality_elided } :: import("../utils.yo");
 { origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
-{ in_compile_time_fn_body } :: import("../utils.yo");
+{ in_compile_time_fn_body, note_ctfe_reference_param } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
 { reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, adopt_byte_pointer_literal, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
@@ -238,27 +238,34 @@ is_matchable_primitive_type :: (fn(ty : &TypeValue) -> bool)(
 );
 /// True for a value that is a concrete compile-time literal (the scrutinee
 /// kinds the arm selection can decide on). A tuple/struct of literals is one
-/// (an opaque payload — an `Rc` — makes the whole value undecidable).
-_is_literal_val :: (fn(v : &EvalValue) -> bool)(
+/// (an opaque payload — an `Rc` — makes the whole value undecidable). An array,
+/// and an enum value inside another value, are ones too in compile-time code
+/// (`while_compiling`), where nothing else can pick the arm; code that runs
+/// builds them and picks it there.
+_is_literal_val :: (fn(v : &EvalValue, while_compiling : bool) -> bool)(
   match(
     v,
     Rc(.IntLit(_)) => true,
     Rc(.FloatLit(_)) => true,
     Rc(.BoolVal(_)) => true,
     Rc(.StrLit(_)) => true,
-    Rc(.TupleVal(fields)) => _all_literal_vals(&fields.*),
-    Rc(.StructVal(_, _, field_values)) => _all_literal_vals(&field_values.*),
+    Rc(.TupleVal(fields)) => _all_literal_vals(&fields.*, while_compiling),
+    Rc(.StructVal(_, _, field_values)) => _all_literal_vals(&field_values.*, while_compiling),
+    Rc(.ArrayVal(elements)) => (while_compiling && _all_literal_vals(&elements.*, while_compiling)),
+    Rc(.EnumVal(_, payload)) => (while_compiling && _is_literal_payload(payload)),
     _ => false
   )
 );
-_all_literal_vals :: (fn(vals : &ValueCell) -> bool)({
+/// Whether the enum payload `payload` holds literals only, in compile-time code.
+_is_literal_payload :: (fn(payload : &SharedList(EvalValue)) -> bool)(payload.*.*.items.iter().all(v => _is_literal_val(v, true)));
+_all_literal_vals :: (fn(vals : &ValueCell, while_compiling : bool) -> bool)({
   (ok : bool) = true;
   (i : usize) = usize(0);
   while((i < vals.len()) && ok, {
     match(
       vals.get(i),
       .Some(v) => {
-        ok = _is_literal_val(&v);
+        ok = _is_literal_val(&v, while_compiling);
       },
       .None => ()
     );
@@ -1486,8 +1493,15 @@ _evaluate_match_impl :: (
     local_borrows_active() => local_borrow_scrutinee_source(&scrutinee_expr, &env, ctx),
     true => Option(LocalBorrowInfo).None
   );
-  scrutinee_type := Rc.clone(scr_info.ty());
   scrutinee_val_opt := scr_info.value();
+  // An array or a tuple of literals without a written type, matched in code that
+  // runs and not picked apart while compiling, is the constant the program holds:
+  // its elements are `i32`, `f64` and `&(str, static)`, as where its name is read
+  // (issues/fixed/2026-12-25-a-method-of-an-element-of-an-untyped-string-table-bound-by-a-pattern-does-not-compile.md).
+  if(!_is_compile_time_code(ctx) && !match(&scrutinee_val_opt, .Some(sv) => _is_literal_val(sv, false), .None => false) && match(&scr_info.ty(), Rc(.Array(..)) => true, Rc(.Tuple(..)) => true, _ => false), {
+    scr_info.set_ty(run_time_aggregate_type(&scr_info.ty(), &env));
+  });
+  scrutinee_type := Rc.clone(scr_info.ty());
   (matched_type : TypeValue) = Rc.clone(scrutinee_type);
   // Resolve a leaked recursive-enum SELF-SHELL (an empty-variant EnumT whose id
   // is registered in the enum-final registry) to its finalized form before
@@ -1541,7 +1555,7 @@ _evaluate_match_impl :: (
     .Some(sv) => cond(
       is_unknown_val(&sv) => false,
       scrutinee_is_enum => is_enum_val(&sv),
-      true => _is_literal_val(&sv)
+      true => _is_literal_val(&sv, _is_compile_time_code(ctx))
     ),
     .None => false
   );
@@ -1848,7 +1862,16 @@ _evaluate_match_impl :: (
         ast_expr_token(&b.atom)
       );
       if(b_ct_known, {
-        match(&_added, .Some(kn_var) => kn_var.*.*.set_is_pattern_binding(true), .None => ());
+        match(
+          &_added,
+          .Some(kn_var) => {
+            kn_var.*.*.set_is_pattern_binding(true);
+            // `match(&x, n => n.*)` reads `n` as the run-time binding below is
+            // read: `.*` is the value.
+            if(ref_binds, note_ctfe_reference_param(kn_var.*.*.id()));
+          },
+          .None => ()
+        );
       });
       match(
         ref_payload,
@@ -2605,6 +2628,11 @@ _evaluate_match_impl :: (
                 rt_joined := join_static_bit(&rt, &body_info.ty(), u32(0));
                 if(!unsafe(__yo_ptr_eq(&rt_joined, &rt)), {
                   result_type_em = Option(TypeValue).Some(rt_joined);
+                });
+                // As in exprs/cond.yo: a function's call of itself has the
+                // function's `Impl(...)` result, whose one type the other arm says.
+                if(is_open_impl_type(&rt) && !is_open_impl_type(&body_info.ty()), {
+                  result_type_em = Option(TypeValue).Some(Rc.clone(body_info.ty()));
                 });
               });
               if(!are_types_compatible(&body_info.ty(), &rt), {

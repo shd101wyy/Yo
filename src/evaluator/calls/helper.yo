@@ -85,7 +85,7 @@
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ variable_holds_reference_value, lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, reject_bare_callable_into_dyn_fn, reject_second_class_escape, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans, check_specialized_result } :: import("../utils.yo");
+{ variable_holds_reference_value, lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, reject_bare_callable_into_dyn_fn, reject_second_class_escape, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans, check_specialized_result, enter_result, leave_result, reject_result_that_holds_itself, reject_argument_of_open_result } :: import("../utils.yo");
 { instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_by_value, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -100,6 +100,7 @@
   type_somes_all_resolve_concrete,
   is_opaque_value_type,
   is_opaque_impl_type,
+  is_open_impl_type,
   is_type_variable,
   somes_all_opaque_values,
   type_requires_comptime_modifier,
@@ -165,6 +166,7 @@
   create_type_value,
   create_unknown_val,
   is_runtime_only_unknown_val,
+  value_holds_run_time_part,
   is_unknown_val,
   is_type_val,
   is_func_val,
@@ -3872,6 +3874,17 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &Fu
     .None => Option(TypeValue).None
   )
 );
+/// The result `ret` of a call that got `instance`, an instance of `callee_fv`.
+/// Recursion at the very instantiation that is being minted returns that
+/// instantiation's result: an `Impl(...)` evaluated for the call alone is one more
+/// type variable, which the body never resolves.
+pending_instance_result :: (fn(ret : &TypeValue, instance : &EvalValue, callee_fv : &EvalValue, ctx : &EvalContext, ensures(!is_open_impl_type(ret) || is_some_type(&typed))) -> (typed : TypeValue))({
+  if(!is_open_impl_type(ret), {
+    return(Rc.clone(ret));
+  });
+  pending := match(instance, Rc(.FuncVal(minted, _)) => _specialization_in_progress(ctx, &minted.*.*.func_id, callee_fv), _ => .None);
+  pending.unwrap_or(Rc.clone(ret))
+});
 /// Whether the specialization `specialized_func_id` is being minted: its body
 /// is under evaluation somewhere up the specializing stack, so nothing of the
 /// body has a type yet.
@@ -6132,6 +6145,7 @@ create_specialized_function_inline :: (
           prev_captures_owned := ctx.captures_owned_by_body;
           ctx.captures_owned_by_body = (spec_is_closure && prev_captures_owned);
           body_was := enter_callee_body();
+          enter_result(&spec_ret_ty);
           sb_err := _eval_and_check_specialized_body(
             &cloned_body,
             callee_env,
@@ -6142,6 +6156,7 @@ create_specialized_function_inline :: (
             &arg_values.forall_args,
             &mut sb_out
           );
+          leave_result();
           leave_callee_body(body_was);
           ctx.captures_owned_by_body = prev_captures_owned;
           pop_active_where_trait_ids();
@@ -6178,7 +6193,14 @@ create_specialized_function_inline :: (
             .Some(spec_e) => return(.Err(spec_e)),
             .None => ()
           );
-          match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&specialized_body)), .Some(or_info) => note_opaque_result(ast_expr_id(&cloned_body), &spec_ret_ty, &or_info.ty()), .None => ());
+          match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&specialized_body)),
+            .Some(or_info) => {
+              note_opaque_result(ast_expr_id(&cloned_body), &spec_ret_ty, &or_info.ty());
+              try(reject_result_that_holds_itself(&spec_ret_ty, &or_info.ty(), &ast_expr_token(&cloned_body)));
+            },
+            .None => ()
+          );
           // CLOSURE spec: build + register the capture struct from what THIS
           // body eval recorded — the deferred-generic closure skipped its
           // definition-time collection, so this is its only capture source
@@ -7385,6 +7407,9 @@ create_specialization_at_call :: (
   ) -> Result(EvalValue, AnyError)
 )({
   try(_reject_unsized_type_binder_arguments(ft, av, call_tok, callee_name, names));
+  for(&av.args, arg => {
+    try(reject_argument_of_open_result(&arg.arg_type, callee_name, call_tok));
+  });
   callee_in_std := match(fv, Rc(.FuncVal(fvd, _)) => is_std_module_path(&ast_expr_token(&fvd.*.*.body).*.module_path.*, ctx.std_path.clone()), _ => false);
   description := _instantiation_description(callee_name, names, &av.forall_args);
   // E1106: a recursion at a growing instantiation never reaches one in
@@ -8145,7 +8170,8 @@ _try_apply_early_where_clauses :: (
 /// Is an argument of type `ty` with value `value` a RUNTIME value, as far as
 /// a `comptime(...)` parameter is concerned? The rule of Step 5 of
 /// `check_if_function_parameter_matches_argument`: no value, a RUNTIME-ONLY
-/// UnknownVal (a runtime call's result), or a `VarRef` (a runtime binding).
+/// UnknownVal (a runtime call's result, or a part of a value that is one), or a
+/// `VarRef` (a runtime binding).
 /// An ordinary UnknownVal is a compile-time placeholder — a definition-time
 /// trial's parameter, a comptime function's `comptime(x)` parameter — and the operator
 /// overload trials rely on that distinction to pick `comptime_not` or `not`.
@@ -8155,7 +8181,7 @@ runtime_value_for_comptime_param :: (fn(ty : &TypeValue, value : &Option(EvalVal
   !type_requires_comptime_modifier(ty) && (get_all_some_types(ty).len() == usize(0)) && match(
     value,
     .None => true,
-    .Some(v) => match(v, Rc(.UnknownVal(_, ro)) => ro.*, Rc(.VarRef(_)) => true, _ => false)
+    .Some(v) => match(v, Rc(.VarRef(_)) => true, _ => value_holds_run_time_part(v))
   )
 );
 /// A `comptime(...)` parameter needs a compile-time argument. A runtime one
@@ -11501,6 +11527,17 @@ try_to_call_function_with_arguments :: (
           _ => try(d3_check_pending_unresolved_callee(&d3_pending, &ast_expr_to_string(callee_expr), expr, ctx))
         );
       });
+      match(
+        &spec_func_val,
+        .Some(minted) => match(
+          func_val,
+          .Some(of) => {
+            return_type = pending_instance_result(&return_type, minted, of, ctx);
+          },
+          .None => ()
+        ),
+        .None => ()
+      );
       if(s9_dbg, {
         eprintln(`[s-final] ret=${type_to_string(&return_type)}`);
       });
@@ -11567,6 +11604,6 @@ export(reapply_where_clause_exprs_for_call);
 export(validate_function_return_type);
 export(value_to_signature_string);
 export(compute_compile_time_signature);
-export(create_specialized_function_inline, create_specialization_at_call);
+export(create_specialized_function_inline, create_specialization_at_call, pending_instance_result);
 export(_type_has_array_len_var);
 export(_trial_eval_ret_type_expr);
