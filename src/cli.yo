@@ -322,17 +322,20 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
     )
   )
 );
-/// Resolve a path for exclude comparison: make it absolute against the cwd,
-/// normalize separators to `/`, and fold `.`/`..` segments.
+/// `p` absolute against the cwd, with `/` between its segments and its `.` and
+/// `..` folded. The text both compares (`--exclude`) and names the file to
+/// open, so a Windows drive stays its first segment: `C:/a`, never `/C:/a`,
+/// which no file has
+/// (issues/fixed/2027-01-01-on-windows-two-modes-of-yo-fix-find-no-path.md).
 _resolve_for_match :: (fn(p : &String) -> String)({
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   (joined : String) = p.clone();
-  is_abs := (p.starts_with("/") || ((p.len() > usize(1)) && (p.byte_at(usize(1)) == u8(58))));
-  if(!is_abs, {
+  if(!p.starts_with("/") && !_starts_with_drive(p), {
     joined = `${cwd_str}/${p}`;
   });
   norm := joined.replace(String.from("\\"), "/");
-  parts := norm.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
+  drive := if(_starts_with_drive(&norm), norm.substring(usize(0), usize(2)), String.new());
+  parts := norm.substring(drive.len(), norm.len()).split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   kept := ArrayList(String).new();
   (pi : usize) = usize(0);
   while(pi < parts.len(), {
@@ -348,7 +351,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
       }
     );
   });
-  (rebuilt : String) = String.from("");
+  (rebuilt : String) = drive.clone();
   (ki : usize) = usize(0);
   while(ki < kept.len(), {
     seg := match(kept.get(ki).cloned(), .Some(s) => s, .None => String.from(""));
@@ -361,6 +364,8 @@ _resolve_for_match :: (fn(p : &String) -> String)({
   });
   rebuilt
 });
+/// Whether `p` starts with a Windows drive (`C:`).
+_starts_with_drive :: (fn(p : &String) -> bool)((p.len() > usize(1)) && (p.byte_at(usize(1)) == u8(58)));
 /// Recursive helper for `collect_check_files` — walks a directory
 /// tree appending each `.yo` file path to `out`.
 /// Fill diagnostics.yo's std export index for the E0401 missing-import repair
@@ -8492,7 +8497,7 @@ run_compile :: (
 // Exported for tests/internal/compile.test.yo, which drives the compile
 // command in-process (the test runner's own child compiles are separate yo
 // processes, so the corpus has no other handle on this entry point).
-export(run_compile, code_spill_path_for, _check_code_spill, _copy_code_spill_into);
+export(run_compile, code_spill_path_for, _check_code_spill, _copy_code_spill_into, _resolve_for_match);
 /// Recursively collect `*.test.yo` files under `path_str` (or `[path_str]`
 /// for a file) — the check walker, filtered to `.test.yo`.
 /// Every member's test files, for `yo test --workspace` (§4.6). The workspace
