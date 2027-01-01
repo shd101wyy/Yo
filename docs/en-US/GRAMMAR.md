@@ -32,7 +32,7 @@ Expression ::=
 ;; expression: the primary plus its tight (no-whitespace) calls and
 ;; dot-chains. Nested prefixes recurse: `**T` = `*(*(T))`, `?*T` = `?(*(T))`.
 PrefixExpression ::= PrefixOperator Operand
-PrefixOperator   ::= '-' | '!' | '~' | '&' | '*' | '?'
+PrefixOperator   ::= '-' | '!' | '~' | '&' | '&mut' | '*' | '?'
 
 ;; Primary Expression - Starting point of any expression
 PrimaryExpression ::=
@@ -136,8 +136,10 @@ TemplateString ::= '`' TemplateChar* '`'
 
 CharLiteral ::= "'" (CharChar | EscapeSequence) "'"
 ;; The content must be exactly ONE character (or a backslash plus one
-;; character): 'ab' is a lex error. A literal opened but hit by EOF keeps
-;; its single character ('a at end of file is a valid char token).
+;; character): 'ab' is a lex error. The value is the character's code point, a
+;; comptime_int: 'a' is 97. Recognized escapes: \n \t \r \\ \' \" \0 \a \b \f
+;; \v; any other one is an error, \u included. A literal opened but hit by EOF
+;; keeps its single character ('a at end of file is a valid char token).
 CharChar ::= AnyCharExcept ("'" | '\\')
 ```
 
@@ -147,7 +149,8 @@ CharChar ::= AnyCharExcept ("'" | '\\')
 ;; Identifier
 ;; Any code point U+00A0 and above may appear in an identifier (letter or
 ;; not), plus ASCII letters and `_`. There is NO trailing `!` or `?` —
-;; `foo?` is the identifier `foo` followed by the operator `?`.
+;; `foo?` is the identifier `foo` followed by the operator `?`. The names `∀`
+;; and `∃` are lex errors: the quantifiers are `forall(...)` and `exists(...)`.
 Identifier ::= IdentifierStart IdentifierContinue*
 
 IdentifierStart    ::= '_' | 'a'..'z' | 'A'..'Z' | Rune(≥ U+00A0)
@@ -156,7 +159,7 @@ Digit              ::= '0'..'9'
 
 ;; Operators — Yo has a CLOSED operator set.
 ;; A run of operator characters is split greedily against the table below,
-;; longest match first; a run containing no table operator is a lex error.
+;; longest match first; a character where no table operator starts is a lex error.
 ;; So `**x` lexes as '*' '*' 'x' — there is no `**` token. New operators are
 ;; added to the compiler deliberately, like keywords.
 ;; `@`, `$` and `\` ARE operator characters (they begin a run) but appear in
@@ -175,6 +178,9 @@ TableOperator ::= ;; three-character (matched first)
                   ;; one-character
                 | '!' | '%' | '&' | '*' | '+' | '-' | '/'
                 | ':' | '<' | '=' | '>' | '?' | '^' | '|' | '~'
+                  ;; an '&' that ends its run and is directly followed by the
+                  ;; word `mut` is one token with it
+                | '&mut'
 
 ;; RESERVED operators — lexable but can never be bound or overloaded:
 ;; '=' ':=' '::' ':' '=>' '->' '<:' '?=' '&&' '||' '..' '..=' '...' '==>'
@@ -348,7 +354,7 @@ Placement rules for `&` and `&mut`:
   reference**: as a parameter's type, `x : &(T, p)` is
   `x : &T` whose origin is `p`, an origin parameter declared with
   `generic(p : Origin)`, or a union `(p, q)` of them. The second argument is
-  read by its kind: a type there is an uncoded error (a reference to a tuple
+  read by its kind: a type there is an error (a reference to a tuple
   is `&Tuple(A, B)`). As a projection's result type, `-> &(T, o)` names the
   origin the result borrows from: an origin parameter, a reference
   parameter's place (`-> &(T, xs)`), or a union of them; a by-value
@@ -374,10 +380,12 @@ BorrowArgument ::=
   | '&mut' Expression           ;; lends to a '&mut T' parameter: swap(&mut x, &mut y)
 ```
 
-`&x` is only a borrow: this marker, a local borrow, a capture entry or the
-borrowed `for` source. A raw pointer is `addr_of(x)` (unsafe code); a `&x`
-anywhere else, or passed to a by-value or raw-pointer parameter, is an error
-naming `addr_of(x)` (and `x` / `x.clone()` for a by-value parameter).
+`&x` is only a borrow: this marker, a local borrow, a capture entry, the source
+of a borrowed `for`, the scrutinee of a `match`, or an element of a tuple or a
+field whose type holds a reference. A raw pointer is `addr_of(x)` (unsafe code);
+a `&x` anywhere else, or passed to a raw-pointer parameter or to a by-value one
+whose type is no reference, is an error naming `addr_of(x)` (and `x` /
+`x.clone()` for a by-value parameter).
 
 ## Comments and Whitespace
 
@@ -412,8 +420,10 @@ Separator ::= ',' | ';'
    - Invalid: `obj . field`, `obj .field`
    - Valid (chaining):
 
-   ```yo
-   n := list.len().to_string();
+   ```yo ignore
+   n := list
+     .len()
+     .to_string();
    ```
 
    - Invalid: a line ending in a dot (`list.` at end of line, `.len()` on
