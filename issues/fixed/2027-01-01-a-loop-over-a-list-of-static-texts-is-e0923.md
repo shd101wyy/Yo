@@ -2,6 +2,8 @@
 
 **Severity:** S3 (a correct program is refused; a list of `String` is accepted)
 
+**Status:** fixed (v0.2.100).
+
 ## Reproducer
 
 ```yo ignore
@@ -28,5 +30,9 @@ error[E0923]: Cannot return a value holding `self`: the result is declared over 
 
 The iterator borrows the list and its items are references to elements that are themselves `static`. The message reads the `static`
 of the element as the origin of the iterator that holds `self`. Which instance of `into_iter` or `next` is judged so is not looked
-at yet. `issues/2026-12-21-a-holder-spelling-static-in-a-type-argument-under-a-named-reference-is-judged-static.md` may have
+at yet. `issues/fixed/2026-12-21-a-holder-spelling-static-in-a-type-argument-under-a-named-reference-is-judged-static.md` may have
 the same cause.
+
+## Fix
+
+The refusal was the tree borrow checker's, which is deleted; the loan-facts pass accepts the program. Test: `tests/origins/accepted/a-loop-over-a-list-of-static-texts-is-e0923.yo`.

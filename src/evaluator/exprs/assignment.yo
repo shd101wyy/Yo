@@ -90,7 +90,7 @@
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
 { compile_time_value_to_keep, write_compile_time_place, reject_runtime_write_of_comptime_binding } :: import("../values/compile-time-place.yo");
-{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, component_lend_require_mut, place_root_binding, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, reject_implicit_capture_write, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, CallParams, fn_params, local_borrow_write_expr, bind, type_holds_closure_loans, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, _static_value_offense, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for, reject_bound_borrowing_future, writes_through_a_shared_reference } :: import("../utils.yo");
+{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, component_lend_require_mut, place_root_binding, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, reject_implicit_capture_write, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, CallParams, fn_params, local_borrow_write_expr, bind, type_holds_closure_loans, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, _static_value_offense, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_read_mode, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for, reject_bound_borrowing_future, writes_through_a_shared_reference } :: import("../utils.yo");
 { debug_knob, module_text, line_of_row } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
@@ -229,11 +229,33 @@ _borrowed_root_walk :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalContex
       // the one `is_ref` binding that is not reassignable: it is a read-only
       // borrow (decision 35).
       (v.*.is_owning_the_rc_value() || (v.*.is_ref() && v.*.is_reassignable()) || v.*.is_compile_time_only() || v.*.is_module_level()) => Option(Variable).None,
+      // `t.0.*` with a `&mut` reference in `t.0`: the write lands in what it refers to.
+      _goes_through_mut_reference_field(lhs) => Option(Variable).None,
       true => Option(Variable).Some(v)
     ),
     .None => Option(Variable).None
   )
 );
+/// Whether a step of the place `lhs` reads the `&mut` reference that a field or a tuple
+/// part holds.
+_goes_through_mut_reference_field :: (fn(lhs : &AstExpr) -> bool)({
+  (cur : AstExpr) = ast_rewritten_node(lhs);
+  while(true, {
+    if(match(reference_field_read_mode(ast_expr_id(&cur)), .Some(is_mut) => is_mut, .None => false), {
+      return(true);
+    });
+    cur = match(
+      Rc.clone(cur),
+      Rc(.FnCall(_, callee, Rc(args), _, _)) => if(
+        ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))),
+        match(args.get(usize(0)), .Some(obj) => ast_rewritten_node(obj), .None => return(false)),
+        ast_rewritten_node(&callee)
+      ),
+      Rc(.Atom(..)) => return(false)
+    );
+  });
+  false
+});
 /// The binding whose own storage the place `lhs` writes, walking only the
 /// steps that stay inside a copy (see `_borrowed_root_walk`); `.None` when a
 /// step leaves it.

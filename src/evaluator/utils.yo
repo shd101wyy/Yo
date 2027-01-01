@@ -9373,20 +9373,30 @@ writes_through_a_shared_reference :: (fn(e : &AstExpr, place : &LocalBorrowPlace
 /// the ROOT BINDING's own property: its slot is a shared reference
 /// (`variable_slot_type`, decision 43 step 2 N1e-2b). `root_read_only` is
 /// `local_borrow_root_is_shared_reference` of `place`, taken where the write is
-/// found. A root that is no local borrow (a `&T` parameter, a `&` capture, a
-/// pattern's binding) is judged by its own rule, whose message names what it is.
+/// found: a `&` local borrow, a `&` capture, or a binding of a `&` match, whose place
+/// may go on through a `&mut` reference that the borrowed value holds. A `&T`
+/// parameter is judged by its own rule.
 local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only : bool, what : &String, tok : &Token, ctx : &EvalContext, ensures(r.is_ok() || root_read_only)) -> (r : Result(unit, AnyError)))({
-  if(!root_read_only || local_borrow_info_of(&place.root_name, &place.root_decl).is_none(), {
+  if(!root_read_only, {
     return(.Ok(()));
   });
   name := place.root_name.clone();
   entries := ArrayList(TokenAndError).new();
   entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${what}: \`${name}\` is a \`&\` borrow, which is read-only.`));
-  entries.push(TokenAndError(token : Rc.clone(place.root_decl), error_message : `\`${name}\` is declared \`${name} := &...\` here:`));
-  raise_flow_violation(
-    with_code(format_error_messages_with_help(&entries, Option(String).Some(`declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name};\`) and write the copy`)), E_WRITE_THROUGH_BORROW),
-    ctx
-  )
+  // A capture and the binding of a match have no declaration `name := &...`.
+  (declared : bool) = local_borrow_info_of(&place.root_name, &place.root_decl).is_some();
+  entries.push(
+    TokenAndError(
+      token : Rc.clone(place.root_decl),
+      error_message : if(declared, `\`${name}\` is declared \`${name} := &...\` here:`, `\`${name}\` is bound here:`)
+    )
+  );
+  help := if(
+    declared,
+    `declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name};\`) and write the copy`,
+    `bind it with \`&mut\` to write through it, or copy the value into a local and write the copy`
+  );
+  raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_WRITE_THROUGH_BORROW), ctx)
 });
 /// A write (an assignment target, a `&mut` argument the callee writes) of the
 /// place `e`: E0908 through a `&` borrow.
