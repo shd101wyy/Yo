@@ -68,10 +68,10 @@ alone (`backend.yo` says which); the bundled toolchain or a C compiler of the sy
 | Path | Role |
 | --- | --- |
 | `build-runner.yo`, `input-record.yo` | `yo build`: the build DAG, its scheduler, and what a compile read |
-| `build-copies.yo`, `shared-cache.yo` | The rounds of `yo build --watch`; the objects and finished builds that all checkouts of a machine share |
-| `test-harness.yo` | The program `yo test` compiles: a batch of a file's tests, or several files in one binary (`--together`) |
 | `manifest.yo`, `resolver.yo`, `fetch.yo`, `lock-file.yo`, `cache.yo`, `install-command.yo`, `toml-edit.yo`, `rewrite-file.yo` | `yo.toml`, `yo.lock` v3, the content-addressed store; `yo add`, `remove`, `install`, `update`, `cache`; replacing a file of the user's without losing it |
 | `check-watch.yo` | `yo check --watch` |
+| `build-copies.yo`, `shared-cache.yo` | The rounds of `yo build --watch`; the objects and finished builds that all checkouts of a machine share |
+| `test-harness.yo` | The program `yo test` compiles: a batch of a file's tests, or several files in one binary (`--together`) |
 | `formatter.yo` | `yo fmt` |
 | `lsp/` | `yo lsp` |
 | `doc/`, `doc-command.yo`, `context-command.yo` | `yo doc`; `yo context` |
