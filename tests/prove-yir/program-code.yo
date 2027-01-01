@@ -1,0 +1,172 @@
+// The run time calls the program: an allocator that a creation is given, and
+// the destructor of what a counted cell holds (PROOF_KERNEL section 11.3, "The run
+// time"). The first six programs are by a reader who had only the rules. The
+// marks are those of straight.yo; `main` runs one program, by its number, and
+// each stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
+// An allocator that counts its calls in a place that somebody else owns.
+Counts :: struct(n : usize);
+impl(
+  Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.n = (state.*.n + usize(1))); // open
+      unsafe(GlobalAllocator.malloc(size))
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.n = (state.*.n + usize(1))); // open
+      unsafe(GlobalAllocator.realloc(ptr, new_size))
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.n = (state.*.n + usize(1))); // open
+      unsafe(GlobalAllocator.free(ptr));
+    })
+  )
+);
+counting :: (fn(c : &mut Counts) -> Allocator)(unsafe(Allocator.from_raw(addr_of(c.*))));
+created_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(c) := Counts(n : usize(5));
+  a := counting(&mut c);
+  c.n = usize(0);
+  b := Rc.new(i32(5), alloc : .Some(a));
+  n := c.n;
+  consume(b);
+  n
+});
+created_atomic_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(c) := Counts(n : usize(5));
+  a := counting(&mut c);
+  c.n = usize(0);
+  b := Arc.new(i32(5), alloc : .Some(a));
+  n := c.n;
+  consume(b);
+  n
+});
+boxed_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(c) := Counts(n : usize(5));
+  a := counting(&mut c);
+  c.n = usize(0);
+  b := Box.new(i32(5), alloc : .Some(a));
+  n := c.n;
+  consume(b);
+  n
+});
+// A callee that is not walked, since it calls itself.
+make :: (fn(a : Allocator, n : usize) -> Rc(i32))({
+  if(n > usize(0), {
+    return(recur(a, n - usize(1)));
+  });
+  Rc.new(i32(5), alloc : .Some(a))
+});
+created_far_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(c) := Counts(n : usize(5));
+  a := counting(&mut c);
+  c.n = usize(0);
+  b := make(a, usize(1));
+  n := c.n;
+  consume(b);
+  n
+});
+created_in_a_loop_wrong :: (fn() -> usize)({
+  mut(c) := Counts(n : usize(5));
+  a := counting(&mut c);
+  c.n = usize(0);
+  mut(i) := usize(0);
+  while(i < usize(2), i = (i + usize(1)), {
+    c.n = usize(0);
+    b := Rc.new(i32(5), alloc : .Some(a));
+    assert(c.n == usize(0), "nobody allocated yet"); // wrong
+    consume(b);
+  });
+  i
+});
+// The last release of a cell runs the destructor of its payload.
+Noisy :: struct(_p : *usize);
+impl(
+  Noisy,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      unsafe(self._p.* = (self._p.* + usize(1))); // open
+    })
+  )
+);
+address :: (fn(x : &mut usize) -> *usize)(unsafe(addr_of(x.*)));
+Raw :: struct(_cell : *void);
+release :: (fn(c : &Raw, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(c, n - usize(1));
+    return(());
+  });
+  unsafe(__yo_decr_rc(c._cell));
+});
+// The address of a cell with its count: the handle itself is not dropped.
+into_raw :: (fn(h : Rc(Noisy)) -> Raw)({
+  mut(slot) := MaybeUninit(Rc(Noisy)).new();
+  cell := (*void)(unsafe(unsafe.cast(&h, *Noisy)));
+  unsafe(__yo_ptr_write((*Rc(Noisy))(addr_of(slot)), h));
+  Raw(_cell : cell)
+});
+released_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  cell := into_raw(Rc.new(Noisy(_p : address(&mut x))));
+  x = usize(0);
+  release(&cell, usize(1));
+  x
+});
+// The count is a word behind the address that `unsafe` code hands over.
+retain :: (fn(c : &Raw, n : usize) -> unit)({
+  if(n > usize(0), {
+    recur(c, n - usize(1));
+    return(());
+  });
+  consume(unsafe(__yo_incr_rc(c._cell)));
+});
+kept_word :: (fn(x : &mut u64) -> Raw)(unsafe(Raw(_cell : (*void)(addr_of(x.*)))));
+counted_wrong :: (
+  fn(
+    ensures(r == u64(0)) // wrong
+  ) -> (r : u64)
+)({
+  mut(x) := u64(5);
+  cell := kept_word(&mut x);
+  x = u64(0);
+  retain(&cell, usize(1));
+  x
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  cond(
+    (which == "0") => println(`${created_wrong()}`),
+    (which == "1") => println(`${created_atomic_wrong()}`),
+    (which == "2") => println(`${boxed_wrong()}`),
+    (which == "3") => println(`${created_far_wrong()}`),
+    (which == "4") => println(`${created_in_a_loop_wrong()}`),
+    (which == "5") => println(`${released_wrong()}`),
+    true => println(`${counted_wrong()}`)
+  );
+});
+export(main);

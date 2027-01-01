@@ -244,7 +244,23 @@ Its callers wrap the call too, because its signature takes raw pointers: `unsafe
 
 **The region is what is written between the parentheses.** A caller's `unsafe(...)` never admits a raw operation in the body of the function it calls, a generic one included. A function whose body contains `unsafe(...)` is an *unsafe function*: `yo unsafe-report` lists it, and its contract is checked at run time.
 
-`unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Two `&mut` references to one place made from one pointer, `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`, are accepted too: that they are never used as if each were the only one is part of what `unsafe(...)` promises. Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
+`unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Two `&mut` references to one place made from one pointer, `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`, are accepted too: that they are never used as if each were the only one is part of what `unsafe(...)` promises. So is this: **while a function that was given a `&T` runs, nobody writes that place by another way**, except what lies in an `UnsafeCell` (`Cell`, `RefCell`, `Mutex`, the atomics of `std/sync/atomic`). Without `unsafe(...)` the compiler refuses each such write (E0910, E0911, E0916). Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
+
+The compiler uses that promise: it passes a small `&T` as a copy of the value. In this program the callee writes the place through a raw pointer while it holds the `&`, so what `read_after` sees depends on the size and the shape of `P`. It is a bug of the program, and a check that `yo check --report` calls `proved` may fail in it:
+
+```yo
+P :: struct(a : usize);
+read_after :: (fn(r : &P, p : *P) -> usize)({
+  unsafe((p.*).a = usize(9)); // wrong: `r` names the same place
+  r.a
+});
+main :: (fn() -> unit)({
+  mut(x) := P(a : usize(5));
+  p := unsafe(addr_of(x));
+  _out := unsafe(read_after(&x, p)); // 5 or 9
+});
+export(main);
+```
 
 ## `unsafe(...)`: What Goes Inside
 

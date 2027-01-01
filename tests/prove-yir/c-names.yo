@@ -1,0 +1,37 @@
+// A name of a C header may be a macro: each use of it runs C code, and two
+// uses are two values (PROOF_KERNEL section 11.3, "The run time"). By a reader who
+// had only the rules. To run it, tell the C compiler where tick.h is:
+// `yo compile tests/prove-yir/c-names.yo --cflags -Itests/prove-yir`. The marks are
+// those of straight.yo; `main` runs one program, by its number, and each stops at the check
+// that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ TICK, tick_set } :: c_include("\"tick.h\"", TICK : usize, tick_set : (fn(p : *void) -> unit));
+arm :: (fn(x : &mut usize) -> unit)(unsafe(tick_set((*void)(addr_of(x.*)))));
+read_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  arm(&mut x);
+  x = usize(0);
+  t := TICK;
+  consume(t);
+  x
+});
+read_twice_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  a := TICK;
+  b := TICK;
+  if(a == b, usize(0), usize(1))
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  if(which == "0", println(`${read_wrong()}`), println(`${read_twice_wrong()}`));
+});
+export(main);
