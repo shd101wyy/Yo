@@ -2,7 +2,7 @@
 
 **Severity:** S1 — two calls of an `Fn` closure can hold the exclusive lend of one place at once.
 
-**Status:** fixed (v0.2.100). Found 2027-01-01 with the deletion of the tree borrow checker; v0.2.99 accepts the program too.
+**Status:** fixed (v0.2.100). Found 2027-01-01 with the deletion of the tree borrow checker; v0.2.98 and v0.2.99 accept the program and print 8.
 
 ## Reproducer
 
