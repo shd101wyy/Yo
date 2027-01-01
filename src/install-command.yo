@@ -61,10 +61,14 @@ ParsedPackage :: enum(
   Git(name : String, url : String, requirement : Option(GitRequirement)),
   Path(name : String, rel_path : String)
 );
-/// Return `true` if `spec` looks like a local file-system path.
-is_local_path :: (fn(spec : &String) -> bool)(
-  (spec.* == ".") || (spec.* == "..") || spec.starts_with(String.from("./")) || spec.starts_with(String.from("../")) || spec.starts_with(String.from("/"))
-);
+/// Return `true` if `spec` looks like a local file-system path: `.`, `..`, one
+/// that starts with `./`, `../` or `/`, or with a Windows drive (`C:/`). A
+/// backslash separates as well.
+is_local_path :: (fn(spec : &String) -> bool)({
+  p := spec.replace(String.from("\\"), "/");
+  drive := ((p.len() > usize(2)) && (p.byte_at(usize(1)) == u8(58)) && (p.byte_at(usize(2)) == u8(47)));
+  (p == ".") || (p == "..") || p.starts_with("./") || p.starts_with("../") || p.starts_with("/") || drive
+});
 /// The last path component of a URL or path, stripped of `.git` and of a
 /// trailing `/`.
 _url_to_dep_name :: (fn(url : &String) -> String)({
@@ -111,7 +115,8 @@ _is_host_path :: (fn(spec : &String) -> bool)({
 /// Parse a package specifier.
 ///
 /// Accepted forms:
-/// - `./path` / `../path` / `/abs/path`   → `ParsedPackage.Path`
+/// - `./path` / `../path` / `/abs/path`   → `ParsedPackage.Path`; on Windows
+///   `.\path`, `C:\path` and `C:/path` as well
 /// - `user/repo`                          → GitHub shorthand
 /// - `host/owner/repo[/…]`                → `https://host/owner/repo` on any
 ///   host (`github.com/user/repo`, `codeberg.org/user/repo`,
@@ -122,8 +127,9 @@ _is_host_path :: (fn(spec : &String) -> bool)({
 parse_package_specifier :: (fn(spec : &String) -> Result(ParsedPackage, String))({
   spec_str := spec.clone();
   if(is_local_path(&spec_str), {
-    name := _url_to_dep_name(&spec_str);
-    return(Result(ParsedPackage, String).Ok(ParsedPackage.Path(name, spec.clone())));
+    // The manifest is read on every system, so it gets `/`.
+    path := spec.replace(String.from("\\"), "/");
+    return(Result(ParsedPackage, String).Ok(ParsedPackage.Path(_url_to_dep_name(&path), path)));
   });
   // The requirement is after the LAST `@` — but only when what follows it
   // is not part of the remote (`git@github.com:user/repo` has no suffix).
