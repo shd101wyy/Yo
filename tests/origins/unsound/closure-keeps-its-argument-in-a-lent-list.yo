@@ -1,0 +1,21 @@
+// expect: E0912
+// The closure keeps the view that it was given through `h` in a list that it was lent, which is read after the owner of the view is gone.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+hand :: (fn(generic(q : Origin), f : &mut Impl(FnMut(a : &(str, q)) -> unit)) -> Impl(FnMut(a : &(str, q)) -> unit))({ f : &mut f.* }(a : &(str, q)) => f(a));
+
+run :: (fn(generic(p : Origin), text : &(str, p)) -> unit)({
+  mut(xs) := ArrayList(&(str, p)).new();
+  xs.push(text);
+  {
+    s := String.from("hello heap string");
+    (mut(k) : Impl(FnMut(a : &(str, p)) -> unit)) = ({ &mut xs }(a : &(str, p)) => xs.push(a));
+    mut(h) := hand(&mut k);
+    h(s.as_str());
+  };
+  for(&xs, x => println(x.*));
+});
+main :: (fn() -> unit)(run("x"));
+export(main);

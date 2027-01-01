@@ -43,7 +43,7 @@ The runtime automatically initializes the event loop when the thread starts (`__
 
 `Thread` is a simple wrapper around OS threads (pthread on Unix, Windows threads on Windows).
 
-On Linux and macOS `main` runs on the process's main thread, and a `Thread` has a stack of 2 MiB ([how deep a call can go](./FUNCTIONS.md#how-deep-a-call-can-go)).
+`main` runs on the process's main thread, and a `Thread` has a stack of 2 MiB ([how deep a call can go](./FUNCTIONS.md#how-deep-a-call-can-go)).
 
 ### API
 

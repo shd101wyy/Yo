@@ -706,8 +706,8 @@ a stack does not grow past its size:
 
 | Thread | Stack |
 | --- | --- |
-| The one that runs `main` | what the system gives the process's main thread: usually 8 MiB on Linux (`ulimit -s`) and macOS. On Windows, a thread of its own with 1 GiB |
-| One the program starts: a `Thread`, a `ThreadPool` worker, `spawn_blocking` | 2 MiB; 1 MiB on Windows |
+| The one that runs `main` | what the system gives the process's main thread: usually 8 MiB on Linux (`ulimit -s`) and macOS, 8 MiB on Windows |
+| One the program starts: a `Thread`, a `ThreadPool` worker, `spawn_blocking` | 2 MiB |
 | WebAssembly | 1 MiB; `--cflags "-sSTACK_SIZE=<bytes>"` changes it |
 
 A small function takes about 100 bytes a call without optimization and 16 to 50
@@ -750,6 +750,6 @@ export(main);
 main thread, which some libraries of a system ask for (a window on macOS). The
 size is address space: memory is used only as the calls go deeper. The
 environment variable `YO_MAIN_STACK_MB` replaces the size, in mebibytes, for
-such a program only (on Windows, for every program). The declaration is a `usize` above 0 in the root module;
+such a program only. The declaration is a `usize` above 0 in the root module;
 in an imported module or a library it is an error (E0969). In a test file it
 holds for the file's tests. WebAssembly ignores it.
