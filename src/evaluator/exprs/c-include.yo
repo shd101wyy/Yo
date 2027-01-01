@@ -33,14 +33,15 @@
 { Environment, Frame, new_frame, add_variable_to_env, get_variables_from_env, frame_truncate_variables, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_runtime_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
-{ is_function_type, is_struct_type } :: import("../../types/guards.yo");
+{ get_adopted_extern_c_type, is_function_type, is_struct_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
 { Token } :: import("../../token.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types } :: import("../../types/definitions.yo");
 { t_unit, t_extern_opaque, t_type } :: import("../../types/creators.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
 { register_adopted_extern_c_type, register_extern_type_decl, type_decl_id } :: import("../../types/guards.yo");
-{ format_error_message, format_eval_failure } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
+{ E_C_HEADER_MISMATCH } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_reserved_ffi_member, reject_ffi_member_contract } :: import("./extern.yo");
@@ -188,6 +189,72 @@ ffi_field_token :: (
     .None => Option(Token).None
   )
 );
+/// The types whose size or alignment the program has as a number, by their keys.
+(g_measured_types : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// The program has the size or the alignment of `ty` as a number.
+note_measured_type :: (fn(ty : &TypeValue) -> unit)({
+  is_made_of_others := match(ty, Rc(.Struct(..) | .EnumT(..) | .Array(..) | .Tuple(..) | .Union(..)) => true, _ => false);
+  if(is_made_of_others, {
+    key := type_key(ty);
+    held := Rc.clone(ty);
+    g_measured_types.with_mut({ key, held }(m) => {
+      _before := m.insert(key, held);
+    });
+  });
+});
+/// Whether a value of `ty` has one of the type that `decl` declares in its own
+/// bytes. `seen` has the types that were looked at.
+_has_within :: (fn(ty : &TypeValue, decl : &String, seen : &mut HashMap(String, bool), ensures(!r || (seen.len() > usize(0)))) -> (r : bool))({
+  if(seen.insert(type_key(ty), true).is_some(), {
+    return(false);
+  });
+  if(type_decl_id(ty).is_some_and({ decl }(id) => (id == decl.*)), {
+    return(true);
+  });
+  any := (fn(types : &SharedList(TypeValue), decl : &String, seen : &mut HashMap(String, bool)) -> bool)({
+    for(
+      usize(0) .. types.len(),
+      i => if(_has_within(&types.get(i).unwrap(), decl, seen), {
+        return(true);
+      })
+    );
+    false
+  });
+  match(
+    ty,
+    Rc(.Struct({ field_types, is_reference_semantics : false })) => any(field_types, decl, seen),
+    Rc(.Tuple({ field_types })) => any(field_types, decl, seen),
+    Rc(.Union({ field_types })) => any(field_types, decl, seen),
+    Rc(.EnumT({ variant_fields, is_reference_semantics : false })) => {
+      for(
+        usize(0) .. variant_fields.len(),
+        v => if(any(&variant_fields.get(v).unwrap(), decl, seen), {
+          return(true);
+        })
+      );
+      false
+    },
+    Rc(.Array(element, _, _)) => recur(element, decl, seen),
+    _ => false
+  )
+});
+/// Whether the program has a number for the size of `ty`, or of a type that
+/// holds one, from before a header was said to lay it out.
+_measured_already :: (fn(ty : &TypeValue, ensures(!r || type_decl_id(ty).is_some())) -> (r : bool))({
+  decl := match(type_decl_id(ty), .Some(id) => id, .None => return(false));
+  if(get_adopted_extern_c_type(ty).is_some(), {
+    return(false);
+  });
+  types := g_measured_types.with(m => m.values().cloned().collect(ArrayList(TypeValue)));
+  mut(seen) := HashMap(String, bool).new();
+  for(
+    &types,
+    measured => if(_has_within(measured, &decl, &mut seen), {
+      return(true);
+    })
+  );
+  false
+});
 /// Whether `YO_DEBUG_FFI_CHECK=all` asks for a checker per declaration.
 ffi_check_all :: (fn(ensures(!check_all || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (check_all : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
 /// Every recorded declaration, for `YO_DEBUG_FFI_CHECK=all`.
@@ -385,6 +452,28 @@ evaluate_c_include :: (
       )
     );
   });
+  // The text stands after `#include`: with another one the first member that is
+  // used was reported as a name the header does not have.
+  in_brackets := (c_header_file.starts_with("<") && c_header_file.ends_with(">"));
+  in_quotes := (c_header_file.starts_with("\"") && c_header_file.ends_with("\""));
+  if((!in_brackets && !in_quotes) || (c_header_file.len() < usize(3)), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(&c_header_file_arg),
+                `the header \`${c_header_file}\` has neither brackets nor quotes around it`,
+                .Some(`write \`c_include("<${c_header_file}>", ...)\` for a header of the system, or \`c_include("\\"${c_header_file}\\"", ...)\` for one of your own`)
+              ),
+              E_C_HEADER_MISMATCH
+            )
+          )
+        )
+      )
+    );
+  });
   // Iterate over the field declarations (args[1..]). Each field is bound in
   // the CURRENT frame while the list is walked, so a later field can name an
   // earlier one (`FILE : Type, stdin : *FILE`); those bindings are removed
@@ -545,6 +634,25 @@ evaluate_c_include :: (
           match(
             _adoptable_type_binding(&env, result.label.clone()),
             .Some(existing_ty) => {
+              // The size of a header's type is C's, and is no number here.
+              if(_measured_already(&existing_ty), {
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        with_code(
+                          format_error_message_with_help(
+                            &decl_token,
+                            `the program has used the size of \`${result.label}\` before this \`c_include\` says that ${c_header_file} lays it out`,
+                            .Some(`write the \`c_include\` before the first function or constant that needs the size (\`size_of\`, a collection, a \`Box\`)`)
+                          ),
+                          E_C_HEADER_MISMATCH
+                        )
+                      )
+                    )
+                  )
+                );
+              });
               register_adopted_extern_c_type(
                 match(type_decl_id(&existing_ty), .Some(d) => d, .None => String.from("")),
                 &c_spelling,
@@ -666,4 +774,4 @@ evaluate_c_include :: (
 });
 export(evaluate_c_include);
 export(get_c_include_for_extern, get_c_includes_for_extern);
-export(FfiDecl, find_ffi_decl, ffi_field_token, ffi_check_all, all_ffi_decls);
+export(FfiDecl, find_ffi_decl, ffi_field_token, ffi_check_all, all_ffi_decls, note_measured_type);
