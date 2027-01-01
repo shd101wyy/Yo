@@ -249,7 +249,12 @@ jobs:
         run: |
           sudo sysctl -q kernel.core_pattern=core
           ulimit -c 0
-          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --jobs 3 --programs 9 --seed 30000 --behind 20 --called 40 --read 12 && rc=0 || rc=$?
+          case "${{ matrix.fault }}" in
+            # Only loops find it, about one in fifty of them.
+            a-loop-stops-early) set -- --programs 24 --seed 81000 --functions 0 --behind 0 --called 0 --read 0 --turns 25 ;;
+            *) set -- --programs 9 --seed 30000 --behind 20 --called 40 --read 12 ;;
+          esac
+          python3 scripts/proved-checks-fuzz.py --yo ./yo-stage1 --std-path ./std --jobs 3 "$@" && rc=0 || rc=$?
           [ "$rc" = 3 ] || { echo "::error::the planted fault was not found (the script ended with $rc)"; exit 1; }
 
   erased-compiler:
