@@ -113,7 +113,7 @@ export(main);
 - 丢弃线程池就是 `shutdown`。`shutdown` 之后再 `spawn` 会 panic。
 - 任务不返回值。像上面那样用 `Channel` 送出结果，或者把它加到一个 `Arc(Mutex(T))` 里。
 - 工作线程一次只运行一个任务，直到它结束。它有自己的事件循环，任务得到的就是它的 `Io`。已开始的任务绝不会移到另一个工作线程。
-- `join_all` 不等待任务体 spawn 之后丢下的异步任务，`shutdown` 会等。结果有用的任务体，应自己 await 它的任务。
+- `join_all` 不等待任务体启动后丢下不管的异步任务，`shutdown` 会等。如果任务体的结果有用，就应自己 await 它启动的任务。
 - `spawn_on` 用于属于某一个工作线程的状态，例如缓存：给每个工作线程一份自己的数据，用 `worker_id()`
   找到它。工作线程先取固定给自己的任务。
 - 不要在线程池自己的任务里调用 `join_all`：它会等待自己。
@@ -193,7 +193,7 @@ export(main);
 ### 自动关闭的通道
 
 有多个生产者时，很难说该由谁调用 `close()`。`Channel(T).receiver(n)` 返回新队列唯一的 `Receiver`，
-`rx.sender()` 和 `tx.clone()` 产生 `Sender`，队列会数它们的个数。最后一个被释放时，通道关闭：
+`rx.sender()` 和 `tx.clone()` 产生 `Sender`，队列会数它们的个数。最后一个被丢弃时，通道关闭：
 
 ```yo
 { println } :: import("std/fmt");
@@ -206,7 +206,7 @@ main :: (fn() -> unit)({
     tx := rx.sender();
     _t := Thread(unit).spawn({ tx, i }(io : Io) => {
       _ := tx.send(i * i);
-    }); // 线程结束时释放它的 `tx`
+    }); // 线程结束时丢弃它的 `tx`
   });
   (mut(sum) : i32) = i32(0);
   while(true, {
@@ -223,7 +223,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`Receiver` 被释放后，之后的每次 `send` 都返回带着原值的 `.Err`。一个队列只有一个 `Receiver`，它没有
+`Receiver` 被丢弃后，之后的每次 `send` 都返回带着原值的 `.Err`。一个队列只有一个 `Receiver`，它没有
 `clone`。`Channel(T).pair(n)` 返回 `(tx, rx)`。
 
 ## 什么可以跨越线程

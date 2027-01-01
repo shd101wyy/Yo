@@ -1,7 +1,7 @@
 # 生成器与协程
 
 函数体可以在中途挂起、稍后再继续，这样的函数体叫**可挂起体**。Yo 为它提供两种写法，两者都构造
-同一种帧——编译器在函数体书写处为它布局的一个值：
+同一种帧。帧是一个值，由编译器在写下函数体的地方确定布局：
 
 | 写法 | 每一步接收 | 交出 | 结束时给出 | 该值实现 |
 | --- | --- | --- | --- | --- |
@@ -9,7 +9,7 @@
 | `coro((first : R) => body)` | 一个 `R` 类型的值 | `yield(v)` | 一个 `T` 类型的值 | `Coroutine(R)(Yield :: Y, Return :: T)` |
 
 生成器是使用者用 `next` 或 `for` **拉取**的序列。协程是一场对话：函数体用 `yield(request)`
-发问，并带着持有者传给 `resume` 的答案继续。两者都不会给函数增加颜色：只有写成它们的那个函数体会挂起，
+发问，并带着持有者传给 `resume` 的答案继续。两者都不会给函数“染色”：只有写成它们的那个函数体会挂起，
 它调用的函数在一步之内运行到结束，而一步总是返回到发起它的调用之后的语句。
 
 ## 生成器：拉取一个序列
@@ -34,12 +34,12 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   })
 );
 
-// 函数体遍历的局部变量被消耗，因此不会有对随生成器移动的位置的借用跨 `yield` 存活。
-// `split` 的片段是 `text` 的视图，因此生成器拥有它的词：逐个 `to_owned()` 后 yield。
+// 函数体遍历的局部变量被消耗，因此不会有这样的借用跨 `yield` 存活：它指向随生成器一起移动的位置。
+// `split` 的片段是 `text` 的视图，所以生成器拥有自己的词：它交出每个 `to_owned()` 的结果。
 words :: (fn(text : String) -> Impl(Iterator(Item :: String)))(
   gen({ text }() => {
-    // The split iterator borrows the capture `text`, and a suspended
-    // generator is a value that can move (E0942): own the words first.
+    // split 迭代器借用捕获的 `text`，而挂起的生成器是可以移动的值
+    // （E0942）：先取得这些词的所有权。
     parts := text.split(" ").map(w => w.to_owned()).collect(ArrayList(String));
     for(parts, p => {
       yield(p);
@@ -88,27 +88,27 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- 该值是一个匿名的、只能移动的类型，实现 `Iterator(Item :: Y)`。函数把它作为
+- 它的值属于一个匿名的、只能移动的类型，这个类型实现 `Iterator(Item :: Y)`。函数把它作为
   `Impl(Iterator(Item :: Y))` 返回。`for`、所有适配器、`next` 以及 `where(I <: Iterator(Item :: Y))`
   约束接收它，就像接收手写的迭代器一样。它可以在第一次 `next` 之前、两次调用之间以及结束之后移动。
   它不是 `Clone`。
-- `Y` 来自 `gen` 所在位置（函数的结果类型），否则来自第一个 `yield`。`yield` 的操作数不能借用函数体内部的位置：
+- `Y` 来自 `gen` 所在的槽位（函数的结果类型），否则来自第一个 `yield`。`yield` 的操作数不能借用函数体内部的位置：
   `yield(&local)` 是 E0923。
 - 函数体没有参数也没有结果：`gen((x : i32) => ...)` 和 `return(v)` 都是 E0943。请通过捕获列表传入值。
   需要交还一个值的序列，或每一步都被告知些什么的序列，是协程。
-- 必须存放在只能容纳一种类型的位置（同一位置的两个生成器、结构体字段）的生成器，用擦除形式
+- 如果生成器必须存放在只能容纳一种类型的地方（同一槽位的两个生成器、结构体字段），就用擦除形式
   `Box(Dyn(Iterator(Item :: Y)))`。
 - **帧里装什么。** 在会 yield 的循环之前绑定的局部变量是生成器的字段；在循环内读取、并在 `yield`
   之前最后一次使用的值不是。挂起的生成器按 `memcpy` 移动，因此对它自己的局部变量或按值捕获的借用不能
   跨 `yield` 存活（E0942）：请消耗集合（`for(xs, ...)`）、遍历下标（`for(xs.indices(), i => ...)`），
-  或捕获体外的引用。丢弃一个挂起的生成器，会丢弃它仍然拥有的局部变量和捕获。
+  或捕获体外的引用。丢弃一个挂起的生成器，恰好丢弃它仍然拥有的局部变量和捕获。
 - 递归的生成器把递归调用经由 box 遍历，`for(Box.new(walk(...)), v => yield(v))`；否则帧会包含它自身
   （E0944，`yo fix` 会写出这个 box）。借用的生成器（例如捕获了 `t : &Tree` 的生成器）以同样方式装箱：
   box 恰好携带其载荷的来源，因此 box 持有该生成器对 `t` 的借用（见下面的 `walk`）。在一个生成器里用显式的栈
   （见下面的 `in_order`）是更快的形式：装箱的每一层都是一次分配，每一项都要穿过每一层。
 - 遍历借用来源的生成器可以交出指向来源内部的引用：`for(rows, row => for(row, s => yield(s)))`
   配合 `-> Impl(Iterator(Item :: &String))`，不复制任何字符串（见下面的 `strings`）。
-- 在 `gen` 体中用 `try(e)`，其项应当是 `Result`：遇到 `.Err(x)` 时，生成器把 `.Err(From.from(x))`
+- `gen` 体中的 `try(e)` 用于项是 `Result` 的情形：遇到 `.Err(x)` 时，生成器把 `.Err(From.from(x))`
   作为下一项交出并结束。项不是 `Result` 时，`try` 是 E0946。
 - 体内的 `io.await` 是 E0945。需要 await 的函数体是 `io.async` 体或 `Stream`
   （[ASYNC_AWAIT.md](./ASYNC_AWAIT.md)）。
@@ -267,15 +267,15 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 );
 ```
 
-约束先应用、再绑定：`Coroutine(i64)(Yield :: Y, Return :: T)`，可用于 `Impl(...)` 结果、参数或
+约束的写法是先应用、再绑定：`Coroutine(i64)(Yield :: Y, Return :: T)`，可用于 `Impl(...)` 结果、参数或
 `where` 约束。单次应用形式 `Coroutine(i64, Yield :: Y, Return :: T)` 是 E0603。
 
 - 函数体的参数类型是 `R`，接收**第一次**恢复的实参；每个 `yield(v)` 的值是**下一次**恢复的实参。
   没有“预热”调用。没有参数的函数体 `R = unit`，恢复写作 `c.resume(())`。两个或更多参数是 E0943：
   一次恢复只传一个值，请传元组或结构体。
-- 只有当所在位置（函数的结果）写明 `Coroutine(R)` 时，才可以省略标注；否则 `R` 未知（E0943）。
+- 只有当所在的槽位（函数的结果）写明 `Coroutine(R)` 时，才可以省略标注；否则 `R` 未知（E0943）。
 - `yield(v)` 交出一个 `Y`，并求值为一个 `R`。函数体的值以及每个 `return(v)` 都是一个 `T`。`Y` 和 `T`
-  来自所在位置，否则来自第一个 `yield` 和函数体的值。既没有 `yield` 也没有所在位置给出类型的 `coro`
+  来自所在的槽位，否则来自第一个 `yield` 和函数体的值。既没有 `yield`、也没有槽位给出类型的 `coro`
   是 E0613：那是一个闭包。
 - 每个 `coro` 表达式都有自己的匿名的、只能移动的类型。它没有 `Clone`，也不是迭代器（对它用 `for` 是 E0610），当它的捕获以及跨 `yield` 保留的局部变量都是 `Send` 时它才是
   `Send`。函数把它作为 `Impl(Coroutine(R)(Yield :: Y, Return :: T))` 返回。
@@ -317,21 +317,21 @@ export(main);
   `return(v)`、最后一个值还是失败的 `try`。panic 会结束进程，和其他地方一样。
 - `resume` 在调用期间以 `&mut` 借用协程，而协程是一个值：它可以在两次恢复之间移动（移入另一个绑定、移入 `Box`），
   也可以在挂起时被丢弃，这会丢弃它在该状态下拥有的局部变量和捕获。
-- **已完成的协程会陷入陷阱。** 在 `.Complete` 之后再 `resume` 会 panic，退出码 134，和数组越界一样：
+- **恢复已完成的协程会终止程序。** 在 `.Complete` 之后再 `resume` 会 panic，退出码是 134，和下标越界一样：
   没有 `T` 可以返回。`Coroutine` 没有 `is_complete`；最近一次的答案就是信号，所以可能再被询问的持有者要自己记录
   `.Complete`。
 - 协程的 `Impl` 类型没有名字。需要把协程停放起来、稍后再恢复的驱动方，用 `type_of` 写出这个类型：
   `mut(parked) := Option(type_of(c)).None;`，之后 `parked = .Some(c);`。`io.async` 体中的驱动方可以跨
   `await` 持有协程；`coro` 体本身不能 await。
-- 对协程泛型的函数通过约束接收它，`where(C <: Coroutine(i64)(Yield :: String, Return :: i64))`，
+- 以协程为泛型参数的函数通过约束接收它，`where(C <: Coroutine(i64)(Yield :: String, Return :: i64))`，
   [CAPABILITIES.md](./CAPABILITIES.md#会挂起的处理器) 中的驱动函数就是这样做的。
 - 恢复的实参被移入调用并由函数体拥有；交出或返回的值被移出。写成语句的 `yield(v);` 会在函数体恢复处丢弃它收到的实参。
 
 ## 恢复的实参可以是借用
 
 `R` 可以是引用：`Coroutine(&World)`、`Coroutine(&mut ArrayList(u8))`。每次 `resume` **只在这一次调用中**
-出借它的实参，调用方可以在下一次恢复之前再次写这个位置。所以携带该实参借用的值不能跨 `yield` 存活：
-参数、每个 `yield` 的值、再借用、持有它们的结构体、临时值。函数体在 `yield` 之前读取所需的内容，并从
+借出它的实参，调用方可以在下一次恢复之前再次写这个位置。所以携带该实参借用的值不能跨 `yield` 存活：
+参数、每个 `yield` 的值、重新借用、持有它们的结构体、临时值。函数体在 `yield` 之前读取所需的内容，并从
 `yield` 本身取下一个实参。`R` 不写出来源：省略的来源在每次恢复时都是新的，因此函数体跨 `yield` 保留的值
 是自己拥有的。
 
@@ -354,7 +354,7 @@ controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :
 main :: (fn() -> unit)({
   mut(world) := World(tick : u64(0), load : i64(150));
   mut(ctl) := controller(i64(100));
-  // 使用者为一次恢复出借 world，并可以在下一次恢复之前写它。
+  // 使用者为一次恢复借出 world，并可以在下一次恢复之前写它。
   while(world.tick < u64(3), {
     match(
       ctl.resume(&world),
@@ -367,7 +367,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-规则拒绝什么，以及修正：
+规则拒绝什么，以及怎样修复：
 
 ```yo expect=E0942
 World :: struct(tick : u64, load : i64);
@@ -381,14 +381,14 @@ controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :
 );
 ```
 
-`first` 在 `yield` 之后又被读取，而那时出借已经结束。修正就是上面的 `controller`。借用的实参也不能离开函数体：
+`first` 在 `yield` 之后又被读取，而那时借出已经结束。修复方法就是上面的 `controller`。借用的实参也不能离开函数体：
 `yield(first)` 和 `return(first)` 都是 E0923。
 
 ## 结束协程：`return`、`try` 与结果
 
-结果是协程成功或失败的方式：`Return :: Result(U, E)`。`return(v)` 提前结束它。当 `T` 是失败可转换为的
-`Result`（或 `Option`）时，可以用 `try(e)`，此次恢复随即返回 `.Complete(.Err(...))`：退出是一个
-`return`，所以结果类型描述了持有者收到的每个值。每种退出，函数体都会在结束之前先丢弃它仍然拥有的局部变量。
+协程用结果表示成功或失败：`Return :: Result(U, E)`。`return(v)` 提前结束它。当 `T` 是一个 `Result`（或 `Option`），
+而失败可以转换成它时，可以用 `try(e)`，此次恢复随即返回 `.Complete(.Err(...))`：退出是一个
+`return`，所以结果类型描述了持有者收到的每个值。无论怎样退出，函数体都会在结束之前先丢弃它仍然拥有的局部变量。
 
 ```yo
 { assert } :: import("std/assert");
@@ -459,7 +459,7 @@ export(main);
 
 - **它们会运行。** 在每次构建中，每个子句都像 `ensures` 一样，是其位置上的断言，违反时程序会停止。
   `--report` 把它们与文件的其他检查一起列出（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#证明了什么)）。
-- **读取实参。** 子句读取它所针对的那次恢复的实参。`&mut` 实参，以及函数体接过去的自有实参，要通过
+- **读取实参。** 子句读取它所针对的那次恢复的实参。`&mut` 实参，以及函数体取得所有权的实参，要通过
   `old(...)` 读取，它在恢复进入时取一次：`old(buf.len())`。子句直接读取函数体按原样捕获的参数（`{ limit }`），
   其他参数只能通过 `old(...)` 读取。
 - **形式。** 子句是更大谓词的一部分、指明的不是带标签的结果、所在函数的函数体不以 `coro` 表达式结尾、
@@ -487,13 +487,13 @@ export(main);
 | 代码 | 含义 |
 | --- | --- |
 | E0941 | `yield` 在 `gen` 或 `coro` 体之外，或在嵌套于其中的闭包或 `fn` 字面量里 |
-| E0942 | 有值跨 `yield` 存活而不能如此：对函数体自身局部变量或按值捕获的借用、在参数中的 `yield` 之前就被借用的方法接收者，或携带恢复实参出借的值 |
+| E0942 | 有值跨 `yield` 存活而不能如此：对函数体自身局部变量或按值捕获的借用、在参数中的 `yield` 之前就被借用的方法接收者，或携带恢复实参的借用的值 |
 | E0943 | 函数体的形式：不是闭包字面量、带参数或带 `return(v)` 的 `gen`、带两个或更多参数的 `coro`、未知或写出了来源的恢复类型，或者在函数体中使用 `recur`（它不是函数；请按名字调用外层函数） |
 | E0944 | 帧包含它自身；请把递归使用装箱（`yo fix` 会写出这个 box） |
 | E0945 | 体内的 `io.await` |
 | E0946 | `gen` 体中的 `try`，而其项不是 `Result` |
 | E0948 | 格式错误的逐步子句 |
-| E0923 | 交出、返回或存储的值持有恢复实参的出借 |
-| E0613 | 既没有 `yield` 也没有所在位置给出类型的 `coro` |
+| E0923 | 交出、返回或存储的值持有恢复实参的借用 |
+| E0613 | 既没有 `yield` 也没有槽位给出类型的 `coro` |
 
 `yo explain E0942` 会显示某个代码的说明页。

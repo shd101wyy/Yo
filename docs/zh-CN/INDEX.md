@@ -1,6 +1,6 @@
 # Yo 手册
 
-Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有手册页回答的问题该问哪个工具。
+Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及手册没有回答的问题该用哪个工具查。
 `yo context --doc NAME` 输出这里列出的任何一页（发行包附带英文版）；`yo context --docs`
 列出全部手册。
 
@@ -12,16 +12,16 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 3. [SYNTAX](./SYNTAX.md)、[DATA_TYPES](./DATA_TYPES.md)、[FUNCTIONS](./FUNCTIONS.md)、
    [CLOSURES](./CLOSURES.md) 与 [PATTERN_MATCHING](./PATTERN_MATCHING.md)：语言核心。
 4. [OWNERSHIP_AND_BORROWING](./OWNERSHIP_AND_BORROWING.md)：移动、克隆与引用，
-   第一个程序最常出错的规则。
+   初学者写的程序最常在这些规则上出错。
 5. 其余按主题阅读，见下文。
 
 ## 哪个工具回答什么
 
-| 问题                                     | 去问                                                      |
+| 问题                                     | 工具                                                      |
 | ---------------------------------------- | --------------------------------------------------------- |
 | 怎样写 Yo？（语法、惯用法、陷阱）        | `yo context`（上下文包）                                  |
 | 这个 std 模块或函数提供什么？            | `yo context <module>`、`yo context --search <query>`、[std 参考](https://shd101wyy.github.io/Yo/std) |
-| 某个语言特性深入是怎样工作的？           | `yo context --doc NAME`（这些手册）                       |
+| 某个语言特性具体是怎样工作的？           | `yo context --doc NAME`（这些手册）                       |
 | 错误 `E0xxx` 是什么意思，如何修复？      | `yo explain E0xxx`                                        |
 | 某个命令接受哪些参数？                   | `yo <command> --help`                                     |
 | 我自己的包的 API 是什么？                | `yo doc`                                                  |
@@ -35,19 +35,19 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [FUNCTIONS](./FUNCTIONS.md)：声明、参数模式与引用、命名参数与默认参数、泛型、偏应用、类型方法。
 - [CLOSURES](./CLOSURES.md)：捕获、捕获列表、`FnOnce`/`FnMut`、`Impl(Fn(...))` 与
   `Dyn(Fn(...))`。
-- [PATTERN_MATCHING](./PATTERN_MATCHING.md)：`match`、模式的形式、守卫与穷尽性。
+- [PATTERN_MATCHING](./PATTERN_MATCHING.md)：`match`、各种模式、守卫与穷尽性。
 - [TRAITS](./TRAITS.md)：trait 与 `impl`、静态方法、关联类型、一致性、`Impl(Trait)`、
   `Index`/`IndexMut` 与 `Deref`。
 - [TRAIT_OBJECTS](./TRAIT_OBJECTS.md)：`Dyn` trait 对象、`dyn(...)`、对象安全、
   `downcast`/`upcast` 与存在类型。
-- [ADVANCED_TYPES](./ADVANCED_TYPES.md)：高阶类型、GADTs 与类型状态。
+- [ADVANCED_TYPES](./ADVANCED_TYPES.md)：高阶类型、GADT 与类型状态。
 - [ERROR_HANDLING](./ERROR_HANDLING.md)：`Result` 与 `try`、`Error` trait、`From` 与
   `AnyError`。
 - [MODULES](./MODULES.md)：`import`/`export`、互相导入的模块、模块级绑定，以及可以按任意顺序书写的定义。
 - [TESTING](./TESTING.md)：`test(...)`、断言、预期的编译错误与测试文件。
 - [STRINGS](./STRINGS.md)：以字节偏移索引的 UTF-8 字符串、`str`、`String` 与模板字符串。
 - [CTFE](./CTFE.md)：编译期函数求值与 `comptime` 值。
-- [DERIVE_TRAITS](./DERIVE_TRAITS.md)：`derive(...)` 支持的七个特征，以及其他特征需要手写的 `impl`。
+- [DERIVE_TRAITS](./DERIVE_TRAITS.md)：`derive(...)` 支持的七个 trait，以及为其他 trait 手写的 `impl`。
 - [TYPE_REFLECTION](./TYPE_REFLECTION.md)：`TypeInfo` 与 `Type.get_info()`。
 
 ## 内存与并发
@@ -59,12 +59,12 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [MEMORY_SAFETY](./MEMORY_SAFETY.md)：safe/unsafe 契约、`unsafe(...)`
   与 `yo unsafe-report`。
 - [ARC](./ARC.md)：`Arc(T)`，原子计数的共享所有权。
-- [WEAK](./WEAK.md)：`Weak(T)` 与 `ArcWeak(T)`，打破循环的非拥有句柄。
+- [WEAK](./WEAK.md)：`Weak(T)` 与 `ArcWeak(T)`，打破引用环的非拥有句柄。
 - [EXPLICIT_ALLOCATORS](./EXPLICIT_ALLOCATORS.md)：用 `alloc :` 参数选择对象的字节存放在哪里。
 - [CAPABILITIES](./CAPABILITIES.md)：签名就是能力清单（`io : Io`、分配器、`Result`）、
-  `yo effects`，以及作为参数传入的 trait 值形式的处理器。
+  `yo effects`，以及处理器：作为参数传入的 trait 值。
 - [ASYNC_AWAIT](./ASYNC_AWAIT.md)：单线程事件循环上的 `io.async`/`io.await`。
-- [GENERATORS](./GENERATORS.md)：`gen` 与 `coro` 体、`yield`、`resume` 与逐步契约。
+- [GENERATORS](./GENERATORS.md)：`gen` 与 `coro` 函数体、`yield`、`resume` 与每一步的契约。
 - [STD_SYS_MODULE](./STD_SYS_MODULE.md)：事件循环背后的各平台异步 I/O 后端。
 - [PARALLELISM](./PARALLELISM.md)：`Thread(T)` 与 `ThreadPool`。
 - [THREAD_SAFETY](./THREAD_SAFETY.md)：`Send`/`Sync`、原子操作与 `std/sync`。
@@ -83,7 +83,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 ## 互操作与编译目标
 
 - [FFI](./FFI.md)：用 `c_include(...)` 与 `extern(...)` 绑定 C、裸指针与 `unsafe(...)`。
-- [INLINE_ASSEMBLY](./INLINE_ASSEMBLY.md)：`asm(...)` 内建函数。
+- [INLINE_ASSEMBLY](./INLINE_ASSEMBLY.md)：内置的 `asm(...)`。
 - [WASM](./WASM.md)：编译到 WebAssembly，并把 Yo 库交付给 JavaScript。
 
 ## 参考

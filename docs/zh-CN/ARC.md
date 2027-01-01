@@ -1,6 +1,6 @@
 # `Arc(T)`：线程之间的共享
 
-`Arc(T)` 是指向堆上某个值的句柄，多个线程共同维持这个值存活。它就是线程之间的 [`Rc(T)`](./SHARED_OWNERSHIP.md)：
+`Arc(T)` 是指向堆上某个值的句柄，多个线程共同让这个值保持存活。它就是线程之间的 [`Rc(T)`](./SHARED_OWNERSHIP.md)：
 调用方式相同，只是计数是原子的。本页说明哪些东西可以这样共享、共享的状态怎样写入，以及它与 `Rc` 有什么不同。
 `Arc` 在 prelude 中，不需要导入。
 
@@ -11,13 +11,13 @@
 main :: (fn() -> unit)({
   limits := Arc.new(Array(i32, 3)(10, 20, 30));
   t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => (limits.*(0) + limits.*(2)));
-  assert(limits.*(1) == i32(20), "本线程读取同一个数组");
-  assert(t.join() == i32(40), "另一个线程也读到了");
+  assert(limits.*(1) == i32(20), "this thread reads the same array");
+  assert(t.join() == i32(40), "and so did the other one");
 });
 export(main);
 ```
 
-闭包在捕获列表里取得自己的句柄，本线程保留第一个。数组随最后一个句柄被 drop，不论那发生在哪个线程上。
+闭包在捕获列表里取得自己的句柄，本线程保留第一个。最后一个句柄消失时数组被丢弃，不论那发生在哪个线程上。
 
 ## `Arc` 可以放什么
 
@@ -54,7 +54,7 @@ main :: (fn() -> unit)({
     });
   });
   t.join();
-  assert(log.*.with_lock(xs => xs.len()) == usize(1), "由另一个线程加入");
+  assert(log.*.with_lock(xs => xs.len()) == usize(1), "pushed on the other thread");
 });
 export(main);
 ```
@@ -79,7 +79,7 @@ export(main);
 - `Arc.new(v, alloc : .Some(x))` 把单元放在分配器 `x` 中；不论最后一个句柄在哪个线程上消失，单元都还给 `x`。
 - `Arc.strong_count(&a)` 和 `Arc.weak_count(&a)` 是原子读取。你看到结果之前，别的线程可能已经改变了计数。
 
-克隆或 drop 一个 `Arc` 是原子操作，比 `Rc` 的普通加一昂贵。通过句柄读取的开销与 `Rc` 相同。
+克隆或丢弃一个 `Arc` 是原子操作，开销比 `Rc` 的普通加一大。通过句柄读取的开销与 `Rc` 相同。
 
 ## 取出载荷与写时复制
 
@@ -95,7 +95,7 @@ main :: (fn() -> unit)({
   a := Arc.new(i32(1));
   mut(b) := Arc.clone(&a);
   Arc.make_mut(&mut b) = i32(2); // b 得到自己的单元
-  assert((a.* == i32(1)) && (b.* == i32(2)), "a 没有改变");
+  assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 });
 export(main);
 ```
@@ -112,6 +112,6 @@ Node :: struct(id : i32, peer : Option(Arc(Mutex(Self))));
 ```
 
 让回边成为 `ArcWeak`，即 `peer : ArcWeak(Mutex(Self))`，用 `Arc.downgrade(&b)` 填入
-（[WEAK.md](./WEAK.md#arcweakt线程安全的形式)）；或者在 drop 外部最后一个句柄之前，在锁内清除这条边。`yo test` 会让
+（[WEAK.md](./WEAK.md#arcweakt线程安全的形式)）；或者在丢弃外部最后一个句柄之前，在锁内清除这条边。`yo test` 会让
 泄漏的测试失败，退出时输出报告的堆会统计仍然存活的块
 （[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md#调试泄漏报告)）。

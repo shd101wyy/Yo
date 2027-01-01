@@ -10,7 +10,7 @@
 
 | 形式 | 拥有对象 | 构造方式 |
 | --- | --- | --- |
-| `Box(Dyn(T))` | 独占：销毁 box 就销毁载荷 | `dyn(Box.new(v))`、`dyn(Box.new(v, alloc : .Some(a)))` |
+| `Box(Dyn(T))` | 独占：丢弃 box 就丢弃载荷 | `dyn(Box.new(v))`、`dyn(Box.new(v, alloc : .Some(a)))` |
 | `Rc(Dyn(T))` | 共享，通过句柄只读 | `dyn(Rc.new(v))` |
 | `Arc(Dyn(T, Send, Sync))` | 跨线程共享，只读 | `dyn(Arc.new(v))` |
 | `&Dyn(T)` / `&mut Dyn(T)` | 不拥有：借用一个留在原处的位置 | `dyn(&v)` / `dyn(&mut v)`；`&b.*` / `&mut b.*` |
@@ -39,7 +39,7 @@ export(main);
 
 - 按值使用的 `Dyn(T)` 类型是 E0619：请写出拥有它的指针（`Box(Dyn(T))`）。
 - 普通值上的 `dyn(v)` 是 E0620：`dyn` 对指针做非定长化，而值没有指针。对具名实参，该错误带有 `yo fix <path>` 会应用的修复 `dyn(Box.new(v))`。
-- 把 `Box(Dyn(T))` 的 `&b` 传给 `&Dyn(T)` 位置是 E0601：它借出的是 box。请用 `&b.*` 借出对象。
+- 把 `Box(Dyn(T))` 的 `&b` 传给 `&Dyn(T)` 槽位是 E0601：它借出的是 box。请用 `&b.*` 借出对象。
 - 裸指针 `*Dyn(T)`/`?*Dyn(T)` 指向 `Dyn` 的位置；拥有其对象的写法是 `*Box(Dyn(T))`。
 
 ### 共享的 trait 对象
@@ -69,7 +69,7 @@ typedef struct {
 | --- | --- |
 | `__yo_type_id` | 具体类型的 id，`downcast` 用它比较 |
 | `size`、`align` | 载荷的大小和对齐，由 `size_of_val(d)` 和 `align_of_val(d)` 读取 |
-| `drop_in_place` | 就地销毁载荷 |
+| `drop_in_place` | 在原处丢弃载荷 |
 | `clone_into` | 把载荷克隆到调用方提供的存储中；trait 列表不含 `Clone` 时为 `NULL` |
 | `payload_of`、`retain`、`release`、`clone` | 装箱载荷的槽位，供两次分配的 `Rc`/`Arc` 单元使用 |
 
@@ -95,7 +95,7 @@ int32_t r = d.vtable->speak(d.data);
 一个方法满足以下条件时，可以通过 `Dyn(Trait)` 接收者调用：
 
 1. 它的接收者是引用，`self : &Self` 或 `self : &mut Self`；
-2. `Self` 不出现在签名的其他位置：既不是其他参数，也不是结果，也不在其中出现（`Option(Self)`、`Result(Self, E)`）；
+2. `Self` 不出现在签名的其他位置：既不是其他参数，也不是结果，也不嵌在它们之中（`Option(Self)`、`Result(Self, E)`）；
 3. 不带 `generic(...)` 参数；
 4. 签名中提到的每个关联类型都在 `Dyn` 中绑定：`next` 可以通过 `Dyn(Iterator(Item :: i32))` 调用，不能通过 `Dyn(Iterator)` 调用。
 
@@ -117,7 +117,7 @@ d.*.speak(); // OK: `Self` only as the receiver
 d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (Dyn(Sp)): it returns Self, which the Dyn erases.
 ```
 
-基于 trait 约束的一揽子固有方法（`impl(generic(E : ?Sized), where(E <: Named), E, shout : ...)`）同样接受 `Dyn(Named)` 接收者。绑定者写作 `?Sized`，因为 `Dyn` 没有大小。它不是 trait 成员，没有虚表槽位：这个调用是对该方法（针对 `Dyn` 特化）的普通调用，而方法内部的 `self.name()` 通过虚表分派。
+基于 trait 约束的 blanket 固有方法（`impl(generic(E : ?Sized), where(E <: Named), E, shout : ...)`）同样接受 `Dyn(Named)` 接收者。类型参数写作 `?Sized`，因为 `Dyn` 没有大小。它不是 trait 成员，没有虚表槽位：这个调用是对该方法（针对 `Dyn` 特化）的普通调用，而方法内部的 `self.name()` 通过虚表分派。
 
 直接写在 `Dyn` 类型上的固有 impl 会为这个 `Dyn` 添加方法，就像 Rust 的 `impl dyn Error`：
 `std/error.yo` 的 `impl(AnyError, is : ...)` 让 `err.is(NotFound)` 可以用在 `AnyError` 上。
@@ -140,9 +140,9 @@ d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dy
 | `dyn(&v)` | `&Dyn(T)` | `v` 被只读借出，调用之后仍可使用 |
 | `dyn(&mut v)` | `&mut Dyn(T)` | `v` 被独占借出：同一次调用中再次借出 `v` 是 E0910 |
 
-trait 列表取自该位置所期望的类型：形参、带标注的绑定 `(x : Box(Dyn(Trait))) = dyn(Box.new(v))`、声明的结果、结构体字段或集合的元素。如果没有任何东西期望一个 `Dyn`，例如 `d := dyn(Box.new(v))` 或 `downcast(dyn(&v), T)` 的操作数，`dyn(...)` 就是编译错误：请标注该值，或先绑定它。具体类型必须实现列出的每个 trait。对已经是 `Dyn` 的值写 `dyn(d)` 是一个错误，并会提示使用 `upcast`：载荷的类型已被擦除，没有东西可以用来构造新的虚表。
+trait 列表取自该位置所期望的类型：参数、带标注的绑定 `(x : Box(Dyn(Trait))) = dyn(Box.new(v))`、声明的结果、结构体字段或集合的元素。如果没有任何东西期望一个 `Dyn`，例如 `d := dyn(Box.new(v))` 或 `downcast(dyn(&v), T)` 的操作数，`dyn(...)` 就是编译错误：请标注该值，或先绑定它。具体类型必须实现列出的每个 trait。对已经是 `Dyn` 的值写 `dyn(d)` 是一个错误，并会提示使用 `upcast`：载荷的类型已被擦除，没有东西可以用来构造新的虚表。
 
-对具名的 `Rc`/`Arc` 句柄写 `dyn(h)` 会被拒绝：句柄的单元可能是共享的，就地在其上构造的 `Dyn` 不会知道其他句柄。请写 `dyn(Rc.new(v))`，在创建共享对象的地方构造它；或写 `dyn(Box.new(v))` 来独占它。
+对具名的 `Rc`/`Arc` 句柄写 `dyn(h)` 会被拒绝：句柄的单元可能是共享的，原地在其上构造的 `Dyn` 不会知道其他句柄。请写 `dyn(Rc.new(v))`，在创建共享对象的地方构造它；或写 `dyn(Box.new(v))` 来独占它。
 
 `dyn` 之下 `Box.new`、`Rc.new` 或 `Arc.new` 内的闭包字面量，其类型取自期望的 `Dyn(Fn(...))`，因此它的参数不需要标注：
 
@@ -158,7 +158,7 @@ export(main);
 
 ### `dyn(...)` 是唯一入口
 
-只有程序写出 `dyn(...)` 的地方，值才会变成 `Dyn`。带类型的槽位不做隐式转换，无论是名义类型的值还是可调用值。把具名闭包、具名 `fn`、`Impl(Fn(...))` 形参或闭包字面量放进拥有型 `Dyn(Fn(...))` 的绑定、字段、实参或结果是错误 E0618，其附注给出 `dyn(Box.new(f))`（`Rc` 为 `dyn(Rc.new(f))`，引用为 `dyn(&f)`）。`&Dyn(Fn(...))` 形参用 `dyn(&f)` 借用闭包，不做任何分配。
+只有程序写出 `dyn(...)` 的地方，值才会变成 `Dyn`。带类型的槽位不做隐式转换，无论是名义类型的值还是可调用值。把具名闭包、具名 `fn`、`Impl(Fn(...))` 参数或闭包字面量放进拥有型 `Dyn(Fn(...))` 的绑定、字段、实参或结果是错误 E0618，其附注给出 `dyn(Box.new(f))`（`Rc` 为 `dyn(Rc.new(f))`，引用为 `dyn(&f)`）。`&Dyn(Fn(...))` 参数用 `dyn(&f)` 借用闭包，不做任何分配。
 
 ```yo
 run :: (fn(d : &Dyn(Fn() -> i32)) -> i32)(d());
@@ -199,7 +199,7 @@ export(main);
 
 ## 位置：`b.*` 与 `size_of_val`
 
-对 `b : Box(Dyn(T))` 的 `b.*`，以及对 `Rc`/`Arc` 句柄的 `h.*`，是类型为 `Dyn(T)` 的位置。它可以被借用（`&b.*`，通过 `Box` 还可以 `&mut b.*`），也可以通过它调用方法，但绝不能按值绑定、移动、赋值或匹配：`x := b.*` 是 E0619，因为该位置没有自己的大小。通过 `Rc` 或 `Arc`，载荷是只读的，所以 `&mut h.*` 和 `&mut Self` 方法是 E0919。盒子拥有它的对象，因此 `&mut b.*` 和 `&mut Self` 方法需要 `mut(b)`（E0917）。
+对 `b : Box(Dyn(T))` 的 `b.*`，以及对 `Rc`/`Arc` 句柄的 `h.*`，是类型为 `Dyn(T)` 的位置。它可以被借用（`&b.*`，通过 `Box` 还可以 `&mut b.*`），也可以通过它调用方法，但绝不能按值绑定、移动、赋值或匹配：`x := b.*` 是 E0619，因为该位置没有自己的大小。通过 `Rc` 或 `Arc`，载荷是只读的，所以 `&mut h.*` 和 `&mut Self` 方法是 E0919。box 拥有它的对象，因此 `&mut b.*` 和 `&mut Self` 方法需要 `mut(b)`（E0917）。
 
 `size_of_val(d)` 和 `align_of_val(d)` 从虚表读取载荷的大小和对齐；`size_of(Box(Dyn(T)))` 是两个指针。
 
@@ -223,13 +223,13 @@ match(
 
 第二个参数是一个**类型**，在编译期求值。`std/error.yo` 里 `AnyError` 的 `err.is(T)` 就是用 `downcast` 构建的。
 
-对拥有型 `Box` 写 `downcast(b, V)` 会把 box 移入并在失败时交还：结果是 `Result(Box(V), Box(Dyn(T)))`，其 `.Ok` 是同一块内存改型而来（没有拷贝，所以仅移动的 `V` 不需要 `Clone`）。只读载荷时请写 `downcast(&b.*, V)` 得到 `Option(&V)`。对 `Rc(Dyn)`/`Arc(Dyn)` 的拥有型形式是错误；请写 `downcast(&h.*, V)`。
+对拥有型 `Box` 写 `downcast(b, V)` 会把 box 移入并在失败时交还：结果是 `Result(Box(V), Box(Dyn(T)))`，其 `.Ok` 是同一块内存改型而来（没有复制，所以只能移动的 `V` 不需要 `Clone`）。只读载荷时请写 `downcast(&b.*, V)` 得到 `Option(&V)`。对 `Rc(Dyn)`/`Arc(Dyn)` 的拥有型形式是错误；请写 `downcast(&h.*, V)`。
 
 **检查是怎么做的。** 每个具体类型都有一个静态变量，其**地址**就是它的类型 id，每个虚表都在 `__yo_type_id` 中带着它。检查就是一次指针比较，`d.vtable->__yo_type_id == (uintptr_t)&__yo_typeid_Cat`，没有字符串比较，也没有 RTTI 表。
 
-**永远不可能成功的 downcast 是编译期的 `.None`。** 编译器能看到程序中每一个 `dyn(...)` 的创建点。如果没有任何地方把 `V` 擦除进这个 `Dyn`，就没有任何虚表携带 `V` 的类型 id，于是该表达式被降级为常量 `.None`。
+**永远不可能成功的 downcast 是编译期的 `.None`。** 编译器能看到程序中的每一处 `dyn(...)`。如果没有任何地方把 `V` 擦除进这个 `Dyn`，就没有任何虚表携带 `V` 的类型 id，于是该表达式直接编译为常量 `.None`。
 
-**没有非检查式的强制转换。** 不匹配时 panic 写作 `downcast(&d.*, V).unwrap()`。`type_id` 接受一个**类型**而不是值；不能用来在运行时判断 `Dyn`。
+**没有不做检查的转换。** 不匹配时 panic 写作 `downcast(&d.*, V).unwrap()`。`type_id` 接受一个**类型**而不是值；不能用来在运行时判断 `Dyn`。
 
 ## 向上转换：`upcast(p, Dyn(...))`
 
@@ -256,7 +256,7 @@ Rust 也是这样实现 `dyn Sub -> dyn Super` 的，对结果做 `downcast` 仍
 
 `Dyn` 自身没有所有权，适用的是它的指针的所有权：
 
-- **`Box(Dyn(T))`** 独占其载荷。除非 trait 列表含有 `Clone`，否则它是仅移动的；含 `Clone` 时，`b.clone()` 会在放置源值的分配器中生成一份独立的载荷。
+- **`Box(Dyn(T))`** 独占其载荷。除非 trait 列表含有 `Clone`，否则它只能移动；含 `Clone` 时，`b.clone()` 会在放置源值的分配器中生成一份独立的载荷。
 - **`Rc(Dyn(T))` 和 `Arc(Dyn(T, Send, Sync))`** 共享同一份载荷；`Rc.clone(h)` 递增计数，通过句柄载荷是只读的。
 - **`&Dyn(T)` 和 `&mut Dyn(T)`** 借用，遵循引用规则（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
@@ -292,19 +292,19 @@ d.*.speak(); // error[E0901]: use of moved value: `d`
 
 **`Send` 和 `Sync` 来自 trait 列表。** `Box(Dyn(T, Send))` 可以移动到另一个线程。`Arc(Dyn(...))` 需要写明 `Send, Sync` 的列表。`Rc(Dyn(...))` 两者都不是。
 
-**错误按值移动。** `Result(T, AnyError)` 拥有它的错误，所以匹配 `.Err(err)` 的调用者通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error))`。
+**错误按值移动。** `Result(T, AnyError)` 拥有它的错误，所以匹配 `.Err(err)` 的调用方通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error))`。
 
 ## 存在类型
 
-"存在类型"指一个具体类型被藏在接口之后的值：`∃T. (T, 对 T 的操作)`。Yo 以一个
+“存在类型”指一个具体类型被藏在接口之后的值：`∃T. (T, 对 T 的操作)`。Yo 以一个
 单态化编译器负担得起的两种形式提供它，并且有意不提供第三种。按需求选择：
 
 | 你想要…… | 用 | 藏的是什么，怎么藏 |
 | --- | --- | --- |
-| 把**不同**具体类型的值放进同一个变量、字段或集合，并对它们调用 trait 方法 | `Box(Dyn(Trait))` + `dyn(Box.new(v))`，或 `&Dyn(Trait)` + `dyn(&v)` | 类型被**擦除**：一个胖指针 `{data, vtable}`；使用者只能用到 vtable。只能通过 `downcast(&d.*, T)` 找回具体类型。 |
+| 把**不同**具体类型的值放进同一个变量、字段或集合，并对它们调用 trait 方法 | `Box(Dyn(Trait))` + `dyn(Box.new(v))`，或 `&Dyn(Trait)` + `dyn(&v)` | 类型被**擦除**：一个胖指针 `{data, vtable}`；使用者只能用到虚表。只能通过 `downcast(&d.*, T)` 找回具体类型。 |
 | 把多个**不同的** future（任务）放在一起 | `ArrayList(JoinHandle(T))` + `io.spawn(f)`，用 `join_all` 或 `race`（`std/async`）等待 | spawn 会**擦除**每个 future 的类型：`JoinHandle(T)` 只能 join 和 abort。`Dyn(Future(...))` 是 E0614：future 本身就是指向其状态机的一个指针。 |
-| 返回**一个**具体类型但不点名它（闭包、迭代器、future） | 返回位置的 `Impl(Trait)`、`Impl(Fn(...))`、`Impl(Future(T))` | 类型是**不透明的，但没有被擦除**：每条返回路径必须产出同一个具体类型，编译器对调用方做单态化，不装箱。 |
-| 隐藏类型所依赖的**长度**或其他值（ATS / DML 里的 `[n:nat] list(a, n)`） | 一个普通的运行时值加上契约：`ensures(r.len() == ...)`、`requires(i < xs.len())`、`refine(T, p)` | 见证是契约陈述的**幽灵值**（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)）；运行时什么都不存在。 |
+| 返回**一个**具体类型但不写出它的名字（闭包、迭代器、future） | 返回位置的 `Impl(Trait)`、`Impl(Fn(...))`、`Impl(Future(T))` | 类型是**不透明的，但没有被擦除**：每条返回路径必须产出同一个具体类型，编译器对调用方做单态化，不装箱。 |
+| 隐藏类型所依赖的**长度**或其他值（ATS / DML 里的 `[n:nat] list(a, n)`） | 一个普通的运行时值加上契约：`ensures(r.len() == ...)`、`requires(i < xs.len())`、`refine(T, p)` | 这个值是契约中陈述的**幽灵值**（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)）；运行时什么都不存在。 |
 
 ### 打包形式：`Dyn(Trait)`
 
@@ -320,7 +320,7 @@ for(&shapes, s => println(s.*.*.area()));
 
 trait 必须是对象安全的（接收者是 `&Self` 或 `&mut Self`、签名中没有其他
 `Self`、没有 `generic(...)` 参数），每个元素通过它的 `Box` 拥有自己的载荷，
-向更小的 trait 集合上转型必须显式写出：
+向上转换到更小的 trait 集合必须显式写出：
 `upcast(d, Dyn(Sub))`。
 
 ### 不透明形式：`Impl(Trait)` 与闭包
@@ -330,17 +330,17 @@ trait 必须是对象安全的（接收者是 `&Self` 或 `&mut Self`、签名�
 make_counter :: (fn(start : i32) -> Impl(Fn() -> i32))(() => (start + i32(1)));
 ```
 
-每个闭包都是自己的类型，所以一个 `Impl(Fn(...))` 槽只能装一个闭包，装它们的
+每个闭包都是自己的类型，所以一个 `Impl(Fn(...))` 槽位只能装一个闭包，装它们的
 容器是 `ArrayList(type_of(k))`——同一个容器里装两个不同的闭包需要
-`Dyn(Fn(...))`（见[闭包类型限制](./CLOSURES.md#闭包类型限制)）。`Impl(Future(T))` 是
-`async` 结果的同一形态。
+`Dyn(Fn(...))`（见[闭包类型限制](./CLOSURES.md#闭包类型限制)）。对 `async` 的结果，
+`Impl(Future(T))` 也是这样。
 
 #### 裸函数类型中不能出现 `Impl(Fn(...))`
 
-`fn(...) -> R` 类型是一个 C 函数指针，所以这种类型的槽——运行时参数、
-struct/enum/tuple/union 字段、函数结果——必须只有一种表示。`Impl(Fn(...))`
+`fn(...) -> R` 类型是一个 C 函数指针，所以这种类型的槽位——运行时参数、
+结构体、枚举、元组、联合体的字段、函数结果——必须只有一种表示。`Impl(Fn(...))`
 没有：每个返回 `Impl(Fn() -> i32)` 的函数都按值返回它自己的闭包结构体，
-而接受 `Impl(Fn(...))` 参数的函数会按闭包分别特化。这样的槽在 `check` 时
+而接受 `Impl(Fn(...))` 参数的函数会按闭包分别特化。这样的槽位在 `check` 时
 被拒绝，正如 Rust 拒绝 `fn(i32) -> impl Fn() -> i32`：
 
 ```yo
@@ -355,9 +355,9 @@ use_mk :: (fn(mk : &Impl(Fn(x : i32) -> Impl(Fn() -> i32)), v : i32) -> i32)(mk(
 use_mk :: (fn(generic(G : Type), mk : &Impl(Fn(x : i32) -> G), v : i32, where(G <: (Fn() -> i32))) -> i32)(mk(v)());
 ```
 
-要在一个槽里存放闭包结果各不相同的函数，请返回 `Box(Dyn(Fn(...)))`（一种装箱
+要在一个槽位里存放闭包结果各不相同的函数，请返回 `Box(Dyn(Fn(...)))`（一种装箱
 表示）。结果为 `Impl(Future(...))` 的函数指针类型或 `Dyn` 同样会被拒绝
-（E0632）：它背后的每个函数都返回自己函数体的 future；这样的槽返回被擦除的
+（E0632）：它背后的每个函数都返回自己函数体的 future；这样的槽位返回被擦除的
 future `BoxFuture(T)`。不被拒绝的情形：`comptime(f)` 参数（按值特化）；局部标注
 `(h : (fn(x : i32) -> Impl(Fn() -> i32))) = mk`，它取 `mk` 自己的函数类型，
 就像 `Impl(Fn(...))` 标注取其闭包的类型一样（之后用闭包结果不同的函数执行
@@ -372,26 +372,26 @@ Showable :: enum(
 );
 ```
 
-这是 ML 风格的 `pack`。在一个把一切单态化的编译器里，它的降级恰好就是一个
-`Dyn`：没有 vtable 的隐藏 `T` 无法被操作，有了 vtable 它就是 trait 对象。它仍
-是非目标（见 [ADVANCED_TYPES.md](./ADVANCED_TYPES.md#限制)）；请改写为一个 trait 和 `Box(Dyn(Show))`。
+这是 ML 风格的 `pack`。在一个把一切都单态化的编译器里，它编译出来恰好就是一个
+`Dyn`：没有虚表的隐藏 `T` 无法操作，有了虚表它就是 trait 对象。它不是
+Yo 的目标（见 [ADVANCED_TYPES.md](./ADVANCED_TYPES.md#限制)）；请改写为一个 trait 和 `Box(Dyn(Show))`。
 
 因此 Yo 在类型层面没有 `exists`。标识符 `exists` 是验证器对值的幽灵量词，如
 `ensures(exists(k : i32, xs(k) == target))`。
 
 ## Impl 与 Dyn 的对比
 
-- **Impl**：静态分发，编译时多态，无运行时开销
-- **Dyn**：动态分发，运行时多态，放在指针后面使用（`Box(Dyn(...))`、`&Dyn(...)`）
+- **Impl**：静态分派，编译期多态，无运行时开销
+- **Dyn**：动态分派，运行时多态，放在指针后面使用（`Box(Dyn(...))`、`&Dyn(...)`）
 
 ```yo
-// Impl — 静态分发（单态化）
+// Impl — 静态分派（单态化）
 use_impl :: (fn(generic(T : Type), value : T, where(T <: SomeTrait)) -> unit)({
-  value.method(); // 静态分发
+  value.method(); // 静态分派
 });
 
-// Dyn — 动态分发（虚函数表）
+// Dyn — 动态分派（虚表）
 use_dyn :: (fn(value : &Dyn(SomeTrait)) -> unit)({
-  value.method(); // 动态分发
+  value.method(); // 动态分派
 });
 ```

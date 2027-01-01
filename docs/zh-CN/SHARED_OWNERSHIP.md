@@ -1,7 +1,7 @@
 # 共享所有权
 
 多数值只有一个所有者，其他代码借用它（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)）。
-本页讲另外一种：由多个所有者共同维持存活的值，以及这些所有者怎样写它。在单个线程内用 `Rc(T)`，值需要改变时
+本页讲另外一种：由多个所有者共同保持存活的值，以及这些所有者怎样写入它。在单个线程内用 `Rc(T)`，值需要改变时
 里面再放一个 `RefCell(T)` 或 `Cell(T)`。线程之间的同一件事见 [ARC.md](./ARC.md)，不拥有值的句柄见
 [WEAK.md](./WEAK.md)。
 
@@ -31,7 +31,7 @@ std 自己的类型遵循这张表，它们的每个方法只有一种形态：
 ## `Rc(T)`：单个线程上的多个所有者
 
 `Rc.new(v)` 把 `v` 移入一个堆单元，这个单元对自己的句柄计数。`Rc.clone(&h)` 产生指向同一单元的第二个句柄。
-最后一个句柄消失时，值被 drop，单元被释放。
+最后一个句柄消失时，值被丢弃，单元被释放。
 
 ```yo
 { println } :: import("std/fmt");
@@ -73,7 +73,7 @@ export(main);
 ### 读取计数
 
 `Rc.strong_count(&h)` 是指向该单元的 `Rc` 句柄数，`Rc.weak_count(&h)` 是 `Weak` 句柄数。请在测试里使用它们，
-不要让程序逻辑依赖它们：对句柄背后某处的局部借用（`r := &h.*.x`）在存活期间也维持单元存活，并且算作一个。
+不要让程序逻辑依赖它们：对句柄背后某处的局部借用（`r := &h.*.x`）在存活期间也让单元保持存活，并且算作一个句柄。
 
 ```yo
 { assert } :: import("std/assert");
@@ -81,8 +81,8 @@ export(main);
 main :: (fn() -> unit)({
   a := Rc.new(i32(42));
   b := Rc.clone(&a);
-  assert(Rc.strong_count(&b) == usize(2), "两个句柄，一个单元");
-  assert((a == b) && Rc.ptr_eq(&a, &b), "相等，而且是同一个单元");
+  assert(Rc.strong_count(&b) == usize(2), "two handles, one cell");
+  assert((a == b) && Rc.ptr_eq(&a, &b), "equal, and the same cell");
 });
 export(main);
 ```
@@ -116,7 +116,7 @@ main :: (fn() -> unit)({
   other.*.with_mut(xs => {
     xs.push(i32(7)); // xs : &mut ArrayList(i32)
   });
-  assert(log.*.with(xs => xs.len()) == usize(1), "从第一个句柄看得到");
+  assert(log.*.with(xs => xs.len()) == usize(1), "seen through the first handle");
 });
 export(main);
 ```
@@ -144,7 +144,7 @@ main :: (fn() -> unit)({
   hits := Rc.new(Cell(i32).new(i32(0)));
   other := Rc.clone(&hits);
   other.*.set(other.*.get() + i32(1));
-  assert(hits.*.get() == i32(1), "从第一个句柄看得到");
+  assert(hits.*.get() == i32(1), "seen through the first handle");
 });
 export(main);
 ```
@@ -170,7 +170,7 @@ main :: (fn() -> unit)({
   a := Rc.new(Point(x : i32(1), y : i32(2)));
   mut(b) := Rc.clone(&a);
   Rc.make_mut(&mut b).x = i32(10); // b 得到自己的单元
-  assert((a.*.x == i32(1)) && (b.*.x == i32(10)), "a 没有改变");
+  assert((a.*.x == i32(1)) && (b.*.x == i32(10)), "a is unchanged");
   match(
     Rc.get_mut(&mut b), // 现在 b 是唯一的句柄
     .Some(p) => {
@@ -178,8 +178,8 @@ main :: (fn() -> unit)({
     },
     .None => ()
   );
-  assert(b.*.y == i32(20), "不需要克隆");
-  match(Rc.try_unwrap(b), .Ok(p) => assert(p.x == i32(10), "值本身"), .Err(_) => ());
+  assert(b.*.y == i32(20), "no clone was needed");
+  match(Rc.try_unwrap(b), .Ok(p) => assert(p.x == i32(10), "the value itself"), .Err(_) => ());
 });
 export(main);
 ```
@@ -197,7 +197,7 @@ std 的资源是只能移动的值（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AN
 
 ## 环
 
-`Rc` 句柄组成的环永远不会被释放，因为每个单元都维持着下一个单元存活，中间经过 `Box` 或 `RefCell` 也一样。
+`Rc` 句柄组成的环永远不会被释放，因为每个单元都让下一个单元保持存活，中间经过 `Box` 或 `RefCell` 也一样。
 让回边成为 `Weak` 句柄即可：见 [WEAK.md](./WEAK.md)。
 
 ## 从裸指针得到句柄

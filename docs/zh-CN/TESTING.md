@@ -12,10 +12,10 @@
 test("Test description", {
   // 测试代码
   x := (1 + 1);
-  assert(x == 2, "x 应该为 2");
+  assert(x == 2, "x should be 2");
 });
 
-// Io 通过 `io` 自动注入到所有测试体中
+// 所有测试体中都可以直接使用 `io`（类型为 Io）
 test("With io", {
   io.await(sleep(u64(1000), io));
 });
@@ -69,11 +69,11 @@ $ yo test ./tests --target wasm32-wasip1
 $ yo test --workspace
 ```
 
-没有运行任何测试的运行以退出码 1 结束，并说明什么没有匹配上：路径下没有测试文件
+一次运行如果没有运行任何测试，会以退出码 1 结束，并说明什么没有匹配上：路径下没有测试文件
 （拼错的文件名、只有其他文件的目录）、`--exclude` 排除了全部文件、测试文件中没有声明
 任何测试、`--test-name-pattern` 没有匹配到测试、测试根目录为空的 `build.test` 步骤。
-唯一仍然成功的空运行是超出文件列表末尾的 `--shard i/n`（四个文件上的 `--shard 5/9`），
-它会打印其余分片负责运行这些文件。对空集合执行 `--list` 只是一次列举，退出码为 0。
+唯一的例外是超出文件列表末尾的 `--shard i/n`（四个文件上的 `--shard 5/9`）：它仍算成功，
+并说明这些文件由其他分片运行。对空集合执行 `--list` 只是一次列举，退出码为 0。
 
 ## 多个文件编译为一个程序
 
@@ -151,9 +151,9 @@ test("Runtime assertions", {
 });
 ```
 
-### 编译时断言
+### 编译期断言
 
-使用 `comptime_assert` 进行编译时验证：
+使用 `comptime_assert` 进行编译期验证：
 
 ```yo
 test("Compile-time assertions", {
@@ -170,7 +170,7 @@ test("Compile-time assertions", {
 
 ## 测试预期错误
 
-验证某些代码会产生编译时错误：
+验证某些代码会产生编译错误：
 
 ```yo
 test("Expected compile errors", {

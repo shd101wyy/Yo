@@ -92,10 +92,10 @@ WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`�
 
 1. **分配器归模块所有。** JavaScript 只通过导出的 `wasm_alloc` 分配、通过 `wasm_free`
    释放，不经过其他途径。
-2. **输入缓冲区归调用方所有。** JavaScript 分配、拷入字节、调用，然后释放该缓冲区。Yo 函数
+2. **输入缓冲区归调用方所有。** JavaScript 分配、把字节复制进去、调用，然后释放该缓冲区。Yo 函数
    不得在调用结束后继续持有指向输入缓冲区的指针。
 3. **返回的缓冲区同样归调用方所有。** 返回新内存块的函数要在文档注释中写明这一点，
-   JavaScript 把结果拷出后用 `wasm_free` 释放它。
+   JavaScript 把结果复制出来后用 `wasm_free` 释放它。
 4. **长度通过输出参数返回。** 调用方传入一个指向 `usize` 槽位的指针，调用结束后从中读取长度。
 
 下面是一个遵循这些规则的完整库：
@@ -173,16 +173,16 @@ export(wasm_alloc, wasm_free, transform);
 
 ### 把输入借用为 `&str`
 
-`str.from_raw_parts(ptr, len)` 不拷贝地把调用方的字节包装成字符串视图 `&(str, static)`，函数便可以对其使用
-`str` 的 API。这个类型声称字节是静态的，因此视图的有效期取决于背后的缓冲区：只在调用期间使用；若有内容需要活过本次调用，
-就拷贝一份（`String.from(view)`）。
+`str.from_raw_parts(ptr, len)` 不复制地把调用方的字节包装成字符串视图 `&(str, static)`，函数便可以对其使用
+`str` 的 API。这个类型声称字节是静态的，因此视图的有效期取决于背后的缓冲区：只在调用期间使用；如果有内容在调用之后还要使用，
+就复制一份（`String.from(view)`）。
 
 ```yo
 //! 在一次调用期间把调用方的字节借用为 `&str`。
 
 /// 统计 `input_ptr` 处 `input_len` 个字节中等于 `needle` 的字节数。
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
-  // 是视图而非拷贝：只在调用方释放 `input_ptr` 之前有效。
+  // 是视图而非副本：只在调用方释放 `input_ptr` 之前有效。
   view := unsafe(str.from_raw_parts(input_ptr, input_len));
   (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
@@ -237,7 +237,7 @@ install.depend_on(wasm_api);
 ```
 
 `yo build` 生成 `yo-out/wasm32-unknown-emscripten/bin/my_lib_wasm_api.js` 和 `.wasm`；
-把两者拷贝到 `npm/`。这个库用到了 `unsafe(...)`，而 `yo build` 会按模块统计它：第一次构建前先运行一次
+把两者复制到 `npm/`。这个库用到了 `unsafe(...)`，而 `yo build` 会按模块统计它：第一次构建前先运行一次
 `yo unsafe-report . --write-baseline`（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
 各个标志的作用：
@@ -384,7 +384,7 @@ function readStringWithStoredLength(mod, ptr, lenPtr) {
 
 ## 测试
 
-先在原生平台上调试。同一套 API 可以为宿主机编译，AddressSanitizer 会在出错的源头报告坏指针；
+先在原生平台上调试。同一套 API 可以为宿主机编译，AddressSanitizer 会在出错的源头报告错误的指针；
 wasm 构建没有 sanitizer（C 编译器为 `emcc` 时 `--sanitize` 会被忽略）。原生冒烟测试以
 JavaScript 将要使用的方式调用 API。它导入上面的 `wasm-api.yo`，两个文件放在一起：
 

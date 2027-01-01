@@ -1,7 +1,7 @@
 # 所有权与借用
 
 Yo 管理内存时既没有垃圾回收器，也没有隐藏的共享。每个值都有一个所有者，值的最后一次使用会移动它，
-拷贝要么是 `Copy` 类型的按位拷贝，要么是显式的 `.clone()`，所有者消失时编译器销毁这个值。
+复制要么是 `Copy` 类型的按位复制，要么是显式的 `.clone()`，所有者消失时编译器销毁这个值。
 引用（`&T`、`&mut T`）让代码在不拥有值的情况下使用它；引用的类型带有一个**来源（origin）**，
 即它指向的位置集合，编译器像 Rust 的借用检查器一样，按来源检查它的每一次使用。两个名字只能通过
 `Rc(T)` 或 `Arc(T)` 指向同一个对象，而且类型会写明这一点。
@@ -18,10 +18,10 @@ Yo 管理内存时既没有垃圾回收器，也没有隐藏的共享。每个�
   用 `&mut` 借出、调用它的 `self : &mut Self` 方法或写它的字段，需要 `mut(x) := v`（E0917）。
 - **值的最后一次使用会移动它。** `y := x`、按值传递 `x`、存储、捕获和返回它都会移动 `x`。
   之后再使用是 E0901。
-- **拷贝是显式的**，写作 `x.clone()`；`Copy` 类型（整数、浮点数、`bool`、引用 `&T`，以及你
-  `derive(T, Copy, Clone)` 的类型）除外，它们按位拷贝。
-- **引用要写出来。** `x : &T` 只读地借出一个值，`x : &mut T` 独占地借出，调用处写同样的东西：
-  `f(&x)`、`f(&mut x)`。引用是一个值：它可以被绑定、返回、存入 struct 字段、元组或 `Option`，
+- **复制是显式的**，写作 `x.clone()`；`Copy` 类型（整数、浮点数、`bool`、引用 `&T`，以及你
+  `derive(T, Copy, Clone)` 的类型）除外，它们按位复制。
+- **引用要写出来。** `x : &T` 只读地借出一个值，`x : &mut T` 独占地借出，调用处也写出同样的标记：
+  `f(&x)`、`f(&mut x)`。引用是一个值：它可以被绑定、返回、存入结构体字段、元组或 `Option`，
   也可以被闭包捕获。它的类型带有来源，因此编译器知道它指向哪里。
 - **共享在类型中可见。** `Rc(T)`（单线程）和 `Arc(T)`（多线程）是仅有的引用计数值。通过句柄，
   它们的载荷是只读的；共享修改要经过载荷中的 `RefCell(T)`、`Mutex(T)` 或原子类型。
@@ -38,11 +38,11 @@ redeem :: (fn(t : Token) -> i32)(t.id); // 取得所有权
 
 main :: (fn() -> unit)({
   p := Point(x : i32(1), y : i32(2));
-  q := p; // Copy：按位拷贝，p 仍可用
+  q := p; // Copy：按位复制，p 仍可用
   s := show(&p); // 只读借出，p 仍可用
   t := Token(id : i32(7));
   n := redeem(t); // t 的最后一次使用：移动进 redeem
-  assert((q.x + s + n) == i32(11), "p 被拷贝并借出，t 被移动");
+  assert((q.x + s + n) == i32(11), "p was copied and lent, t was moved");
 });
 export(main);
 ```
@@ -60,22 +60,22 @@ r := redeem(t); // 在这里被移动
 s := t.id; // error[E0901]: use of moved value: `t`
 ```
 
-帮助信息会给出适合该类型的修复：普通数据用 `derive(T, Copy, Clone)`，显式拷贝类型用 `x.clone()`，
+帮助信息会给出适合该类型的修复：普通数据用 `derive(T, Copy, Clone)`，显式复制类型用 `x.clone()`，
 被调用方只读取时让它的参数写成 `x : &T`。
 
 ### 三类类型
 
 | 类别 | 哪些类型 | `x` 之后还会被使用时的 `y := x` |
 | --- | --- | --- |
-| **`Copy`** | 整数、浮点数、`bool`、`char`、`unit`、`&T`、函数指针；带 `derive(T, Copy, Clone)` 的 struct、enum 或 newtype；各部分都是 `Copy` 的元组、数组和记录 | 按位拷贝 |
-| **显式拷贝** | 实现了 `Clone` 但没有实现 `Copy`：`String`、各种集合、`Box(T)`、`Rc(T)` 与 `Arc(T)` 句柄，以及包含它们的类型 | E0901；写 `x.clone()` |
-| **只能移动** | 既没有实现 `Copy` 也没有实现 `Clone`，或实现了 `Drop`：上面的 `Token`、文件、锁、线程句柄，以及持有它们的任何类型 | E0901；没有拷贝 |
+| **`Copy`** | 整数、浮点数、`bool`、`char`、`unit`、`&T`、函数指针；带 `derive(T, Copy, Clone)` 的结构体、枚举或 newtype；各部分都是 `Copy` 的元组、数组和记录 | 按位复制 |
+| **显式复制** | 实现了 `Clone` 但没有实现 `Copy`：`String`、各种集合、`Box(T)`、`Rc(T)` 与 `Arc(T)` 句柄，以及包含它们的类型 | E0901；写 `x.clone()` |
+| **只能移动** | 既没有实现 `Copy` 也没有实现 `Clone`，或实现了 `Drop`：上面的 `Token`、文件、锁、线程句柄，以及持有它们的任何类型 | E0901；没有复制 |
 
 不是 `Copy` 的类型在最后一次使用时移动，无论它属于另外两类中的哪一类。区别只在于是否存在 `x.clone()`。
 
 ### `Copy`
 
-具名类型只有实现了 `Copy` 才会隐式拷贝，而 `Copy` 要求 `Clone`：
+具名类型只有实现了 `Copy` 才会隐式复制，而 `Copy` 要求 `Clone`：
 
 ```yo
 Point :: struct(x : i32, y : i32);
@@ -86,11 +86,11 @@ derive(Point, Copy, Clone);
 - 每个字段都必须是 `Copy`，且该类型不能实现 `Drop`。
 - 元组、数组、记录和闭包没有可以标注的声明：它们恰好在所有部分都是 `Copy`（`Clone`）时才是 `Copy`（`Clone`）。
   闭包的各部分就是它的捕获，`&mut` 捕获两者都不是。
-- 为 `Copy` 类型手写 `Clone` 的 impl 是错误：`Copy` 类型的 clone 就是按位拷贝。
+- 为 `Copy` 类型手写 `Clone` 的 impl 是错误：`Copy` 类型的 clone 就是按位复制。
 - `String`、各种集合、`Box`、`Rc`、`Arc` 以及所有 `Drop` 类型永远不是 `Copy`。
 - 在泛型代码中，`where(T <: Copy)` 同时给出 `T <: Clone`。
 
-泛型类型带约束地派生，于是 `Pair(i32)` 隐式拷贝，而 `Pair(String)` 需要克隆：
+泛型类型带约束地派生，于是 `Pair(i32)` 隐式复制，而 `Pair(String)` 需要克隆：
 
 ```yo
 Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, b : T));
@@ -100,9 +100,9 @@ derive(generic(T : Type), where(T <: Copy), Pair(T), Copy);
 
 普通数据不加 `Copy` 是一种选择：必须保持唯一的令牌、表中的索引或很大的数组都可以保持只能移动。
 
-### 显式拷贝
+### 显式复制
 
-`x.clone()` 产生一个独立的副本。对 `String` 和集合，它会拷贝缓冲区：
+`x.clone()` 产生一个独立的副本。对 `String` 和集合，它会复制缓冲区：
 
 ```yo
 { assert } :: import("std/assert");
@@ -113,21 +113,21 @@ main :: (fn() -> unit)({
   t := s.clone(); // 缓冲区的独立副本
   s.push_str(" there");
   u := s; // s 的最后一次使用：移动
-  assert(t.len() == usize(2), "t 看不到这次 push");
-  assert(u.len() == usize(8), "u 拥有被写入的缓冲区");
+  assert(t.len() == usize(2), "t did not see the push");
+  assert(u.len() == usize(8), "u owns the written buffer");
 });
 export(main);
 ```
 
-共享句柄用 `Rc.clone(&r)` 或 `Arc.clone(&a)` 拷贝，得到指向同一对象的第二个句柄（[堆与共享](#堆与共享)）。
+共享句柄用 `Rc.clone(&r)` 或 `Arc.clone(&a)` 复制，得到指向同一对象的第二个句柄（[堆与共享](#堆与共享)）。
 
 ### 只能移动的值与资源
 
-锁、文件、套接字或线程句柄不能被拷贝。一个类型在以下情况下只能移动：实现了 `Drop`，
+锁、文件、套接字或线程句柄不能被复制。一个类型在以下情况下只能移动：实现了 `Drop`，
 既没有实现 `Copy` 也没有实现 `Clone`，或在字段、载荷、元组、数组或捕获中持有这样的值。
 
 - 借出不花任何代价：`f : &File` 和 `m : &mut Mutex(T)` 不移动任何东西。
-- 只能移动的类型仍可以实现 `Clone`；这时 `x.clone()` 就是它的拷贝。
+- 只能移动的类型仍可以实现 `Clone`；这时 `x.clone()` 就是它的副本。
 - 要共享一个资源，就在类型中写出来：`Arc(Mutex(T))`、`Rc(RefCell(T))`。
 
 std 的资源就是这样的值：`File`、`TempDir`、`TempFile`、`Watcher`、各种套接字与监听器、`TlsStream`、
@@ -139,7 +139,7 @@ std 的资源就是这样的值：`File`、`TempDir`、`TempFile`、`Watcher`、
 
 非 `Copy` 的字段不能从一个值中移出（E0901）：字段是其持有者的一部分。可以改为：
 
-- 拷贝该字段：`p.name.clone()`；
+- 复制该字段：`p.name.clone()`；
 - 把整个值拆开：`{ name, age } := p`，或 `match(p, { name, age } => …)`；
 - 借用它：`&p.name`、`{ name, age } := &p`、`match(&p.name, …)`。
 - 用 `std/mem` 换入别的值：`replace(&mut p.name, v)` 存入 `v` 并返回旧值，`take(&mut p.name)` 留下该类型的
@@ -147,7 +147,7 @@ std 的资源就是这样的值：`File`、`TempDir`、`TempFile`、`Watcher`、
 
 ### 可变绑定
 
-绑定声明在哪里决定它的生命期；名字外面的 `mut(...)` 决定它能否被写入：
+绑定声明在哪里决定它的生命周期；名字外面的 `mut(...)` 决定它能否被写入：
 
 | 写法 | 含义 |
 | --- | --- |
@@ -157,7 +157,7 @@ std 的资源就是这样的值：`File`、`TempDir`、`TempFile`、`Watcher`、
 | `thread_local(mut(st)) := v` | 线程局部的可变全局变量 |
 | `.Some(mut(v))`、`{ a, mut(b) } := pair` | 在模式或解构中逐个名字标注 |
 
-`mut` 管住四种写入：重新赋值、`&mut` 借出（`&mut x`、`&mut x.f`、`&mut x` 捕获）、
+`mut` 管控四种写入：重新赋值、`&mut` 借出（`&mut x`、`&mut x.f`、`&mut x` 捕获）、
 `self : &mut Self` 调用，以及字段或元素写入。通过引用写入不是写这个绑定，因此
 `a := &mut p.x; a.* = i32(10)` 需要的是 `mut(p)`，而不是 `mut(a)`。参数不带 `mut`：
 要写参数的函数体把它重新绑定，`mut(y) := x`。
@@ -166,7 +166,7 @@ std 的资源就是这样的值：`File`、`TempDir`、`TempFile`、`Watcher`、
 
 所有者不再持有一个值时，这个值被丢弃。丢弃会释放缓冲区、运行 `Drop` 实现，或减少 `Rc`/`Arc` 的计数。
 
-- **作用域结束。** 没有被移动的自有局部变量在其作用域结束时被丢弃。
+- **作用域结束。** 拥有所有权且没有被移动的局部变量，在其作用域结束时被丢弃。
 - **提前退出。** `return`、`try` 和 `break` 丢弃被退出的作用域仍拥有的值。
 - **重新赋值。** `x = v` 在存储之后立即丢弃 `x` 的旧值。`previous := (x = v)` 则保留旧值；若该类型可以持有引用，读取赋值的值是 E0923，请改用 `replace(&mut x, v)`。
 - **只在部分分支中移动。** 在 `cond` 或 `match` 的部分分支中被移动的值，会在其他分支的末尾被丢弃，
@@ -215,7 +215,7 @@ export(main);
 
 | 参数 | 含义 | 调用 |
 | --- | --- | --- |
-| `x : T` | 按值：`Copy` 类型拷贝，其他类型移动 | `f(x)` |
+| `x : T` | 按值：`Copy` 类型复制，其他类型移动 | `f(x)` |
 | `x : &T` | 只读引用 | `f(&x)` |
 | `x : &mut T` | 独占的读写引用 | `f(&mut x)` |
 
@@ -242,7 +242,7 @@ main :: (fn() -> unit)({
   c.bump(); // 接收者以 &mut 借出
   v := c.get(); // 接收者以 & 借出
   last := c.finish(); // 接收者被移动：之后 c 不再可用
-  assert((v == i32(1)) && (last == i32(1)), "只增加了一次");
+  assert((v == i32(1)) && (last == i32(1)), "bumped once");
 });
 export(main);
 ```
@@ -263,14 +263,14 @@ main :: (fn() -> unit)({
   mut(x) := i32(1);
   bump(&mut x); // x 变为 2
   y := peek(&x); // x 仍可用
-  assert((x == i32(2)) && (y == i32(2)), "通过 &mut 写入");
+  assert((x == i32(2)) && (y == i32(2)), "written through the &mut");
 });
 export(main);
 ```
 
 - 不匹配是错误，永远不会被转换（E0914）：裸的 `x` 传给 `&T` 参数、`&x` 传给按值参数、
   `&x` 传给 `&mut T` 参数。这条规则对 `Copy` 类型同样成立，所以标记总是说真话。
-- 类型为引用的按值参数接受借出：构造函数的字段 `r : &X`，以及类型由类型绑定变量给出的参数
+- 类型为引用的按值参数接受借出：构造函数的字段 `r : &X`，以及以类型参数为类型的参数
   （`v : T`、`Impl(Tr)`）。在这些位置，`&x` 是类型为 `&X` 的实参，因此它使 `T` 为 `&X`：
   `id(&x)` 借出 `x`，其结果在存活期间一直借用 `x`。如果另一个实参已经使 `T` 成为值类型，
   `&x` 是 E0914。
@@ -284,7 +284,7 @@ y := peek(x); // error[E0914]: Parameter "n" is a `&` borrow (`n : &T`): lend `x
 
 ### `.*` 通过引用读写
 
-引用是它自己类型 `&T` 的值，而不是它指向的 `T`。`r.*` 指称被引用的值：`r.*` 读取它，
+引用是它自己类型 `&T` 的值，而不是它指向的 `T`。`r.*` 表示被引用的值：`r.*` 读取它，
 `r.* = v` 通过 `&mut T` 写入它。运算符从不穿过引用，因此 `n : &i32` 时的 `n + i32(1)` 是 E0926；
 请写 `n.* + i32(1)`。
 
@@ -294,11 +294,11 @@ y := peek(x); // error[E0914]: Parameter "n" is a `&` borrow (`n : &T`): lend `x
 
 运算符的 trait 决定了它如何接受操作数，因此操作数不带标记。`==` 与各比较运算符（`Eq`、`Ord`）
 借用两个操作数，因此 `a == b` 之后两者都还在。算术、位运算和一元运算符按值接受操作数：
-`Copy` 操作数被拷贝，其他操作数被移动。
+`Copy` 操作数被复制，其他操作数被移动。
 
 ### 返回值
 
-函数返回一个自有的值，它被移动给调用方。指向函数局部变量的引用不能被返回：局部变量的存储随调用结束
+函数返回一个拥有所有权的值，它被移动给调用方。指向函数局部变量的引用不能被返回：局部变量的存储随调用结束
 （E0912）。请返回值本身，或返回以函数自己的某个引用参数为根的引用（[来源](#返回与存储引用来源)）。
 
 ```yo ignore
@@ -327,7 +327,7 @@ main :: (fn() -> unit)({
   b := &mut p.y; // 兄弟字段各自独立地借用
   a.* = i32(10); // 写 p.x
   b.* = i32(20); // 写 p.y
-  assert((p.x == i32(10)) && (p.y == i32(20)), "两次写入都落在 p 中");
+  assert((p.x == i32(10)) && (p.y == i32(20)), "both writes landed in p");
 });
 export(main);
 ```
@@ -375,7 +375,7 @@ z := y.*; // ……因为 y 在这里被使用
 - 循环体在向某个持有者存入之前从它取出的值（顶部的 `n := last;`，底部的
   `last = .Some(s.as_str())`）从第二次迭代起持有那次存入的内容：在 `n` 存活期间写入 `s` 是 E0911。
 - 由另一个引用得到的引用，在自身存活期间让源引用一直存活。
-- 持有引用的值（struct、元组、`Option`、闭包）一直存活并冻结它借用的东西，直到该值自己的最后一次使用。
+- 持有引用的值（结构体、元组、`Option`、闭包）一直存活并冻结它借用的东西，直到该值自己的最后一次使用。
 - 只有当一个位置是另一个位置的前缀时，两个引用才冲突。兄弟字段互相独立：`&mut s.left` 与
   `&mut s.right` 可以并存。
 - 穿过 `Rc` 或 `Arc` 的 `&` 引用（`r := &h.*.x`）借用的是句柄：`r` 存活期间，`h` 不能被移动、
@@ -409,7 +409,7 @@ reset :: (fn(p : &Point) -> unit)({
   即使它只返回 `x.b`，所以 `f(&x.a, helper(x))` 是 E0910，而 `f(&x.a, &mut x.b)` 被接受。
 - 同一次调用借出的两个位置，当其中之一以 `&mut` 借出时不能重叠（E0910）：`s.push_str(s.as_str())`、
   `f(&mut p, &p.name)` 与 `swap(&mut x, &mut x)` 都被拒绝，因为被调用方会在读取一个的同时写另一个。
-  两个 `&` 借出可以重叠，不相交的字段互相独立（`f(&mut p.a, &p.b)`）。先拷贝其中一侧：
+  两个 `&` 借出可以重叠，不相交的字段互相独立（`f(&mut p.a, &p.b)`）。先复制其中一侧：
   `t := s.clone(); s.push_str(t.as_str())`。
 
 ## 拆开一个值
@@ -422,7 +422,7 @@ reset :: (fn(p : &Point) -> unit)({
 
 | 来源 | 各个名字 |
 | --- | --- |
-| `{ a, b } := p`，`p` 是自有局部变量、按值参数或临时值 | 拥有各自的字段：`p` 被移动，之后再使用它是 E0901 |
+| `{ a, b } := p`，`p` 是拥有所有权的局部变量、按值参数或临时值 | 拥有各自的字段：`p` 被移动，之后再使用它是 E0901 |
 | 同上，但 `p` 的类型是 `Copy` | 字段的副本；`p` 仍可使用 |
 | `{ a, b } := &p`、`{ a, b } := &mut p` | 借用各自的字段，`a := &p.a`（`&mut`），用 `a.*` 读取 |
 | `{ a, b } := r`，`r` 是引用 | 按 `r` 的模式通过 `r` 借用 |
@@ -439,7 +439,7 @@ E0927：先绑定这个值（`t := make();`），再解构 `t` 或 `&t`。
 Account :: struct(name : String, balance : i64);
 owner :: (fn(a : Account) -> String)({
   { name, balance : _ } := a; // `a` 被移动；`balance` 在此处丢弃
-  name // 自有：移出
+  name // 拥有所有权：移出
 });
 main :: (fn() -> unit)({
   mut(acc) := Account(name : String.from("ann"), balance : i64(7));
@@ -447,8 +447,8 @@ main :: (fn() -> unit)({
     { balance } := &mut acc; // 借用 `acc.balance`
     balance.* = i64(9);
   };
-  assert(acc.balance == i64(9), "通过借用写入");
-  assert(owner(acc) == String.from("ann"), "整体拆开");
+  assert(acc.balance == i64(9), "written through the borrow");
+  assert(owner(acc) == String.from("ann"), "moved apart");
 });
 export(main);
 ```
@@ -459,11 +459,11 @@ export(main);
 
 | 被匹配值 | 绑定 |
 | --- | --- |
-| 非 `Copy` 的自有值或临时值 | 被消耗；选中分支的绑定拥有各自的部分 |
+| 非 `Copy` 且拥有所有权的值，或临时值 | 被消耗；选中分支的绑定拥有各自的部分 |
 | `match(&x, …)` | `&` 引用；`x` 仍可用 |
 | `match(&mut x, …)` | `&mut` 引用：`v.* = …` 写入 `x` |
 | 一个引用 `r`（`match(r, …)`） | 以 `r` 的模式指向 `r` 所引用对象内部的引用 |
-| `Copy` 值 | 拷贝 |
+| `Copy` 值 | 复制 |
 
 ```yo
 { assert } :: import("std/assert");
@@ -482,7 +482,7 @@ main :: (fn() -> unit)({
     },
     .None => ()
   );
-  assert((a == b) && (n.unwrap_or(i32(0)) == i32(6)), "借用、消耗、写入");
+  assert((a == b) && (n.unwrap_or(i32(0)) == i32(6)), "borrowed, consumed, written");
 });
 export(main);
 ```
@@ -491,13 +491,13 @@ export(main);
 - 守卫把绑定看作引用；移动发生在某个分支被选中时。
 - 非 `Copy` 的字段、元素或模块级绑定不能按值匹配（没有部分移动）：请写 `match(&x.f, …)`。
 - 对引用 `r` 写 `match(&r, …)` 是 E0926：标记是多余的，请写 `match(r, …)`。
-- 经由 `&` 被匹配值（`match(&x, …)`、直接匹配的 `&T` 引用）到达的 `&mut` 载荷绑定为指向其引用物的
+- 经由 `&` 被匹配值（`match(&x, …)`、直接匹配的 `&T` 引用）到达的 `&mut` 载荷，绑定为指向其被引用的值的
   `&` 引用：通过它写入，或把它存入 `&mut` 槽位，都是 E0908。经由 `&` 来源的借用解构以同样方式绑定
   `&mut` 字段。
 
 ## 元素访问与迭代
 
-`xs(i)` 是一个位置：在读取位置读取元素，在 `=` 左侧写入元素，都不拷贝容器。
+`xs(i)` 是一个位置：在读取位置读取元素，在 `=` 左侧写入元素，都不复制容器。
 
 ```yo
 { assert } :: import("std/assert");
@@ -507,14 +507,14 @@ main :: (fn() -> unit)({
   mut(xs) := ArrayList(usize).new();
   xs.push(usize(10));
   xs(usize(0)) = usize(99); // 原地写入元素
-  v := xs(usize(0)); // Copy 元素：拷贝出来
+  v := xs(usize(0)); // Copy 元素：复制出来
   xs.push(xs.len()); // 实参在 push 借出 xs 之前读取 xs
-  assert((v == usize(99)) && (xs(usize(1)) == usize(1)), "原地写入");
+  assert((v == usize(99)) && (xs(usize(1)) == usize(1)), "in place");
 });
 export(main);
 ```
 
-- `Copy` 元素由 `xs(i)` 拷贝出来。`xs.get(i)` 以 `Option(&T)` 借出元素，越界时返回 `.None`；
+- `Copy` 元素由 `xs(i)` 复制出来。`xs.get(i)` 以 `Option(&T)` 借出元素，越界时返回 `.None`；
   `.copied()` 或 `.cloned()` 把借用变成拥有的 `Option(T)`。非 `Copy` 元素用 `xs.get(i).cloned()` 克隆，
   用 `r := xs.index(i)` 借用，或用 `r := xs.index_mut(i)`（或 `xs(i).f = v`）原地写入。
 - `xs.get_mut(i)`、`xs.first_mut()` 与 `xs.last_mut()` 以 `Option(&mut T)` 借出一个元素，是经由索引写入的检查形式。
@@ -559,9 +559,9 @@ export(main);
 
 ## 堆与共享
 
-| 类型 | 含义 | 拷贝 | 线程 |
+| 类型 | 含义 | 复制 | 线程 |
 | --- | --- | --- | --- |
-| `Box(T)` | 唯一拥有的堆单元；用于递归和稳定的地址 | `b.clone()`，深拷贝 | 与 `T` 相同 |
+| `Box(T)` | 独占所有权的堆单元；用于递归和稳定的地址 | `b.clone()`，深拷贝 | 与 `T` 相同 |
 | `Rc(T)` | 在单线程上共享，带计数 | `Rc.clone(&r)`：指向同一单元的第二个句柄 | 永远不是 `Send` |
 | `Arc(T)` | 跨线程共享，原子计数 | `Arc.clone(&a)` | 当 `T` 同时是 `Send` 和 `Sync` 时，它也是 |
 | `Weak(T)`、`ArcWeak(T)` | 不让载荷保持存活的句柄 | `Weak.clone(&w)` | 与其强句柄相同 |
@@ -593,18 +593,18 @@ export(main);
 
 `Box` 是其所有者的值的一部分：通过它写入就是普通的写入，丢弃所有者就会释放它。
 
-- **访问。** `b.*` 是载荷：`b.* = v` 替换它，`b.*.field` 与 `b.*.method()` 到达它的成员。模式用 `Box(p)` 看穿一个 box。
-- **拷贝。** `Box` 永远不是 `Copy`。`b.clone()` 是持有载荷克隆的新单元，放在 `b` 所在的分配器中；它要求 `T <: Clone`，
+- **访问。** `b.*` 是载荷：`b.* = v` 替换它，`b.*.field` 与 `b.*.method()` 到达它的成员。模式用 `Box(p)` 穿透一个 box。
+- **复制。** `Box` 永远不是 `Copy`。`b.clone()` 是持有载荷克隆的新单元，放在 `b` 所在的分配器中；它要求 `T <: Clone`，
   因此装着只能移动的值的 box 也只能移动。
 - **把载荷移出来。** `b.into_inner()` 消耗这个 box，释放单元并返回载荷。
 - **Trait。** box 的 `==`、次序、哈希和文本就是其载荷的。
-- **大小。** `Box` 与 `Option(Box(T))` 都是一个指针，单元中只有载荷。大小不定的载荷的 box（`Box(Dyn(Trait))`、
+- **大小。** `Box` 与 `Option(Box(T))` 都是一个指针，单元中只有载荷。载荷是非定长类型的 box（`Box(Dyn(Trait))`、
   `Box([T])`）是两个字。
 
 ### 共享：`Rc`、`Arc`、`RefCell`、`Mutex`
 
 指向同一个 `Rc` 或 `Arc` 的第二个句柄要写出来，`Rc.clone(&h)`；最后一个句柄消失时，值被丢弃。其他句柄可能正在读取载荷，
-因此通过任何一个句柄它都是只读的：`h.*.n = v` 是 E0919。要写一个共享的值，请把它放进看管访问的单元：
+因此通过任何一个句柄它都是只读的：`h.*.n = v` 是 E0919。要写一个共享的值，请把它放进会检查访问的单元：
 
 ```yo
 { assert } :: import("std/assert");
@@ -616,7 +616,7 @@ main :: (fn() -> unit)({
   other.*.with_mut(v => {
     v.* = (v.* + i32(1)); // 运行时检查：没有其他访问正在进行
   });
-  assert(count.*.with(v => v.*) == i32(1), "两个句柄都看到这次写入");
+  assert(count.*.with(v => v.*) == i32(1), "both handles see the write");
 });
 export(main);
 ```
@@ -637,7 +637,7 @@ export(main);
 
 | 条目 | 含义 |
 | --- | --- |
-| `x` 或 `x : e` | 按值字段：拷贝，或移动一个拥有所有权的值 |
+| `x` 或 `x : e` | 按值字段：复制，或移动一个拥有所有权的值 |
 | `&y`、`name : &place` | 对某个位置的只读引用 |
 | `&mut z`、`name : &mut place` | 对某个位置的独占引用 |
 | `s2 : s.clone()`、`n : s.len()` | 在字面量处计算的普通按值字段 |
@@ -651,8 +651,8 @@ main :: (fn() -> unit)({
   (i32(1) .. i32(4)).for_each({ &mut total }(x) => {
     total.* = (total.* + x); // 写调用方的 total
   });
-  (add : Impl(Fn(x : i32) -> i32)) = ({ k }(x : i32) => (x + k)); // k 被拷贝进来
-  assert((total == i32(6)) && (add(i32(1)) == i32(11)), "1 + 2 + 3，以及 1 + 10");
+  (add : Impl(Fn(x : i32) -> i32)) = ({ k }(x : i32) => (x + k)); // k 被复制进来
+  assert((total == i32(6)) && (add(i32(1)) == i32(11)), "1 + 2 + 3, and 1 + 10");
 });
 export(main);
 ```
@@ -661,16 +661,16 @@ export(main);
 - 捕获列表中的引用按同样的 `&y` / `&mut z` 实参来判断：`&mut` 捕获需要 `mut` 位置，闭包存活期间
   它借用的位置被冻结（与捕获冲突的访问是 E0911）。
 - 没有列表时，闭包捕获其函数体提到的局部变量。当闭包应该借用（`{ &y }`、`{ &mut z }`），
-  或拷贝应当显式（`{ s2 : s.clone() }`）时，请写出列表。
+  或复制应当显式（`{ s2 : s.clone() }`）时，请写出列表。
 - 持有引用的闭包和任何持有引用的值一样受检查：它可以被绑定、调用、借出，并移入按值的
-  `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 形参，只有在它借用的东西比函数活得更久时才能被返回。
-  越过局部变量返回它是 E0912；把它存入字段或 `Dyn`、用作类型实参，或传入带 `Escapable` 或 `Send`
-  约束的形参，都是 E0909。
+  `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 槽位，只有在它借用的东西比函数活得更久时才能被返回。
+  它借用局部变量时，把它返回是 E0912；把它存入字段或 `Dyn`、用作类型实参，或传入带 `Escapable` 或 `Send`
+  约束的槽位，都是 E0909。
 - `&mut` 捕获使闭包只能移动。
 
 ### `Fn`、`FnMut`、`FnOnce`
 
-| Trait | 调用接受 | 闭包在其函数体……时具有它 |
+| Trait | 调用接受 | 具有它的闭包，其函数体 |
 | --- | --- | --- |
 | `Fn` | `self : &Self` | 只读取捕获 |
 | `FnMut` | `self : &mut Self` | 写入 `&mut` 捕获或它自己的按值状态 |
@@ -689,7 +689,7 @@ main :: (fn() -> unit)({
   });
   a := tick();
   b := tick();
-  assert((a == i32(1)) && (b == i32(2)), "状态被保留");
+  assert((a == i32(1)) && (b == i32(2)), "the state persists");
 });
 export(main);
 ```
@@ -710,7 +710,7 @@ main :: (fn() -> unit)({
   t := Token(id : i32(4));
   (once : Impl(FnOnce() -> i32)) = ({ t }() => redeem(t)); // 把捕获移出
   n := run_once(once); // once 被移入 run_once
-  assert(n == i32(4), "只调用了一次");
+  assert(n == i32(4), "called once");
 });
 export(main);
 ```
@@ -718,13 +718,13 @@ export(main);
 - std 中不逃逸的回调可以接受持有引用的闭包。`Option` 与 `Result` 的组合子按值接受 `Impl(FnOnce(…))`，
   `Iterator` 的消费方法（`for_each`、`fold`、`any` 等）按值接受 `FnMut` 闭包；`retain`、`RefCell.with` 与 `Mutex.with_lock` 接受 `&mut Impl(FnMut(…))`。闭包会逃逸进去的 API
   （`Thread.spawn`、`io.async` 的函数体）按值接受 `FnOnce`；持有引用的闭包可以填入按值的
-  `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 形参，调用持有该借用（只有带 `Escapable` 或
-  `Send` 约束的形参才拒绝它）。
+  `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 槽位，调用持有该借用（只有带 `Escapable` 或
+  `Send` 约束的槽位才拒绝它）。
 
 ## 返回与存储引用：来源
 
 **来源（origin）** 是引用可能指向的位置集合。每个引用类型都带有一个来源：`&(T, p)` 与 `&mut(T, p)`
-把它写出来，而大多数签名省略它，由编译器补全。来源让引用能够离开创建它的表达式：被返回、存入 struct、
+把它写出来，而大多数签名省略它，由编译器补全。来源让引用能够离开创建它的表达式：被返回、存入结构体、
 放在元组或 `Option` 中，并且仍然受到检查。
 
 ### 返回引用的函数
@@ -744,7 +744,7 @@ main :: (fn() -> unit)({
   r := first_mut(&mut g); // r 存活期间 g 被冻结
   r.* = i32(10); // 写 g.a
   v := first(&g).*;
-  assert(v == i32(10), "通过投影写入");
+  assert(v == i32(10), "written through the projection");
 });
 export(main);
 ```
@@ -765,7 +765,7 @@ main :: (fn() -> unit)({
   mut(q) := Pair(a : i32(3), b : i32(4));
   r := pick(&p, &q);
   q.a = i32(0); // 被接受：结果的来源是 p，而不是 q
-  assert(r.* == i32(1), "r 指向 p.a");
+  assert(r.* == i32(1), "r points at p.a");
 });
 export(main);
 ```
@@ -773,12 +773,12 @@ export(main);
 - 函数体按声明的来源检查：从 `pick` 交出 `&t.a` 是 E0923。
 - 调用只按签名检查，从不查看被调用方的函数体。
 - 来源被省略时（`-> &i32`），同样的 `q.a = i32(0)` 是 E0911，因为结果可能指向 `q`。
-- 函数值可以标注比它所处位置的函数类型更窄的结果来源，但不能更宽（E0923）。`cond` 或 `match` 的各分支以及
+- 函数值可以标注比它所代表的函数类型更窄的结果来源，但不能更宽（E0923）。`cond` 或 `match` 的各分支以及
   数组字面量的各元素取第一个值的类型：要合并借用不同参数的函数，请写出一个能同时涵盖它们的类型。
 - 接受并返回无关参数的引用的函数，声明一个来源参数 `generic(p : Origin)`，并在两个位置使用它：
   `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`。
 
-在元组、数组或记录字面量中，这样的调用是引用还是副本，由字面量声明的类型决定。按值形参的类型是类型参数（`v : T`）时，
+在元组、数组或记录字面量中，这样的调用是引用还是副本，由字面量声明的类型决定。按值参数的类型是类型参数（`v : T`）时，
 实参也是如此：由类型实参、前面的实参或期望类型决定。都没有给出时，直接写调用是 E0926，由程序写明是哪一种：
 
 ```yo
@@ -808,7 +808,7 @@ export(main);
 
 ### 持有引用的类型
 
-持有引用的 struct 或 enum 声明一个来源参数，并在字段的类型中写出它。这种类型的值在自己的最后一次使用之前
+持有引用的结构体或枚举声明一个来源参数，并在字段的类型中写出它。这种类型的值在自己的最后一次使用之前
 一直借用这个来源。
 
 ```yo
@@ -836,7 +836,7 @@ main :: (fn() -> unit)({
   xs.push(i32(2));
   xs.push(i32(3));
   v := View(xs)(xs : &xs, lo : usize(1), hi : usize(3)); // 在 v 的最后一次使用之前借出 xs
-  assert(total(v) == i32(5), "窗口的和是 2 + 3");
+  assert(total(v) == i32(5), "the window sums 2 + 3");
   xs.push(i32(4)); // v 已不再存活：xs 重新可用
 });
 export(main);
@@ -847,14 +847,14 @@ export(main);
 - 持有 `&mut` 分量的值只能移动。
 - 元组和 `Option` 不需要声明就能持有引用：`t := (&x, &y)` 与 `Option(&i32).Some(&x)` 在存活期间
   借用 `x`（和 `y`）。
-- 引用字段通过 `.*` 读取：`h.r.*` 读取被引用者，经由 `&mut` 字段时 `h.r.* = v` 写入它。
+- 引用字段通过 `.*` 读取：`h.r.*` 读取被引用的值，经由 `&mut` 字段时 `h.r.* = v` 写入它。
   `h.r = &y` 让字段重新指向，按写入整个持有者来检查（`y` 必须比 `h` 活得更久）。
-  `&h.r` 与 `&mut h.r` 借出字段本身，分别是 `&&T` 与 `&mut &T`；`&h.r.*` 借出被引用者。
+  `&h.r` 与 `&mut h.r` 借出字段本身，分别是 `&&T` 与 `&mut &T`；`&h.r.*` 借出被引用的值。
   用值 `v` 写 `h.r = v` 是 E0926。
-- 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬空，
+- 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬垂，
   也不需要固定（pinning）。请改为存储索引或偏移量。
 
-### 引用不能去的地方
+### 引用不能出现的地方
 
 有些位置不接受引用，持有引用的值出现在那里会被拒绝：
 
@@ -865,27 +865,27 @@ export(main);
 
 `ArrayList(T)` 像结构体字段一样携带其元素的来源：`ArrayList(&str)` 持有其元素所指向的位置，因此
 `s.split(",").collect(ArrayList(&str))` 是借用 `s` 的视图列表——在之后还要使用该列表时写 `s` 是 E0911，
-把它越过局部变量 `s` 返回是 E0912。它与任何列表一样可以索引、遍历（`for(&parts, p => …)`，每个 `p` 是
+`s` 是局部变量时返回它是 E0912。它与任何列表一样可以索引、遍历（`for(&parts, p => …)`，每个 `p` 是
 `&&str`）和借出（`parts : &ArrayList(&str)`）。其他集合是 E0909。
 
-唯一所有的 `Box(T)` 在这里不算单元：它恰好携带 `T` 的来源，就像结构体字段一样。`Box.new(&x)` 是一个
-`Box(&i32)`，它像 `&x` 一样持有 `x`（在之后还要使用该 box 时写 `x` 是 E0911，把它越过局部变量返回是 E0912），
-`b.*` 是一次字段步进，因此 `&mut Box(&(T, o))` 像 `&mut &(T, o)` 一样固定 `o`（E0923）。递归的生成器正是
-通过装箱借用的生成器来遍历递归的（见 [GENERATORS.md](./GENERATORS.md)）。
+独占所有权的 `Box(T)` 在这里不算单元：它像结构体字段一样，恰好携带 `T` 的来源。`Box.new(&x)` 是一个
+`Box(&i32)`，它像 `&x` 一样持有 `x`（在之后还要使用该 box 时写 `x` 是 E0911，借用局部变量时返回它是 E0912），
+`b.*` 相当于访问一个字段，因此 `&mut Box(&(T, o))` 像 `&mut &(T, o)` 一样固定 `o`（E0923）。递归的生成器
+就是把借用数据的生成器装进 box，一层层遍历下去的（见 [GENERATORS.md](./GENERATORS.md)）。
 
 `Cell`、`RefCell` 或锁中的引用可以接受，但规则更严格（[单元中的引用](#单元中的引用)）。
 
-裸指针（`*T`、`?*T`）不是引用：它不携带来源，也不借用任何东西，因此持有它的 struct 可以放进 `Rc`。
+裸指针（`*T`、`?*T`）不是引用：它不携带来源，也不借用任何东西，因此持有它的结构体可以放进 `Rc`。
 它指向什么由写下 `unsafe(...)` 的代码负责（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe哪些操作写在里面)）。
 
 ## 异步与线程
 
 ### Future
 
-- Future 只能移动。`io.await(f)` 与 `io.spawn(f)` 消耗它；一个 Future 不能被 await 两次。
+- future 只能移动。`io.await(f)` 与 `io.spawn(f)` 消耗它；一个 future 不能被 await 两次。
 - `io.async` 的函数体是按值的 `FnOnce`：它拥有自己的捕获。
-- Future 可以借用。若函数的 Future 捕获了它的 `&`/`&mut` 参数，它返回的就是借用式 Future；
-  绑定它会像局部引用一样，在 Future 的最后一次使用之前冻结被借出的位置：
+- future 可以借用。若函数的 future 捕获了它的 `&`/`&mut` 参数，它返回的就是借用式 future；
+  绑定它会像局部引用一样，在 future 的最后一次使用之前冻结被借出的位置：
 
 ```yo
 { assert } :: import("std/assert");
@@ -901,12 +901,12 @@ main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   f := bump(&mut c, io); // 在 f 的最后一次使用之前借用 c
   io.await(f); // 在这一行之前写 c 是 E0911
-  assert(c.n == i32(1), "Future 写入了 c");
+  assert(c.n == i32(1), "the future wrote c");
 });
 export(main);
 ```
 
-借用式 Future 不能被派生或存储（E0909）。完整规则见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)。
+借用式 future 不能传给 `io.spawn`，也不能存储（E0909）。完整规则见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)。
 
 ### 线程：`Send` 与 `Sync`
 
@@ -915,7 +915,7 @@ export(main);
 - **`Sync`：值可以同时被多个线程读取。** `Arc(T)` 要求 `T <: (Send, Sync)`；`Mutex(T)` 要求
   `T <: Send`，它自身是 `Sync`。
 - 指向某个栈帧所拥有位置的引用，以及任何持有这种引用的值，永远不是 `Send`。
-- `Thread.spawn` 按值接受 `FnOnce`，因此被派生的闭包会把它的捕获移进去。
+- `Thread.spawn` 按值接受 `FnOnce`，因此传给它的闭包会把捕获一起移进去。
 
 见 [THREAD_SAFETY.md](./THREAD_SAFETY.md) 与 [PARALLELISM.md](./PARALLELISM.md)。
 
@@ -953,7 +953,7 @@ refresh_locked :: (fn(m : &Lock) -> unit)({
 
 字段中的引用属于其持有者：
 
-- `a := s.r` 拷贝 `&T` 字段。
+- `a := s.r` 复制 `&T` 字段。
 - 对 `&mut T` 字段这样写是 E0901。请重新借用它，`a := &mut s.r.*`，它在 `a` 存活期间冻结 `s.r` 及其所引用的位置。
 
 重新借用不会比它所经过的东西活得更久：
@@ -961,7 +961,7 @@ refresh_locked :: (fn(m : &Lock) -> unit)({
 - 经由指向 `&mut` 的引用时，它属于外层借用。当 `x : &mut(&mut(T, q))` 时，`&mut x.*.*` 与 `&x.*.*` 借用的是 `x`，
   而不是 `q`；当 `self : &mut Self` 且字段 `m : &mut(T, q)` 时，`&mut self.m.*` 与 `&mut self.m.f` 也是如此。
   用它构造 `-> &mut(T, q)` 的结果是 E0923：应写 `-> &mut(T, x)`。
-- 内层若是共享引用，则会被拷贝出来：当 `x : &mut(&(T, q))` 时，`x.*` 与 `&x.*.*` 都保留 `q`。
+- 内层若是共享引用，则会被复制出来：当 `x : &mut(&(T, q))` 时，`x.*` 与 `&x.*.*` 都保留 `q`。
 
 存入参数存储中的重新借用比这次调用活得更久。在 `a.* = .Some(&mut b.*)` 中，`a : &mut(Option(&mut(T, p)), q)`、
 `b : &mut(T, p)`，`b` 为 `p` 被借用，因此函数体余下部分不能再使用 `b`（E0911）。存入 `&` 重新借用（`.Some(&b.*)`）之后，
@@ -973,18 +973,18 @@ refresh_locked :: (fn(m : &Lock) -> unit)({
 当 `r : &T` 时，`&r` 借出的是引用本身：它的类型是指向引用的引用，在程序中写作 `&(&T)`，在本页和诊断信息中写作 `&&T`。
 没有任何东西会把它转换回 `&T`。凡是类型为引用的位置都一样：
 `h.r : &T` 时 `&h.r` 是 `&&T`；`p` 指向一个 `&T` 时 `&p.*` 也是 `&&T`。因此返回
-`Option(&T)` 的泛型 `get` 在 `T := &str` 时给出 `Option(&&str)`。借出被引用者写作
+`Option(&T)` 的泛型 `get` 在 `T := &str` 时给出 `Option(&&str)`。借出被引用的值写作
 `&h.r.*`，在需要 `&T` 的地方也可以直接传 `h.r`。
-声明为 `&&T` 的绑定同样不是 `&T`：把它传给 `&T` 形参是 E0601，应传 `b.*`。`&mut` 同理：`mm : &mut(&mut T)` 时应借出 `&mut mm.*.*`。
+声明为 `&&T` 的绑定同样不是 `&T`：把它传给 `&T` 参数是 E0601，应传 `b.*`。`&mut` 同理：`mm : &mut(&mut T)` 时应借出 `&mut mm.*.*`。
 
 `&&T` 借用的是存放引用的那个位置，同时也借用该引用所借用的东西。因此当 `r : &Foo` 时，
 持有 `&r` 的值会冻结 `r`：在持有者存活期间让 `r` 重新指向或移动 `r` 是 E0911，让持有者活过
 `r` 的作用域同样是 E0911。从 `r` 所在的函数返回该持有者是 E0912，参数 `r : &(Foo, p)` 也不例外，
-因为参数自己的存储随调用结束。穿过它读取时，`x : &&Foo` 的 `x.*` 得到内层引用，
+因为参数自己的槽位随调用结束。穿过它读取时，`x : &&Foo` 的 `x.*` 得到内层引用，
 它只借用原来所借用的东西。
 
 `r : &T` 时的 `r.clone()` 是 `T` 的 `clone`，返回一个 `T`：引用就是方法的 `&Self` 参数，等同于简写的
-`r.*.clone()`。引用本身通过写出它的名字来拷贝，`q := r`；`T` 不是 `Clone` 时，`r.clone()` 是 E0610。
+`r.*.clone()`。引用本身通过写出它的名字来复制，`q := r`；`T` 不是 `Clone` 时，`r.clone()` 是 E0610。
 
 在泛型函数体中，类型为类型参数 `T` 的接收者调用 `T` 自己的方法，`T = &Foo` 时也是如此：
 当 `v : T` 且 `T <: Show` 时，`v.show()` 运行 `impl(&Foo, Show(...))`，而不是 `Foo` 的实现。
@@ -993,7 +993,7 @@ refresh_locked :: (fn(m : &Lock) -> unit)({
 
 ### 重新指向：游标遍历
 
-局部引用不需要 `mut` 就可以指向别处，用 `cur = &place` 或 `cur = &mut place` 改为指向另一个位置，这样代码可以遍历链式结构而不拷贝节点。
+局部引用不需要 `mut` 就可以改为指向另一个位置，写作 `cur = &place` 或 `cur = &mut place`，这样代码可以遍历链式结构而不复制节点。
 左侧决定 `=` 存入什么：`cur = e` 把一个引用存入 `cur`，`cur.* = v` 把一个值存入 `cur` 所引用的位置。
 因此 `cur = &mut n.next` 让 `cur` 重新指向，而 `cur.* = v` 通过它写入。
 
@@ -1044,7 +1044,7 @@ main :: (fn() -> unit)({
   append(&mut list, i32(1));
   append(&mut list, i32(2));
   append(&mut list, i32(3));
-  assert(sum(&list) == i32(6), "三个节点");
+  assert(sum(&list) == i32(6), "three nodes");
 });
 export(main);
 ```
@@ -1065,9 +1065,9 @@ export(main);
 
 模块级绑定没有所有者栈帧，任何函数都能用名字访问它。不带 `mut` 声明的模块级绑定是不可变的，
 因此可以借给任何调用。`mut(G)` 绑定能被被调用方所调用的每个函数访问，因此把它或它下面的位置借给调用是
-E0916；请把它拷贝到局部变量，借出局部变量，再写回去。
+E0916；请把它复制到局部变量，借出局部变量，再写回去。
 
-指向模块级位置的局部引用，无论该位置是否 `mut`，都不能跨调用或 `await` 存活（E0911）：请拷贝或克隆这个值。
+指向模块级位置的局部引用，无论该位置是否 `mut`，都不能跨调用或 `await` 存活（E0911）：请复制或克隆这个值。
 穿过 `Rc` 或 `Arc` 的引用会冻结句柄，因此可以跨调用存活，但不能跨 `await`。
 
 作为实参（`f(&C)`）、或在载荷与字段中（`.Some(&C)`）借出的 `::` 常量或 `comptime` 参数，是在整个程序期间存活的对象，
@@ -1104,8 +1104,8 @@ main :: (fn() -> unit)({
   x := i32(5);
   mut(it) := Slots(x)(first : &x, done : false);
   r := it.next().unwrap_or(&x);
-  assert(it.next().is_none(), "只有一个元素");
-  assert(r.* == i32(5), "r 借用 x，而不是 it");
+  assert(it.next().is_none(), "one item");
+  assert(r.* == i32(5), "r borrows x, not it");
 });
 export(main);
 ```
@@ -1128,7 +1128,7 @@ export(main);
 ### 单元中的引用
 
 `Cell`、`RefCell`、锁，或你自己的基于 `UnsafeCell` 的类型可以持有引用。它的来源是**不变的**：恰好是类型写出的那个来源，
-而不是活得更久的来源，和 `&mut` 之后的引用一样。对单元做 `&` 出借会固定其类型写出的来源，因此从该来源之外存入是 E0923；来源省略时（`Cell(Option(&i32))`），单元的所有者持有一次存储所并入的每个位置，其中某个位置死亡之后再使用是 E0911；返回的单元必须写出它持有的来源（E0923）。单元载荷中的 `&mut` 与其他借用无异：存入其中的重新借用会让其来源保持借用，和任何被存储的重新借用一样：
+而不是活得更久的来源，和 `&mut` 之后的引用一样。以 `&` 借出单元，会固定其类型写出的来源，因此存入该来源之外的引用是 E0923；来源省略时（`Cell(Option(&i32))`），单元的所有者持有历次存入所带来的每个位置，其中某个位置不再存活之后再使用是 E0911；返回的单元必须写出它持有的来源（E0923）。单元载荷中的 `&mut` 与其他借用无异：存入其中的重新借用会让其来源保持借用，和任何被存储的重新借用一样：
 
 ```yo ignore
 { Cell } :: import("std/sync/cell");
@@ -1153,7 +1153,7 @@ main :: (fn() -> unit)({
 - **对 `Box`、`Rc` 或 `Arc` 之下某个位置的借用会占住该句柄之下的一切。** 对于 `n : &mut Box(Node)`，
   `cur = &mut n.*.*.next` 在 `cur` 存活期间也会冻结 `n.*.*.value`。请在重新指向之前使用该值。
 - **穿过 `Rc` 或 `Arc` 的局部引用**（`r := &h.*.x`）**不能跨 `await` 存活**，指向模块级位置的局部引用不能跨调用或
-  `await` 存活。请把值拷贝出来，或在之后重新借用。把 `&h.*.x` 直接借给被 await 的那个调用是可以的。
+  `await` 存活。请把值复制出来，或在之后重新借用。把 `&h.*.x` 直接借给被 await 的那个调用是可以的。
 - **`v` 持有对局部变量的借用时，`dyn(&v)` 是 E0912。** `&Impl(Trait)` 参数可以接受 `&v`。
 - **常量只能作为实参、载荷或字段借出。** `r := &C` 是错误。
 
@@ -1165,11 +1165,11 @@ main :: (fn() -> unit)({
 
 | 代码 | 含义 |
 | --- | --- |
-| E0901 | 使用已被移动的值，或拷贝只能移动的值 |
+| E0901 | 使用已被移动的值，或复制只能移动的值 |
 | E0907 | 值在循环的一部分出口上被移动、在其他出口上没有 |
 | E0908 | 通过 `&` 引用写入 |
 | E0909 | 持有引用的值到达不接受来源的位置，或比它借用的东西活得更久 |
-| E0910 | 访问与闭包或 Future 持有的借用冲突，或与同一调用中更早的实参借出的位置冲突；重叠的 `&mut` 实参 |
+| E0910 | 访问与闭包或 future 持有的借用冲突，或与同一调用中更早的实参借出的位置冲突；重叠的 `&mut` 实参 |
 | E0911 | 访问与存活的引用冲突 |
 | E0912 | 指向函数局部变量的引用越过函数边界 |
 | E0913 | 闭包的调用 trait 弱于其槽位要求：在 `Fn`/`FnMut` 下移出捕获，或在 `Fn` 下写入状态 |
@@ -1192,19 +1192,19 @@ main :: (fn() -> unit)({
 
 | 概念 | Yo | Rust |
 | --- | --- | --- |
-| 默认参数 | 按值：`Copy` 则拷贝，否则移动 | 按值（移动） |
+| 默认参数 | 按值：`Copy` 则复制，否则移动 | 按值（移动） |
 | 只读借用 | `x : &T`，调用 `f(&x)` | `x: &T`，`f(&x)` |
 | 独占借用 | `x : &mut T`，调用 `f(&mut x)` | `x: &mut T`，`f(&mut x)` |
 | 解引用 | `r.*`，唯一的解引用；`.` 只穿过 `&`/`&mut` 读取（句柄上写 `h.*.x`） | `*r`；`.` 自动解引用 |
 | 生命周期 | 来源：`&(T, p)`、`generic(p : Origin)`、`-> &(T, xs)`；默认省略 | `&'a T`、`<'a>` |
-| 持有引用的 struct | `View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(T, p)))` | `struct View<'a> { xs: &'a T }` |
-| 隐式拷贝 | `derive(T, Copy, Clone)` | `#[derive(Copy, Clone)]` |
+| 持有引用的结构体 | `View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(T, p)))` | `struct View<'a> { xs: &'a T }` |
+| 隐式复制 | `derive(T, Copy, Clone)` | `#[derive(Copy, Clone)]` |
 | 深拷贝 | `x.clone()` | `x.clone()` |
 | 移动 | 在最后一次使用时隐式发生；之后使用是 E0901 | 隐式；之后使用是错误 |
 | 可变绑定 | `mut(x) := v` | `let mut x = v` |
 | 共享所有权 | `Rc(T)`、`Arc(T)`；`Rc.clone(&r)` | `Rc<T>`、`Arc<T>`；`Rc::clone(&r)` |
 | 动态借用检查 | `RefCell(T)`，配合 `with` / `with_mut` | `RefCell<T>`，配合 `borrow` / `borrow_mut` |
-| 对自有值 match | 消耗；`match(&x, …)` 借用 | 默认绑定模式 |
+| 对拥有所有权的值 `match` | 消耗；`match(&x, …)` 借用 | 默认绑定模式 |
 | 闭包捕获 | 捕获列表 `{ x, &y, &mut z }` | `move` 或推断 |
 | trait 对象 | `Box(Dyn(Trait))`、`Rc(Dyn(Trait))`、`&Dyn(Trait)` | `Box<dyn T>`、`Rc<dyn T>`、`&dyn T` |
 | 固定（pinning） | 不需要：值永远不持有指向自身的引用，而已启动的 future 不是值（`io.await` 和 `io.spawn` 把它消耗进一个永不移动的位置） | `Pin` |
@@ -1212,10 +1212,10 @@ main :: (fn() -> unit)({
 
 ## 延伸阅读
 
-- [MEMORY_SAFETY.md](./MEMORY_SAFETY.md)：默认安全的契约、unsafe 的 opt-in 与审计工具。
+- [MEMORY_SAFETY.md](./MEMORY_SAFETY.md)：默认安全的契约、需要显式写出的 unsafe 与审计工具。
 - [THREAD_SAFETY.md](./THREAD_SAFETY.md)：`Send`、`Sync` 与 `std/sync` 类型。
-- [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)：Future、借用式 Future 与任务。
-- [TRAITS.md](./TRAITS.md#index-特征)：投影与 `xs(i)`。
+- [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)：future、借用式 future 与任务。
+- [TRAITS.md](./TRAITS.md#index-trait)：投影与 `xs(i)`。
 - [SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md)、[ARC.md](./ARC.md)、[WEAK.md](./WEAK.md)：共享。
 - [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)：值的字节放在哪里，以及 arena。
 - [ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md)：所有诊断代码。

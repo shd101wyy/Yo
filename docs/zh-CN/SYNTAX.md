@@ -40,9 +40,9 @@ export(main);
 ```yo
 // 注释使用 `//` 或 `/* */`
 /*
-  支持嵌套注释
+  Nested comments are supported
   /*
-    像这样
+    Like this
   */
 */
 // Yo 的语法受到 Lisp 的启发：程序只由原子和函数调用组成，
@@ -156,21 +156,21 @@ r := match(
 - 以 `&mut` 借出（`f(&mut x)`、`y := &mut x.f`、`match(&mut x, …)`、`&mut x` 捕获）；
 - 调用 `&mut self` 方法（在 `String` 上调用 `s.push_str("!")`）。
 
-对没有该标记的绑定做其中任何一种写入都是错误 E0917。共享句柄之后的“门”经由自己的方法写入：
+对没有该标记的绑定做其中任何一种写入都是错误 E0917。共享句柄背后的内容经由它自己的方法写入：
 `RefCell.with_mut` 接收 `&self` 并写入载荷，因此 `RefCell` 绑定改变它所持有的内容不需要标记；
 重新赋值该绑定仍然需要。借用（`x : &mut T`、`y := &mut place`）
-是被“透过”写入，而不是被写入。没有初值声明的绑定（`(x : T);`）的第一次赋值是它的初始化。
+写入的是它指向的位置，而不是绑定本身。没有初值声明的绑定（`(x : T);`）的第一次赋值是它的初始化。
 
 参数不接受 `mut`：参数保持不可变。
-需要修改按值实参的函数体应重新绑定它：`mut(y) := x;`，对拥有所有权的值这是一次移动；
-需要修改调用方的值则改用 `x : &mut T`。模块级绑定遵循同一规则：未标记的相当于 Rust 的
+函数体要修改按值传入的实参时，重新绑定它：`mut(y) := x;`，对拥有资源的值来说这是一次移动；
+要修改调用方的值，则用 `x : &mut T`。模块级绑定遵循同一规则：未标记的相当于 Rust 的
 `static`，`mut(G) := v` 相当于 `static mut`（且永远不能借给调用，E0916）。在编译期被重新赋值的
 编译期绑定声明为 `mut(x) :: v`（或 `comptime(mut(x)) := v`），在块中和模块级都一样。`for` 的元素
-绑定和闭包捕获列表中的条目同样不接受 `mut`；需要修改它们的函数体应重新绑定。
+绑定和闭包捕获列表中的条目同样不接受 `mut`；要修改它们时，在函数体中重新绑定。
 
-`yo fix <path>` 会为一次写入插入它需要的标记，每轮一处。
+`yo fix <path>` 会插入写入所需的标记，每轮处理一处写入。
 
-> `mut` 是保留字：它包住绑定的名字（`mut(x) := v`），或出现在 `&` 之后（位置中的 `&mut T`，调用点的 `&mut x`）；名为 `mut` 的绑定或参数是错误。
+> `mut` 是保留字：它包住绑定的名字（`mut(x) := v`），或出现在 `&` 之后（槽位中的 `&mut T`，调用处的 `&mut x`）；名为 `mut` 的绑定或参数是错误。
 
 ### 禁止变量遮蔽
 
@@ -201,7 +201,7 @@ x := 1;
 
 ### 丢弃调用结果
 
-当调用函数只是为了副作用、不需要返回值时，请直接写成裸表达式语句，不要绑定到丢弃名：
+当调用函数只是为了副作用、不需要返回值时，请直接写成裸表达式语句，不要绑定到一个用来丢弃的名字：
 
 ```yo
 // 推荐：
@@ -211,7 +211,7 @@ unsafe(unistd.close(fd));
 _ := unsafe(unistd.close(fd));
 ```
 
-`_ := expr` 会声明一个在作用域结束时丢弃的一次性绑定（`_` 可以在同一作用域内重复；`___` 不行）。只有在绑定本身有意义时才使用它——比如事后通过 `Rc.strong_count(&h)` 读取单元句柄数的测试，或者需要强制求值路径的编译期报错用例。
+`_ := expr` 会声明一个在作用域结束时丢弃的一次性绑定（`_` 可以在同一作用域内重复；`___` 不行）。只有在绑定本身有意义的少数情况下才使用它，例如测试事后要用 `Rc.strong_count(&h)` 读取句柄数，或者某个编译错误用例依赖“对值求值”的那条路径。
 
 ## 类型推断
 
@@ -286,9 +286,9 @@ sizes :: [200, 300];
 
 没有槽位时，`comptime_int` 在成为运行时值时默认取 `i32`（`comptime_float` 取 `f64`），并且和写出的类型一样必须放得下：
 `x := 5000000000` 是 `error[E1102]`，应写成 `(x : i64) = 5000000000`。在 `cond` 或 `match` 中，
-comptime 分支无论顺序如何都会在其具体兄弟分支的类型处汇合：`cond(c => 1, true => i64(2))` 的类型是 `i64`。
+编译期分支取具体类型的那个兄弟分支的类型，与先后顺序无关：`cond(c => 1, true => i64(2))` 的类型是 `i64`。
 
-`comptime_int` 以任意大小带着符号保存它的真值，每一次折叠都是精确的：编译器在 std 的大自然数（`std/big-nat`）上计算。
+`comptime_int` 无论多大都保存带符号的真值，每一次折叠都是精确的：编译器用 std 的大自然数（`std/big-nat`）计算。
 一个值只在放得下的地方取得定宽类型，所以宽于 64 位的值放不进任何整数类型，超过浮点类型最大有限值的值也放不进该浮点类型
 （整数没有无穷大；超出范围的浮点字面量仍然是 `inf`）：
 
@@ -314,11 +314,11 @@ wrapped := (i32(1) << 31); // 正确：i32 的移位，-2147483648
 ones := ~u8(0); // 正确：255
 ```
 
-当需要得知数值是否放得下时，使用 `try_into(T)`（或 `TryFrom`），它返回 `Result(T, TryFromIntError)`：`i32(300).try_into(u8)` 是 `Err(TryFromIntError.OutOfRange)`，`i32(200).try_into(u8)` 是 `Ok(u8(200))`，`i64(-1).try_into(usize)` 同样是 `Err`。十种整数类型的每一个有序类型对都可以转换。`u8.try_from(n)` 是从目标类型一侧写出的同一种转换，`(u8 <: TryFrom(i32)).try_from(n)` 则在泛型代码中指明特征。
+想知道数值是否放得下时，用 `try_into(T)`（或 `TryFrom`），它返回 `Result(T, TryFromIntError)`：`i32(300).try_into(u8)` 是 `Err(TryFromIntError.OutOfRange)`，`i32(200).try_into(u8)` 是 `Ok(u8(200))`，`i64(-1).try_into(usize)` 同样是 `Err`。十种整数类型的每一个有序类型对都可以转换。`u8.try_from(n)` 是从目标类型一侧写出的同一种转换，`(u8 <: TryFrom(i32)).try_from(n)` 则在泛型代码中指明 trait。
 
 ## 算术与失败语义
 
-`unsafe(...)` 之外的代码在设计上从不执行未定义行为（[不包括什么](./MEMORY_SAFETY.md#这个模型不保证什么)）。运行时操作的每一种失败方式都属于以下三个层级之一：
+`unsafe(...)` 之外的代码在设计上从不执行未定义行为（[不包括的情况](./MEMORY_SAFETY.md#这个模型不保证什么)）。运行时操作的每一种失败方式都属于以下三个层级之一：
 
 | 层级 | 机制 | 示例 |
 | --- | --- | --- |
@@ -337,7 +337,7 @@ ones := ~u8(0); // 正确：255
 | 整数 → 更窄整数转换 | 截断 |
 | 浮点 `+`、`-`、`*`、`/` 与 `%` | IEEE 结果（`inf`、`nan`），在每个目标平台上每次运算只舍入一次：`(a * b) + c` 从不融合为一次舍入，只舍入一次的形式是 `a.mul_add(b, c)`（`std/math`）。从不中止 |
 
-该行为在所有 `--optimize` 级别下完全一致。它也与编译期保持一致：对常量的同样表达式是编译错误，而到达 panic 的编译期函数也是编译错误，并携带其消息。按设计需要回绕的算术请调用 `wrapping_add`、`wrapping_sub` 或 `wrapping_mul`。完整规则（包括 `unwrap` 的前置条件）见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)。
+该行为在所有 `--optimize` 级别下完全一致。它也与编译期保持一致：同样的表达式用在常量上就是编译错误；编译期函数执行到 panic 也是编译错误，并带有它的消息。按设计需要回绕的算术请调用 `wrapping_add`、`wrapping_sub` 或 `wrapping_mul`。完整规则（包括 `unwrap` 的前置条件）见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)。
 
 C 互操作类型（`char`、`short`、`int`、`long`、`uint` 等）在上表中同样算作整数，宽度与符号性以目标平台的 C 编译器为准：它们的 `+`、`-`、`*`、`/`、`%` 和取负按上述规则中止，浮点数转换到这些类型时饱和，超出范围的编译期数值是编译错误（E1102）。它们没有回绕方法：需要回绕时先转换为同宽度的定宽类型（`u32(a).wrapping_add(u32(b))`）。
 
@@ -459,7 +459,7 @@ impl(
 );
 ```
 
-`IntoIterator` trait 将集合转换为迭代器。它有一个 `where` 子句，约束 `IntoIter` 关联类型必须实现具有匹配 `Item` 类型的 `Iterator`：
+`IntoIterator` trait 将集合转换为迭代器。它有一个 `where` 子句，要求关联类型 `IntoIter` 实现 `Iterator`，且 `Item` 类型一致：
 
 ```yo
 IntoIterator :: trait(
@@ -495,7 +495,7 @@ IntoIterator :: trait(
 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)。
 
 ```yo
-// 值形式 — 每个 `x` 按值产出。
+// 值形式：每个 `x` 按值产出。
 mut(list) := ArrayList(i32).new();
 list.push(i32(10));
 list.push(i32(20));
@@ -503,7 +503,7 @@ for(list, value => {
   println(&value);
 });
 
-// 借用式 `for` 以 `&mut` 借出每个元素 — 变异落在集合里。
+// 借用式 `for` 以 `&mut` 借出每个元素：写入直接落在集合里。
 Counter :: struct(n : i32);
 mut(counters) := ArrayList(Counter).new();
 counters.push(Counter(n : i32(1)));
@@ -511,7 +511,7 @@ for(&mut counters, c => {
   c.n = (c.n + i32(1));
 });
 
-// struct/标量元素：索引写就地变异。
+// 结构体/标量元素：按下标写入会原地修改。
 mut(arr) := Array(i32, 3)(1, 2, 3);
 mut(i) := usize(0);
 while(i < usize(3), {
@@ -521,7 +521,7 @@ while(i < usize(3), {
 // arr 现在是 [10, 20, 30]。
 ```
 
-#### 集合的迭代器与组合器
+#### 集合的迭代器与组合子
 
 `xs.iter()` 是迭代器形式的只读遍历，每个元素是 `&T`（映射上是 `Tuple(&K, &V)`，`keys()` 与 `values()` 只给出其中一半），
 `iter_mut()`（映射上是 `values_mut()`）是写遍历。迭代器存活期间集合被冻结。`xs.into_iter()`，以及映射上的
@@ -535,9 +535,9 @@ total := xs.iter().copied().fold(i32(0), (acc, x) => (acc + x)); // 6
 large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 ```
 
-组合器以与 Rust 相同的方式向闭包传递参数：
+组合子以与 Rust 相同的方式向闭包传递参数：
 
-| 闭包接收 | 组合器 |
+| 闭包接收 | 组合子 |
 | --- | --- |
 | 元素本身 | `map`、`fold((acc, x) => …)`、`for_each`、`any`、`all`、`position`、`filter_map`、`find_map`、`flat_map`、`reduce` |
 | 元素的 `&` | `filter`、`min_by_key`、`max_by_key`、`partition`；`min_by((a, b) => …)` 与 `max_by` 借出两个元素，返回 `Ordering` |
@@ -547,7 +547,7 @@ large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 - `zip` 与 `enumerate` 给出 `Tuple`（`p.0`、`p.1`），`unzip(ArrayList(A), ArrayList(B))` 把成对元素拆成两个集合。
 - `collect` 接收集合的类型，如上例。映射键的快照是 `m.keys().cloned().collect(ArrayList(K))`。
 - `step_by`、`flatten`（元素是集合时）、`sum`、`product`、`skip`、`take`、`chain` 与 `rev` 与 Rust 相同。
-- `Option` 与 `Result` 的组合器消耗其接收者。`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`
+- `Option` 与 `Result` 的组合子消耗其接收者。`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`
   （`Copy` 载荷用 `copied()`）把 `Option(&T)` 变回 `Option(T)`。
 - 每个带 `Ord` 的类型都有 `a.max(b)`、`a.min(b)` 和 `a.cmp(&b)`。`cmp` 返回的 `Ordering` 有 `is_lt`、`is_le`、`is_gt`、
   `is_ge`、`is_eq`、`is_ne`、`reverse`、`then` 与 `then_with`，并可用 `==` 比较。
@@ -571,7 +571,7 @@ large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
   - `目录名`
   - `[modules]` 键
 
-模块路径只是 `import(...)` 的字符串：没有任何东西从它推导出标识符，因此整条路径使用同一种分隔符（`import("markdown-yo/block-parser")`）。`-` 与 `_` 是不同的名字，不会被互相规范化；名字可以包含 `[A-Za-z0-9_-]`，且不能以 `-` 开头或结尾（`yo check -foo.yo` 会被读成选项）。`check` 与 `compile` 会对名字含 `_` 或大写字母的项目本地模块文件或目录给出警告，`yo fix <path> --module-names` 会重命名它们，并改写指向它们的每个 import、`[modules]` 条目与 `build.yo` 的 root（[ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md#修复与-yo-fix)）。
+模块路径只是 `import(...)` 的字符串：没有任何东西从它推导出标识符，因此整条路径使用同一种分隔符（`import("markdown-yo/block-parser")`）。`-` 与 `_` 是不同的名字，不会互相转换；名字可以包含 `[A-Za-z0-9_-]`，且不能以 `-` 开头或结尾（`yo check -foo.yo` 会被读成选项）。`check` 与 `compile` 会对名字含 `_` 或大写字母的项目本地模块文件或目录给出警告，`yo fix <path> --module-names` 会重命名它们，并改写指向它们的每个 import、`[modules]` 条目与 `build.yo` 的 root（[ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md#修复与-yo-fix)）。
 
 ## 用 `yo fmt` 格式化
 
@@ -581,7 +581,7 @@ large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 
 如果重新解析的结果与原文不同，那是格式化器的 bug。此时 `yo fmt` 会保留受影响的顶层定义里的括号，文件其余部分照常格式化，并输出 `warning: <file>:<line>: yo fmt kept parentheses it would elide, ...`。退出码不变：保留下来的括号正是 `yo fmt` 写出的内容，所以运行过 `yo fmt` 之后，`yo fmt --check` 仍然通过。
 
-`yo fmt` 会省略可被证明冗余的括号（省略后必须重新解析出相同的语法树，分组不可能改变才会去掉），并保留所有承载分组的括号。这包括同一运算符链上冗余的左侧括号——无论操作数个数——`(((20 - 5) - 4) - 3)` 会被格式化为 `20 - 5 - 4 - 3`；而显式加括号的右操作数永远保留：`20 - (5 - 4) - 3` 原样不动。
+`yo fmt` 会省略可被证明冗余的括号（省略后必须重新解析出相同的语法树，分组不可能改变才会去掉），并保留所有起作用的括号。这包括同一运算符链上冗余的左侧括号——无论操作数个数——`(((20 - 5) - 4) - 3)` 会被格式化为 `20 - 5 - 4 - 3`；而显式加括号的右操作数永远保留：`20 - (5 - 4) - 3` 原样不动。
 
 同一条规则还会去掉另外两类括号：包住整个调用参数的括号（`f((a + b))` 变为 `f(a + b)`，因为调用自身的括号已经完成了分组），以及包住单个前缀运算符操作数的括号（`-(x)` 变为 `-x`，`!(done)` 变为 `!done`）。以下括号会保留：加括号的右操作数（`a + (b + c)`）、前缀运算符的复合操作数（`-(x + x)`、`!(a > b)`）、分隔两个不同运算符的括号（`(a * b) + c`），以及 `:=` 或 `=` 右侧二元表达式外的括号——E0003 要求必须有它。`yo fmt` 从不添加括号，所以 E0003 需要的括号要自己写。格式化前后对比：
 

@@ -14,7 +14,7 @@
 | 错误 | 在 Yo 中会怎样 |
 | --- | --- |
 | 引用比它指向的值活得更久 | 编译错误：E0911、E0912、E0923 |
-| 值被移动之后再使用，或释放两次 | 编译错误：E0901。一个值只有一个所有者，只被 drop 一次 |
+| 值被移动之后再使用，或释放两次 | 编译错误：E0901。一个值只有一个所有者，只被丢弃一次 |
 | 列表的元素正被借用时让列表增长 | 编译错误：E0911 |
 | 空指针 | 引用永远不为空；可能没有的值是 `Option` |
 | 变量还没有值就读取它 | 写不出来：每个绑定都有值 |
@@ -53,7 +53,7 @@ y := (x + i32(1)); // 停止："integer addition overflow (at file:line:col)"
 从浮点数到整数的转换不会让程序停止：超出范围的值变成该类型的最小值或最大值，`NaN` 变成 `0`。（超出范围的常量是
 编译错误。）
 
-**`unwrap` 与 `expect`。** 对 `.None` 或 `.Err` 调用它们会让程序停在调用者那一行，`expect` 还会附上你写的文字：
+**`unwrap` 与 `expect`。** 对 `.None` 或 `.Err` 调用它们会让程序停在调用方那一行，`expect` 还会附上你写的文字：
 `requires failed: self.is_some(): no scores (at app.yo:7:22)`。类型已经说明值可能不存在，所以在无法说明它一定存在的
 地方，请处理这种情况：
 
@@ -65,11 +65,11 @@ or_zero := scores.max().unwrap_or(i32(0));
 or_call := scores.max().unwrap_or_else(() => recompute());
 ```
 
-怎样把失败传给调用者，见 [ERROR_HANDLING.md](./ERROR_HANDLING.md)。
+怎样把失败传给调用方，见 [ERROR_HANDLING.md](./ERROR_HANDLING.md)。
 
 ## 引用环会泄漏
 
-`Rc` 或 `Arc` 的单元随最后一个句柄释放。在环中，每个单元都维持着下一个单元存活，所以谁也不会被释放，它们的 `Drop`
+`Rc` 或 `Arc` 的单元随最后一个句柄释放。在环中，每个单元都让下一个单元保持存活，所以谁也不会被释放，它们的 `Drop`
 也永远不会运行。Yo 没有环回收器。泄漏并非不安全：没有任何东西指向已释放的内存。
 
 ```yo
@@ -118,7 +118,7 @@ export(main);
 | 调用 C 函数 | `unsafe(abs(int(-2)))` | std 的包装（`std/fs`、`std/net`、`std/sys`） |
 | 把 C 函数当作值 | `f := unsafe(C.toupper)` | 由 Yo 函数来调用它 |
 | 内联汇编 | `unsafe(asm("nop"))` | 无 |
-| 读取 union 的成员 | `unsafe(u.x)` | `enum` 与 `match` |
+| 读取联合体的成员 | `unsafe(u.x)` | `enum` 与 `match` |
 | 手动声明 `Send` 或 `Sync` | `unsafe(impl(T, Send()))` | 让编译器推导 |
 
 `unsafe(...)` 在运行时没有开销。它标记这一行，让审阅者找得到每一个可能出错的地方。
@@ -130,18 +130,18 @@ export(main);
 { memcpy } :: import("std/libc/string");
 
 copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
-  // SAFETY: 调用者传入两个互不重叠、各有 `n` 字节的有效块。
+  // SAFETY: 调用方传入两个互不重叠、各有 `n` 字节的有效块。
   unsafe(memcpy((*void)(dst), (*void)(src), n));
 });
-// 调用者写：unsafe(copy_bytes(d, s, n))
+// 调用方写：unsafe(copy_bytes(d, s, n))
 ```
 
-给原始操作一个安全的签名（引用、集合、指针字段私有的结构体），它的调用者就不用写 `unsafe`。
+给原始操作一个安全的签名（引用、集合、指针字段私有的结构体），它的调用方就不用写 `unsafe`。
 
 三条规则让这些标记保持可信：
 
 - 包着非原始操作的 `unsafe(...)` 是错误（E1002）。泛型函数体中的不作判断，因为一个实例可能需要它，另一个不需要。
-- 为暴露裸指针的类型写的 trait `impl` 不能含有 `unsafe(...)`（E1003）。泛型调用者通过 trait 到达这个方法，那里没有
+- 为暴露裸指针的类型写的 trait `impl` 不能含有 `unsafe(...)`（E1003）。泛型调用方通过 trait 到达这个方法，那里没有
   任何东西能提醒它。请把指针字段设为私有，或写成固有方法。
 - 这些规则在依赖中同样成立。含有未标记原始操作的包会在你的构建中报 E1001，消息会指出是哪个包。请换用修好的版本，或
   使用本地副本（`yo.toml` 中的 `{ path = "..." }`）。
@@ -151,15 +151,15 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 
 ### 哪些签名会暴露指针
 
-如果调用者能从一个类型中取得裸指针，这个类型就暴露了裸指针：`*T` 本身；载荷中含有它的 `Option`、元组、数组或枚举；
+如果调用方能从一个类型中取得裸指针，这个类型就暴露了裸指针：`*T` 本身；载荷中含有它的 `Option`、元组、数组或枚举；
 以及含有这样的字段、且字段名不以 `_` 开头的结构体。指针字段全部私有的结构体不暴露任何东西，因为只有它自己的模块能把
 指针放进去。`ArrayList(T)` 和 `Allocator` 正因如此可以出现在任何签名中。类型为类型参数 `T` 的参数不暴露任何东西，
 不论 `T` 变成什么。
 
 ### 原地销毁一个值：`drop_in_place`
 
-`drop_in_place(p)` 把 `p` 处的值 drop 掉，而不移出它：它的 `Drop` 会运行，它拥有的一切都被释放。之后这个位置上是无效的
-字节。请在那里写入新值或释放它，不要读取，也不要再次 drop：
+`drop_in_place(p)` 丢弃 `p` 处的值，而不移出它：它的 `Drop` 会运行，它拥有的一切都被释放。之后这个槽位里是无效的
+字节。请在那里写入新值，或释放这个槽位；不要读取它，也不要再次丢弃：
 
 ```yo
 { free } :: import("std/libc/stdlib");
@@ -197,7 +197,7 @@ main :: (fn() -> unit)({
   c := Counter(_n : UnsafeCell.new(i32(0)));
   c.bump();
   c.bump();
-  assert(c.count() == i32(2), "两次写入都到达了 `c`");
+  assert(c.count() == i32(2), "both writes reached `c`");
 });
 export(main);
 ```
@@ -215,9 +215,9 @@ export(main);
   或释放。公开的指针字段，或谁都能写的全局值，都是不写 `unsafe` 的代码也能改变的状态。
 - **`&T` 还在使用时，没有人写入它所指的位置**，`UnsafeCell` 的内部除外。`&mut T` 还在使用时，它是到达那个位置的唯一
   途径。
-- **每个值只被 drop 一次。** 通过指针按位复制会产生第二个所有者，除非遗忘第一个。
+- **每个值只被丢弃一次。** 通过指针按位复制会产生第二个所有者，除非遗忘第一个。
 - **你告诉 C 函数的都是真的**：参数类型、长度、由谁释放什么，以及 C 不会留着指向某个值的指针，而这个值之后又被 Yo 移动或
-  drop（[FFI.md](./FFI.md)）。
+  丢弃（[FFI.md](./FFI.md)）。
 
 编译器会用到第三条承诺。它把较小的 `&T` 作为值的副本传递，所以下面的结果取决于 `P` 的大小。这是程序的 bug，
 `yo check --report` 标为 `proved` 的契约在这个程序中也可能不成立：
@@ -266,7 +266,7 @@ impl(
 ```
 
 如果类型必须持有指向别人存储的指针，又说不出所有者是谁，还有两种办法：每次使用时检查代数编号；或者只能由接受裸指针的
-函数构造，由调用者的 `unsafe(...)` 作出承诺。
+函数构造，由调用方的 `unsafe(...)` 作出承诺。
 
 ### 显式分配器
 
@@ -274,7 +274,7 @@ impl(
 
 - **分配器比它的内存块和由它得到的每个 `Allocator` 值活得更久**，而且在使用期间它的状态不移动。`Allocator.from(&STATE)`
   只接受模块级的状态，所以不会出错。对 `unsafe(Allocator.from_raw(p))` 则没有任何检查。std 自己那些基于缓冲区的分配器，如果在
-  还有存活的块时被 drop，会 panic。
+  还有存活的块时被丢弃，会 panic。
 - **`Allocator.alloc` 得到的块是裸指针。** `Allocator.free(ptr, size, align)` 需要分配时所用的大小和对齐。
 
 `Io.from_raw(ctx, vtable)` 是建立在你自己的执行器之上的 `Io`，它对 `ctx` 有同样的要求。
@@ -365,7 +365,7 @@ error: the unsafe functions of 1 module(s) rose above the unsafe baseline:
 在有 AddressSanitizer 的平台上，`yo test` 在它之下运行每个测试，并让泄漏的测试失败。`yo test --allocator debug` 在所有平台上
 都可用。它让每个测试程序运行在一个会跟踪自己堆的分配器上，并能发现：
 
-- **双重释放，或释放不是它分配的指针。** 程序中止，消息是
+- **重复释放，或释放不是它分配的指针。** 程序中止，消息是
   `debug allocator: double free: free of block #N (S bytes), already freed`，或给出这个指针。
 - **通过悬垂指针写入。** 已释放的块会填上固定的字节，并保留一段时间（最多 64 MiB）。其中的改变在块被放行时或退出时报告：
   `block #N (S bytes) was written after it was freed (first changed byte at offset K)`。
@@ -381,7 +381,7 @@ error: the unsafe functions of 1 module(s) rose above the unsafe baseline:
 
 程序可以把 `Debug` 声明为全局分配器来检查自己的堆
 （[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md#进程堆global_allocator)）。那是一个更轻的分配器，没有表，也不保留已释放的块。
-它凭每个块旁边的校验字发现大多数双重释放和外来指针，退出时的报告从不改变退出状态。
+它凭每个块旁边的校验字发现大多数重复释放和外来指针，退出时的报告从不改变退出状态。
 
 ## 这个模型不保证什么
 

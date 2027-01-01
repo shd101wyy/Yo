@@ -19,7 +19,7 @@ Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全
 
 ## 特性
 
-- [所有权与借用](./OWNERSHIP_AND_BORROWING.md) —— 默认是值：一个所有者，最后一次使用时移动，拷贝要显式写 `.clone()`；`&T`/`&mut T` 引用的类型带有它的来源，像 Rust 的借用检查器一样在编译期检查；共享用 `Rc`/`Arc` 显式表达。
+- [所有权与借用](./OWNERSHIP_AND_BORROWING.md) —— 默认是值：一个所有者，最后一次使用时移动，复制要显式写 `.clone()`；`&T`/`&mut T` 引用的类型带有它的来源，像 Rust 的借用检查器一样在编译期检查；共享用 `Rc`/`Arc` 显式表达。
 - [默认内存安全](./MEMORY_SAFETY.md) —— 对裸指针的每次使用、C 调用和内联汇编都写在 `unsafe(...)` 里；`yo unsafe-report` 列出 unsafe 表面。
 - [显式分配器](./EXPLICIT_ALLOCATORS.md) —— 默认使用全局分配器，也可以在创建处传一个参数指定。
 - [形式化验证](./FORMAL_VERIFICATION.md) —— `requires`/`ensures` 契约，在运行时检查；`--report` 显示哪些已被证明；无法运行的子句计为 `unchecked`。
@@ -29,8 +29,8 @@ Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全
 - [编译期求值](./CTFE.md) —— 类型是一等值，带 `comptime` 参数的函数在编译器中运行。
 - [显式能力](./CAPABILITIES.md) —— 签名写明函数需要什么：I/O 是 `io : Io` 参数，指定的分配器是一个实参，失败是 `Result`；`yo effects` 会列出它们，而[每个函数都能做的事](./CAPABILITIES.md#每个函数都能做的事)是一张封闭的清单。
 - [async/await](./ASYNC_AWAIT.md) —— 编译器基于 `Io` 做的变换，运行在单线程事件循环上。
-- [生成器与协程](./GENERATORS.md) —— 一次给出一个值、并从停下处继续的函数。
-- [并行](./PARALLELISM.md) —— 线程与自有工作线程的线程池，每个线程一个事件循环，与 async 相互独立。
+- [生成器与协程](./GENERATORS.md) —— 每次给出一个值、再从停下处继续的函数。
+- [并行](./PARALLELISM.md) —— 线程，以及拥有自己工作线程的线程池，每个线程一个事件循环，与 async 相互独立。
 - [C 互操作](./FFI.md) —— `c_include(...)` 与 `extern(...)` 绑定 C 头文件和符号。
 - [每件事只有一种写法](./GRAMMAR.md) —— 没有运算符优先级，没有函数重载，没有宏。
 - [两个后端，一套工具链](./INSTALL.md#c-工具链) —— 在 Linux、macOS 和 Windows 上使用 LLVM；面向 [WebAssembly](./WASM.md) 或由你指定时使用 C。Yo 自带 clang 和链接器，也能为其他 Linux 和 Windows 机器构建。
@@ -100,7 +100,7 @@ export(main);
 ## 文档
 
 - [一页学会 Yo](../../pack/context.md)（英文）：整个语言加可运行的示例，为智能体和熟悉 Rust/C++ 的程序员而写；`yo context` 打印与所安装版本一致的那一份
-- [手册](./INDEX.md)：按主题列出每一页，以及哪个工具回答什么
+- [手册](./INDEX.md)：按主题列出每一页，并说明哪类问题该用哪个工具
 - [标准库参考](https://shd101wyy.github.io/Yo/std)
 - 用 `.yo-version` [固定版本](./VERSION_MANAGEMENT.md)
 - 编辑器：[LSP 配置](./LSP.md)；Vim/Neovim 语法文件见 [vscode-extension/syntaxes](../../vscode-extension/syntaxes/README.md)
@@ -114,4 +114,4 @@ export(main);
 
 ## 许可证
 
-[Apache License 2.0 with LLVM Exceptions](../../LICENSE.md)。其中他人作品的声明见 [THIRD-PARTY-NOTICES.txt](../../THIRD-PARTY-NOTICES.txt)。
+[Apache License 2.0 with LLVM Exceptions](../../LICENSE.md)。其中所含第三方作品的声明见 [THIRD-PARTY-NOTICES.txt](../../THIRD-PARTY-NOTICES.txt)。

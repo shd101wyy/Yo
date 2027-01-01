@@ -2,18 +2,18 @@
 
 本页讲 Yo 的字符串：`String`、`str` 与 `comptime_str` 这几种类型，如何索引、读取和写入它们，以及模板字符串和它的格式说明符。
 
-Yo 的字符串是 UTF-8 编码的，**每一个字符串索引都是字节偏移**，与 Rust 和 Go 相同。这对所有字符串类型都成立，无论运行期还是编译期：
+Yo 的字符串是 UTF-8 编码的，**每一个字符串索引都是字节偏移**，与 Rust 和 Go 相同。这对所有字符串类型都成立，无论运行时还是编译期：
 
 | 类型 | `len()` | 切片 | 元素访问 |
 | --- | --- | --- | --- |
-| `String`（`std/string`） | 字节数，O(1) | `&s(a..b)` —— 借用 `s` 的 `&str`；`substring(a, b)` —— 独立的拷贝 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
+| `String`（`std/string`） | 字节数，O(1) | `&s(a..b)` —— 借用 `s` 的 `&str`；`substring(a, b)` —— 独立的副本 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
 | `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `as_bytes()(i)` → `u8`（越界即中止） |
 | `StringBuilder`（`std/string`） | 字节数 | — | — |
 | `comptime_str`（编译期） | 字节数 | `slice(a, b)` / `s(a..b)` —— 字节 | `s(i)` → 单 rune 的 `comptime_str` |
 
 ## 唯一的规则
 
-字符串索引命名的是一个**字节**，并且字符串方法接受或返回的每个索引都必须落在
+字符串索引指向的是一个**字节**，并且字符串方法接受或返回的每个索引都必须落在
 **UTF-8 字符边界**上（某个 rune 的首字节，或 `len()`）。ASCII 文本不受影响
 —— 它的每个字节都是边界。
 
@@ -26,7 +26,7 @@ s.len(); // usize(10) —— 字节数，O(1)
 s.chars().count(); // usize(4)  —— rune 数量，O(n)
 s.substring(usize(3), usize(6)); // "中" —— 字节区间 [3, 6)
 s.find("中"); // .Some(usize(3)) —— 字节偏移，
-//   可直接回喂给 substring
+//   可直接传回 substring
 ```
 
 `find`、`rfind`、区间 `s(a..b)` / `s(a..=b)`，以及
@@ -37,14 +37,14 @@ s.find("中"); // .Some(usize(3)) —— 字节偏移，
 
 适用于 `substring(a, b)` 和区间 `s(a..b)`：
 
-- **越界会被钳制（CLAMP）。** 超过 `len()` 的端点被拉回到 `len()`，
+- **越界会被截断（CLAMP）。** 超过 `len()` 的端点被拉回到 `len()`，
   `start >= end` 得到空字符串。
-- **非边界索引会 PANIC。** 落在 rune 内部的端点是程序员错误 —— 一个来自错误
-  基准的字节偏移 —— 而不是范围问题；迁就它会交出非法的 UTF-8。
+- **非边界索引会 PANIC。** 落在 rune 内部的端点是编程错误（字节偏移
+  取自错误的基准），而不是越界；照办会交出非法的 UTF-8。
 - **`try_substring(a, b)`** 是不 panic 的形式：对 `a > b`、`b > len()` 或
   rune 内部的端点返回 `.None`（对应 Rust 的 `s.get(a..b)`）。
-- **`floor_char_boundary(i)` / `ceil_char_boundary(i)`** 把任意字节偏移向
-  前/向后吸附到边界上（钳制到 `len()`），供做字节运算的调用者使用。
+- **`floor_char_boundary(i)` / `ceil_char_boundary(i)`** 分别把任意字节偏移
+  向左、向右移到最近的边界上（不超过 `len()`），供做字节运算的调用方使用。
 - **`is_char_boundary(i)`** 直接回答这个问题：`0` 和 `len()` 永远是边界；
   超出末尾的索引永远不是。
 
@@ -52,11 +52,11 @@ s.find("中"); // .Some(usize(3)) —— 字节偏移，
 s := String.from("aé中𝄞");
 s.substring(usize(1), usize(2)); // PANIC —— 字节 2 在 é 内部
 s.try_substring(usize(1), usize(2)); // .None —— 同一区间，礼貌地拒绝
-s.floor_char_boundary(usize(2)); // usize(1) —— 吸附回 é 的起点
-s.substring(usize(0), usize(99)); // "aé中𝄞" —— 越界钳制
+s.floor_char_boundary(usize(2)); // usize(1) —— 退回到 é 的起点
+s.substring(usize(0), usize(99)); // "aé中𝄞" —— 越界被截断
 ```
 
-`at(i)` 解码**从**字节 `i` 开始的 rune，对字节偏移无法命名 rune 的三种情况
+`at(i)` 解码**从**字节 `i` 开始的 rune，字节偏移不指向任何 rune 的三种情况
 返回 `.None`：达到或超过 `len()`、落在续延字节上、或字节无法解码。因此
 `while(i < s.len())` 里逐字节调用 `at(i)` 会经过续延字节 —— 遍历 rune 请改用
 `chars()` / `char_indices()`。
@@ -64,27 +64,27 @@ s.substring(usize(0), usize(99)); // "aé中𝄞" —— 越界钳制
 ## 搜索方法
 
 `find` / `rfind` / `contains` / `starts_with` / `ends_with` 接受一个模式，
-即 `&str`、`&String` 或 `&rune`，并且从不 panic。它们不检查位置参数是否落在边界上：UTF-8 是自同步编码，合法 UTF-8 的 needle 不可能从
+即 `&str`、`&String` 或 `&rune`，并且从不 panic。它们不检查位置参数是否落在边界上：UTF-8 是自同步编码，合法 UTF-8 的模式串不可能从
 续延字节处开始匹配。落在 rune 中间的 `from_index` / `position` 无法凭空制造
-命中，只会得到 `false` / `.None`。对非空 needle，这些方法返回的每个索引都是
+命中，只会得到 `false` / `.None`。对非空的模式串，这些方法返回的每个索引都是
 rune 边界。
 
-**空 needle 是例外：**
+**空模式串是例外：**
 
 - `find("", i)` **原样返回 `.Some(i)`，不做任何校验** —— 包括落在 rune
-  内部的 `i` 和超过 `len()` 的 `i`。（JavaScript 的 `indexOf("")` 会钳制到
-  长度；这里不钳制。）
-- `rfind("", i)` 无视 `i`，一律返回 `len()`（Rust `rfind("")` 的
-  形状），因此这是结果可能超过调用者所给上限的唯一情形。
+  内部的 `i` 和超过 `len()` 的 `i`。（JavaScript 的 `indexOf("")` 会截断到
+  长度；这里不会。）
+- `rfind("", i)` 无视 `i`，一律返回 `len()`（与 Rust 的
+  `rfind("")` 相同），因此这是结果可能超过调用方所给上限的唯一情形。
 
-超出末尾的偏移在下游是无害的，因为 `substring` 会钳制；但 rune 中间的偏移会
-让 `substring` panic。既把搜索结果直接回喂给切片、又可能拿到空 needle 的调用
-者，应该改走 `try_substring`，或先用 `floor_char_boundary` 吸附。
+超出末尾的偏移在后续使用中无害，因为 `substring` 会截断；但 rune 中间的偏移会
+让 `substring` panic。调用方如果既把搜索结果直接传回切片、又可能拿到空模式串，
+就应该改用 `try_substring`，或先用 `floor_char_boundary` 移到边界上。
 
 ## rune 操作：用迭代器，而不是字符索引
 
-API 中没有按字符索引的切片。rune 操作由 `chars()` / `char_indices()` 与迭代
-器方法组合完成：
+API 中没有按字符索引的切片。rune 操作由 `chars()` / `char_indices()` 与
+迭代器方法组合完成：
 
 ```yo
 s := String.from("aé中𝄞");
@@ -114,10 +114,10 @@ first := s.chars().next(); // Option(rune)
 
 `byte_at(i)` 返回偏移 `i` 处的**字节**（`u8`）—— 对 UTF-8 缓冲区的字节级访问，
 不要求 rune 边界 —— 并要求 `i < s.len()`。`get_byte(i)` 是带检查的形式：越界返回 `.None`
-（对应 Rust 的 `s.as_bytes().get(i)`）。两者都就地读取字符串。解码用 `at(i)`。
+（对应 Rust 的 `s.as_bytes().get(i)`）。两者都原地读取字符串。解码用 `at(i)`。
 
 `s(i)` 读取同一个字节：`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现
-`IndexMut`。`s(i) = b` 是编译错误：按字节写入可能留下非法的 UTF-8。区间 `s(a..b)` 是覆盖这些字节的 `str` 位置，而不是拷贝（[`String` 作为 `str`](#string-作为-str)）。
+`IndexMut`。`s(i) = b` 是编译错误：按字节写入可能留下非法的 UTF-8。区间 `s(a..b)` 是覆盖这些字节的 `str` 位置，而不是副本（[`String` 作为 `str`](#string-作为-str)）。
 
 ```yo
 { String } :: import("std/string");
@@ -132,7 +132,7 @@ s.substring(usize(1), usize(3)); // "é" —— 一个新的 String
 
 `str` 是**非定长**（unsized）的 UTF-8 字节序列，与 `[u8]`
 一样只能放在指针之后：`&str` 是胖引用（字节的地址与长度，两个字，按值复制）。字符串字面量的类型是
-`&(str, static)`，即指向静态字节的引用，因此它能填入任何 `&str` 位置。
+`&(str, static)`，即指向静态字节的引用，因此它能填入任何 `&str` 槽位。
 
 ```yo
 count :: (fn(s : &str) -> usize)(s.len());
@@ -147,7 +147,7 @@ export(main);
 `&str` 参数接收其实参所指向的 `str`，就像 `(x : &T)` 接收一个 `T`：字面量、`&str`
 绑定或字段、`impl(str, ...)` 方法的接收者都可以直接传入。闭包按值捕获 `&str` 绑定（`{ s }`）时捕获的是该引用。
 
-`str` 没有值写法。在持有值的位置（按值参数、返回值、带类型的局部变量、结构体字段、数组元素、类型实参如
+`str` 没有按值的写法。在持有值的位置（按值参数、返回值、带类型的局部变量、结构体字段、数组元素、类型实参如
 `ArrayList(str)`）写出的 `str` 是错误 E0619。读取字符串的参数写 `&str`；保存字符串字面量的返回值、字段或集合元素
 要写明这一点：`&(str, static)`，即静态字节的视图。
 
@@ -164,7 +164,7 @@ export(main);
 ```
 
 `str` 的区间是覆盖同一段字节的 `str` 位置，因此 `&s(a..b)` 是带有 `s` 的来源的 `&str`：字面量的区间是
-`&(str, static)`，借来的 `&str` 的区间借用 `s` 所借用的东西。边界是字节偏移；超过 `len()` 的终点被截到
+`&(str, static)`，借来的 `&str` 的区间借用 `s` 所借用的东西。边界是字节偏移；超过 `len()` 的终点被截断到
 `len()`，起点超过终点时得到空字符串。
 
 ```yo
@@ -182,9 +182,9 @@ export(main);
 
 ## `String` 作为 `str`
 
-`String` 不经拷贝就能把自己的字节作为 `&str` 借出：`s.as_str()`、`&s.*`（`String` 实现了
+`String` 不经复制就能把自己的字节作为 `&str` 借出：`s.as_str()`、`&s.*`（`String` 实现了
 `Target : str` 的 `Deref`），以及区间 `&s(a..b)` / `&s(a..=b)`。`s.*.m()` 在这些字节上调用 `str` 的方法。
-区间遵循上面的边界策略：超过 `len()` 的终点被截到 `len()`，落在 rune 内部的端点会 panic。
+区间遵循上面的边界策略：超过 `len()` 的终点被截断到 `len()`，落在 rune 内部的端点会 panic。
 
 在参数处，`&String` 不会被转换为 `&str`：`takes` 接受 `&str` 时，`takes(&s)` 是 E0601，它的修复写成
 `takes(s.as_str())`（`yo fix` 会应用它；`&String` 类型的值 `r` 同样变成 `r.as_str()`）。
@@ -209,8 +209,8 @@ std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、
 
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
-带类型标注的局部变量或集合元素都会拒绝它（字符串是局部变量时为 E0912，是形参传入时为 E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
-或 `String.from(v)` 把它拷贝出来。
+带类型标注的局部变量或集合元素都会拒绝它（字符串是局部变量时为 E0912，是作为参数传入时为 E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
+或 `String.from(v)` 把它复制出来。
 
 ```yo
 { String } :: import("std/string");
@@ -300,7 +300,7 @@ s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
 ```
 
 修改方法 `push_str`、`push_byte`、`push`、`reserve`、`clear`、`truncate`、`insert_str`、
-`insert`、`remove` 和 `pop` 接受 `self : &mut Self` 并就地写入。要用许多片段拼出一个字符串，
+`insert`、`remove` 和 `pop` 接受 `self : &mut Self` 并原地写入。要用许多片段拼出一个字符串，
 请使用 `StringBuilder`：它是拥有自己字节缓冲区的值，`into_string()` 把缓冲区直接交还为
 `String`，不新分配。
 
@@ -308,16 +308,16 @@ s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
 其帮助信息会给出 `s.clone()`；`clone()` 把字节复制（O(n)）到一个独立的新字符串。字符串是
 `Send` 与 `Sync` 的，因此可以移入 `Thread(...).spawn`，也可以经由 `Channel(String)` 传递。
 
-写入落在被写的位置上：
+写到哪里，就改变哪里：
 
 - **`&T` 参数** `fn(out : &String)` 借用调用方的值。写入它
-  （`out.push_str("!")`，或把它传给 `&mut T` 形参）是 E0908。要修改调用方的字符串，
+  （`out.push_str("!")`，或把它传给 `&mut T` 参数）是 E0908。要修改调用方的字符串，
   请接受 `out : &mut String`；要产生新字符串，就克隆它，或按值接受 `out : String`
   并重新绑定（`mut(t) := out;`），然后返回结果。
 - **`for` 或 `match` 的绑定**同样是借用：`for(&xs, s => s.push_str("!"))` 是
-  E0908。`for(&mut xs, s => s.push_str("!"))` 会就地写入每个元素，
+  E0908。`for(&mut xs, s => s.push_str("!"))` 会原地写入每个元素，
   `xs(i).push_str("!")` 也一样。
-- **结构体字段**通过它的位置写入：在 `p : &mut T` 形参或 `mut(p)` 局部变量上写
+- **结构体字段**通过它的位置写入：在 `p : &mut T` 参数或 `mut(p)` 局部变量上写
   `p.name.push_str("!")`。
 
 ```yo
@@ -357,7 +357,7 @@ main :: (fn() -> unit)({
   names.push(String.new());
   names.push(String.from("n"));
   for(&mut names, s => {
-    s.push_str("!"); // 就地写入元素
+    s.push_str("!"); // 原地写入元素
   });
   println(`"${names(usize(0))}" "${names(usize(1))}"`); // "!" "n!"
 });
@@ -366,7 +366,7 @@ export(main);
 
 ## `String` 的字节
 
-`String` 之外的任何东西都不能写它的缓冲区，所以字节列表只会被复制或移动，不会出借：
+`String` 之外的任何东西都不能写它的缓冲区，所以字节列表只会被复制或移动，从不借出：
 
 | 方法 | 结果 |
 | --- | --- |
@@ -400,7 +400,7 @@ std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-
 
 ```yo
 s :: "aé中𝄞";
-comptime_assert(s.len() == 10); // 字节数，与运行期 len() 一致
+comptime_assert(s.len() == 10); // 字节数，与运行时 len() 一致
 comptime_assert(s.slice(3, 6) == "中"); // 字节偏移，与 substring 一致
 comptime_assert(s(1) == "é"); // 从字节 1 开始的那个 rune
 comptime_assert(s(3 .. 6) == "中"); // 字节区间
@@ -410,19 +410,19 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
 
 - **rune 中间的偏移是编译错误**，不是 panic —— 对上面的字符串，编译器会拒绝
   `s(2)`（"not on a UTF-8 character boundary"）而不是中止进程。越界索引同样
-  是编译错误；`slice` 对越界钳制。
+  是编译错误；`slice` 对越界截断。
 - **`s(i)` 产出的是单 rune 的 `comptime_str`，不是字节。** 编译期字符串是
-  文本，不是字节缓冲区，所以编译期 `s(i)` 对应运行期的 `at(i)`（从字节 `i`
-  开始的 rune），而不是运行期的 `s(i)` 或 `byte_at(i)` 所读取的 `u8`。这个结果类型上的
+  文本，不是字节缓冲区，所以编译期 `s(i)` 对应运行时的 `at(i)`（从字节 `i`
+  开始的 rune），而不是运行时的 `s(i)` 或 `byte_at(i)` 所读取的 `u8`。这个结果类型上的
   差异是有意的。
 
 ## 实用规则
 
 - 字节循环用 `len()` 做上界、用 `byte_at(i)` 读取：两者都以字节计。
-- `find` 返回什么就直接喂回 `substring`（空 needle 除外 —— 见上文）。
-- 永远不要在字节上做"索引 + 1 个 rune"这类算术；用 `char_indices()` 或
+- `find` 返回什么就直接传回 `substring`（空模式串除外 —— 见上文）。
+- 永远不要在字节上做“索引 + 1 个 rune”这类算术；用 `char_indices()` 或
   `ceil_char_boundary`。
-- 想表达"有多少个字符"时，写 `s.chars().count()`；想表达"缓冲区多大"时，写
+- 想表达“有多少个字符”时，写 `s.chars().count()`；想表达“缓冲区多大”时，写
   `s.len()`。
 - `Content-Length` 这类协议字段数的是字节，这正是 `len()` 返回的值。
 
@@ -470,7 +470,7 @@ impl(
 
 `Debug` 是与之并列的结构化通道：`derive(T, Debug)` 通过 `debug_fmt` 写出 `T(field1, field2)`，`debug_string()` 返回这段文本。
 
-句柄以它的载荷渲染：`Box(T)`、`Rc(T)` 和 `Arc(T)` 在 `T : ?Sized` 之上实现 `Display` 和 `Debug`，所以 `${err}` 和 `println(&err)` 打印 `err : Box(Dyn(Error))` 的消息，`${b:?}` 写出 `b` 所持有值的结构化表示，`where(T <: Display)` 函数也可以接受句柄（[TRAITS.md](./TRAITS.md#解引用)）。
+打印句柄就是打印它的载荷：`Box(T)`、`Rc(T)` 和 `Arc(T)` 在 `T : ?Sized` 之上实现 `Display` 和 `Debug`，所以 `${err}` 和 `println(&err)` 打印 `err : Box(Dyn(Error))` 的消息，`${b:?}` 写出 `b` 所持有值的结构化表示，`where(T <: Display)` 函数也可以接受句柄（[TRAITS.md](./TRAITS.md#解引用)）。
 
 ```yo
 r := Rc.new(String.from("yo"));
@@ -486,11 +486,11 @@ r := Rc.new(String.from("yo"));
 { String } :: import("std/string");
 { assert } :: import("std/assert");
 
-test("模板中的行尾", {
+test("line ends in a template", {
   text := `one
 two`;
-  assert(text.len() == usize(7), "两行之间是一个 LF");
-  assert(`a\r\nb`.len() == usize(4), "有意写出的 CR LF");
+  assert(text.len() == usize(7), "one LF between the lines");
+  assert(`a\r\nb`.len() == usize(4), "a CR LF on purpose");
 });
 ```
 
@@ -539,11 +539,11 @@ impl(Point, Display(fmt : ((self, f) -> f.write(&`(${self.x}, ${self.y})`))));
 `[${Point(x : i32(1), y : i32(2)):>8}]` // "[  (1, 2)]"
 ```
 
-`fmt` 也可以用 `f.spec()` 自行读取说明符，并用 `f.pad(s)`（先截断，再按宽度补齐，默认左对齐）或 `f.pad_numeric(sign, prefix, digits)`（默认右对齐；`0` 在前缀与数字之间补零）在其下写出。两者都会消耗说明符，因此它不会再作用于整体。`x.fmt(f)` 把当前说明符传给 `x`；`f.write(&x)` 在空说明符下写出 `x`。
+`fmt` 也可以用 `f.spec()` 自行读取说明符，并用 `f.pad(s)`（先截断，再按宽度补齐，默认左对齐）或 `f.pad_numeric(sign, prefix, digits)`（默认右对齐；`0` 在前缀与数字之间补零）按说明符写出。两者都会消耗说明符，因此它不会再作用于整体。`x.fmt(f)` 把当前说明符传给 `x`；`f.write(&x)` 在空说明符下写出 `x`。
 
 `${x:?}` 写出 `x` 的 `Debug` 表示，`?` 之前的说明符作用于它（`${p:>20?}`）。运行时计算出的说明符直接通过 formatter 使用：`fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`。
 
-字面量说明符在编译期检查：不是上面文法的一个完整实例的说明符是错误（`E0931`），报错位置就在说明符处，并指出第一个不符合的字符以及那里期望的内容。运行时计算出的说明符不做检查——`spec_begin` 把它交给 `FormatSpec.parse`，后者保持完全，因此计算出的说明符中的笔误会降级而不是中止。
+字面量说明符在编译期检查：不是上面文法的一个完整实例的说明符是错误（`E0931`），报错位置就在说明符处，并指出第一个不符合的字符以及那里期望的内容。运行时计算出的说明符不做检查——`spec_begin` 把它交给 `FormatSpec.parse`，后者对任何输入都给出结果，因此计算出的说明符中的笔误只会使输出走样，不会中止程序。
 
 说明符与表达式之间以冒号分隔，且**冒号前不能有空格**。带空格的冒号不会被拆分，因此插值中
 普通的冒号对保持原义；位于调用参数或字符串字面量内部的冒号——如 `${parts.join(":")}`
