@@ -80,6 +80,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 - An associated type has no default: each `impl` gives its own.
 - A constant's default is one value for every type, so it does not name `Self`. A function's may.
+- A constant of a generic `impl` may read the parameters of the `impl`, and each type has its own value: `LIMIT : size_of(T)` in `impl(generic(T : Type), Shelf(T), …)`.
 - A constant that no `impl` may change is no member. Define it with `::` beside the trait.
 
 A member that is written another way, `LIMIT := usize(8)` or `Item ?= i32`, is error E0646.

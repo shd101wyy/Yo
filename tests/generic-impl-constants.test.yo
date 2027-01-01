@@ -1,0 +1,73 @@
+//! A constant of a generic impl that reads the impl's parameters has the value of each instance
+//! (issues/fixed/2027-01-01-a-constant-of-a-generic-impl-that-reads-its-parameter-has-no-value.md).
+{ assert } :: import("std/assert");
+
+Sized_by :: trait(SIZE : usize);
+
+Pack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+
+impl(generic(T : Type), Pack(T), Sized_by(SIZE : size_of(T)));
+
+impl(i32, Sized_by(SIZE : usize(5)));
+
+size_through :: (fn(generic(X : Type), _x : &X, where(X <: Sized_by)) -> usize)(X.SIZE);
+
+test("the constant is a compile-time value", {
+  comptime_assert(Pack(u8).SIZE == usize(1));
+  comptime_assert(Pack(u64).SIZE == usize(8));
+  comptime_expect_error(comptime_assert(Pack(u8).SIZE == usize(8)), "comptime_assert");
+});
+
+test("each instance has its own", {
+  assert((Pack(u8).SIZE == usize(1)) && (Pack(u64).SIZE == usize(8)), "read from the type");
+  assert(size_through(&Pack(u16)(value : u16(1))) == usize(2), "through a bound");
+  assert(size_through(&Pack(u32)(value : u32(1))) == usize(4), "through a bound, another");
+});
+
+/// Reads the constant of the parameter's own type.
+Around :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+
+impl(generic(T : Type), where(T <: Sized_by), Around(T), Sized_by(SIZE : (T.SIZE + usize(1))));
+
+test("over a constant of the parameter", {
+  assert(Around(i32).SIZE == usize(6), "one");
+  assert(Around(Around(Pack(u8))).SIZE == usize(3), "two");
+  bytes := Array(u8, Around(i32).SIZE).fill(u8(1));
+  assert(bytes.len() == usize(6), "the length of an array");
+});
+
+Row :: (fn(comptime(N) : usize) -> comptime(Type))(struct(cells : Array(u8, N)));
+
+impl(generic(N : usize), Row(N), Sized_by(SIZE : (N * usize(2))));
+
+impl(generic(N : usize), Row(N), WIDTH : N);
+
+test("over a number", {
+  comptime_assert(Row(usize(3)).SIZE == usize(6));
+  assert((Row(usize(4)).SIZE == usize(8)) && (Row(usize(4)).WIDTH == usize(4)), "at run time");
+});
+
+Wide :: trait(WIDE : bool, says : (fn(self : &Self) -> bool));
+
+impl(generic(T : Type), Pack(T), Wide(WIDE : cond((size_of(T) > usize(4)) => true, true => false), says : (fn(self : &Self) -> bool)(Self.WIDE)));
+
+/// Inherent.
+impl(generic(T : Type), Around(T), TWICE : (size_of(T) * usize(2)));
+
+test("in a member, and without a trait", {
+  assert(Pack(u64)(value : u64(1)).says() && !Pack(u8)(value : u8(1)).says(), "Self");
+  assert((Around(u8).TWICE == usize(2)) && (Around(u32).TWICE == usize(8)), "inherent");
+});
+
+Sizes :: trait(ONE : usize, TWO : usize, both : (fn(self : &Self) -> usize));
+
+impl(generic(T : Type), Around(T), Sizes(ONE : size_of(T), TWO : (Self.ONE * usize(2)), both : (self -> (Self.ONE + Self.TWO))));
+
+impl(generic(T : Type), Pack(T), WIDTH : size_of(T), AREA : (WIDTH * WIDTH), edge : (fn() -> usize)(WIDTH * usize(4)));
+
+test("a constant that reads the one above it", {
+  assert((Around(u8).TWO == usize(2)) && (Around(u32).TWO == usize(8)), "of a trait");
+  assert(Around(i32)(inner : i32(1)).both() == usize(12), "in a member");
+  assert((Pack(u8).AREA == usize(1)) && (Pack(u32).AREA == usize(16)), "by its name alone");
+  assert((Pack(u8).edge() == usize(4)) && (Pack(u32).edge() == usize(16)), "by its name alone, in a member");
+});

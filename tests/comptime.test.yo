@@ -3170,9 +3170,12 @@ test("Test alignof", {
 test("Test comptime Ptr value", {
   // Test 1: Simple address-of and dereference
   {
-    val :: i32(42);
-    p :: unsafe(addr_of(val));
-    comptime_assert(unsafe(p.*) == i32(42));
+    read :: (fn() -> comptime(i32))({
+      val :: i32(42);
+      p :: unsafe(addr_of(val));
+      unsafe(p.*)
+    });
+    comptime_assert(read() == i32(42));
   };
   // Test 2: Pointer assignment
   {
@@ -3186,16 +3189,20 @@ test("Test comptime Ptr value", {
   };
   // Test 3: Multiple derefs
   {
-    val :: i32(5);
-    p1 :: unsafe(addr_of(val));
-    p2 :: unsafe(addr_of(p1));
-    comptime_assert(unsafe(p2.*.*) == i32(5));
+    read :: (fn() -> comptime(i32))({
+      val :: i32(5);
+      p1 :: unsafe(addr_of(val));
+      p2 :: unsafe(addr_of(p1));
+      unsafe(p2.*.*)
+    });
+    comptime_assert(read() == i32(5));
   };
   // Test 4: Another pointer value test
   {
     val :: i32(100);
     p :: unsafe(addr_of(val));
-    comptime_assert(unsafe(p.*) == i32(100));
+    // A body that runs reads no pointer at compile time.
+    comptime_expect_error(comptime_assert(unsafe(p.*) == i32(100)), "is not known at compile time");
   };
   // Test 5: Function that reads through pointer
   {

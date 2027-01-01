@@ -182,6 +182,7 @@
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_specialized_result, origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance, runtime_constant_error } :: import("../utils.yo");
+{ reads_impl_parameter, is_constant_type, constant_by_instance } :: import("./impl-constant.yo");
 { registered_associated_type } :: import("../types/trait-in-env.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
@@ -9740,15 +9741,13 @@ _c2_eval_direct_field :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&mfi);
-      mval := try(_compile_time_member(&mfi.value(), &mname, &mfi.ty(), &mval_expr));
-      m_skips_stamp := _method_ty_skip_stamp(&mfi.ty());
-      (m_to_push : EvalValue) = Rc.new(EvalValueNode.UnitVal);
-      if(m_skips_stamp, {
-        m_to_push = Rc.clone(mval);
-      }, {
-        m_to_push = _stamp_impl_forall_on_method(&mval, &st.forall_names);
-      });
-      pf.result_ty = Option(TypeValue).Some(Rc.clone(mfi.ty()));
+      // The impl's `N : usize` stands for a number, and is held as a type variable.
+      m_ty := match(mfi.value(), .Some(Rc(.TypeVal(Rc(.SomeT({ id }))))) => resolve_some_binder_kind(&id), _ => Option(TypeValue).None).unwrap_or(mfi.ty());
+      // A constant over the impl's parameters is evaluated for each instance.
+      over_parameters := (is_constant_type(&m_ty) && reads_impl_parameter(&mval_expr, &st.forall_names, &st.env));
+      mval := if(over_parameters, try(constant_by_instance(&mval_expr, &m_ty, &st.env, ctx)), try(_compile_time_member(&mfi.value(), &mname, &mfi.ty(), &mval_expr)));
+      m_to_push := if(over_parameters || _method_ty_skip_stamp(&mfi.ty()), Rc.clone(mval), _stamp_impl_forall_on_method(&mval, &st.forall_names));
+      pf.result_ty = Option(TypeValue).Some(Rc.clone(m_ty));
       pf.result_value = Option(EvalValue).Some(Rc.clone(m_to_push));
       // Bind the bare label so later sibling fields can reference it by
       // name — alias fields like ComptimeList's `first : car`
@@ -9768,7 +9767,7 @@ _c2_eval_direct_field :: (
         &mname_tok
       );
       if(st.recv_id != "", {
-        _c2_register_member(&st.*, impl_in_flight_field_phase_a_at(field_at.0, field_at.1), &mname, &mfi.ty(), &m_to_push, String.from(""));
+        _c2_register_member(&st.*, impl_in_flight_field_phase_a_at(field_at.0, field_at.1), &mname, &m_ty, &m_to_push, String.from(""));
       });
     }
   );
@@ -9811,6 +9810,20 @@ _c2_eval_inner_field :: (
     &st.current_trait_ty,
     .Some(unk_tt) => if(g_expected.is_none(), {
       return(.Err(_unknown_member_error(&st.receiver_ty, unk_tt, &g_mname, &ast_expr_token(&g_name_expr))));
+    }),
+    .None => ()
+  );
+  // A constant over the impl's parameters is evaluated for each instance.
+  match(
+    &g_expected,
+    .Some(g_const_ty) => if(is_constant_type(g_const_ty) && reads_impl_parameter(&g_val_expr, &st.forall_names, &st.env), {
+      g_constant := try(constant_by_instance(&g_val_expr, g_const_ty, &st.env, ctx));
+      pf.result_ty = Option(TypeValue).Some(Rc.clone(g_const_ty));
+      pf.result_value = Option(EvalValue).Some(Rc.clone(g_constant));
+      if(st.recv_id != "", {
+        _c2_register_member(st, impl_in_flight_field_phase_a_at(field_at.0, field_at.1), &g_mname, g_const_ty, &g_constant, &match(&st.current_trait_ty, .Some(g_const_tt) => type_id_or_empty(g_const_tt), .None => String.new()));
+      });
+      return(.Ok(()));
     }),
     .None => ()
   );

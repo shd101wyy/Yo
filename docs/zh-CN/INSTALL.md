@@ -61,6 +61,7 @@ $ sudo pacman -S pkgconf
 异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）。
 
 要使用系统的 C 编译器以及它自己的头文件和库，请指明它：`--cc clang`、`--cc gcc` 或 `--cc zig`。
+在 Windows arm64 上请使用 `clang` 或自带的工具链：zig 0.16 在那里会崩溃，也无法为该平台构建未经优化的程序。
 
 使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
 正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
