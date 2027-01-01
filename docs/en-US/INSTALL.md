@@ -70,7 +70,9 @@ Async I/O needs no extra library: the runtime speaks io_uring directly through Y
 
 To compile with a C compiler of the system, with its own headers and libraries,
 name it: `--cc clang` (17 or newer) or `--cc zig`. `gcc` compiles a program through C
-alone: `--backend c --cc gcc` ([C or LLVM IR](#c-or-llvm-ir---backend)).
+alone: `--backend c --cc gcc` ([C or LLVM IR](#c-or-llvm-ir---backend)). On Windows
+arm64, use `clang` or the bundled toolchain: zig 0.16 crashes there, and it cannot
+build an unoptimized program for that platform.
 
 With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
 these versions (the points-to analysis) can make wrong code of a correct program

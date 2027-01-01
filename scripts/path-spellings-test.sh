@@ -11,7 +11,7 @@ set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 export YO_STD="${YO_STD:-$here/std}" YO_OFFLINE=1
-work=$(mktemp -d)
+work=$(cd "$(mktemp -d)" && pwd -P) # on macOS the temporary directory is a link, and `yo fix` names the file by its real path
 trap 'cd /; rm -rf "$work"' EXIT
 mkdir -p "$work/app/src/sub_dir" "$work/lib/src"
 cd "$work/app" || exit 2

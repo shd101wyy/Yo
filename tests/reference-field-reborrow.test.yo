@@ -8,6 +8,7 @@ MutOfRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(&(i32, 
 RefOfRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&(i32, p), p)));
 RefOfMut :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&mut(i32, p), p)));
 MutOfInt :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+RefOfInt :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
 Outer :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(h : MutOfRef(p)));
 Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(&(i32, p), p)));
 KeepMut :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(&(i32, p), p)));
@@ -110,4 +111,37 @@ test("in a generic body at T := &U, and through a &mut U", {
   i := MutOfInt(n)(r : &mut n);
   s := &i.r.*;
   assert(s.* == i32(3), "a &mut U");
+});
+// issues/fixed/2027-01-01-a-mut-reference-is-copied-out-of-a-field-through-a-block.md
+Lent :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(w : &mut(i32, p)));
+test("a &mut reborrow as the value of a typed block, an arm and the(T, e)", {
+  mut(n) := i32(3);
+  mut(h) := MutOfInt(n)(r : &mut n);
+  {
+    (w : &mut(i32, (n, h))) = {
+      _a := i32(1);
+      &mut h.r.*
+    };
+    w.* = i32(4);
+  };
+  {
+    (w : &mut(i32, (n, h))) = if(h.r.* == i32(4), &mut h.r.*, &mut h.r.*);
+    w.* = (w.* + i32(1));
+  };
+  {
+    (w : &mut(i32, (n, h))) = match(h.r.*, 1 => &mut h.r.*, _ => &mut h.r.*);
+    w.* = (w.* + i32(1));
+  };
+  {
+    k := Lent((n, h))(w : h.r);
+    k.w.* = (k.w.* + i32(1));
+  };
+  assert(h.r.* == i32(7), "each reborrow writes the place");
+});
+test("a shared reference is copied out of a field through a block", {
+  a := i32(7);
+  h := RefOfInt(a)(r : &a);
+  (w : &(i32, a)) = { h.r };
+  (v : &(i32, a)) = if(w.* > i32(0), h.r, h.r);
+  assert((w.* + v.* + h.r.*) == i32(21), "three readers");
 });

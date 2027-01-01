@@ -46,9 +46,9 @@ n=0
 for f in "$OUT"/ll2/*_ir*.ll "$OUT"/ll2/*_chunk[0-9]*.c "$OUT"/ll2/*_chunk_headers.c; do
   [ -e "$f" ] || continue
   n=$((n + 1))
-  # A `#line` of a chunk names the file it is written as, which is in another directory.
-  sed 's|/ll2/|/ll/|' "$f" > "$OUT/a"
-  sed 's|/ll3/|/ll/|' "$OUT/ll3/$(basename "$f")" > "$OUT/b"
+  # A `#line` of a chunk names the file it is written as, which is in another directory (Windows: `\\ll2\\`).
+  sed -E 's#[/\\]+ll2[/\\]+#/ll/#' "$f" > "$OUT/a"
+  sed -E 's#[/\\]+ll3[/\\]+#/ll/#' "$OUT/ll3/$(basename "$f")" > "$OUT/b"
   same "$(basename "$f") of stages 2 and 3 (OL6)" "$OUT/a" "$OUT/b"
 done
 [ $n -ge 2 ] || { echo "::error::the build through LLVM left $n files to compare"; red=1; }

@@ -15,6 +15,8 @@ name: LLVM backend
 #   - tsan: the thread corpus under ThreadSanitizer;
 #   - twins: the compiler built through LLVM against the one built through C,
 #     and the fixpoint through LLVM (scripts/backend-twins.sh);
+#   - memory: the most memory of the compiler's own build through each backend
+#     (Windows);
 #   - clangs: std and a quarter of the suite with each clang from the oldest
 #     that is supported, and with zig;
 #   - repeat: the tests with threads, tasks, processes and sockets, many times
@@ -24,9 +26,15 @@ name: LLVM backend
 #   - programs: generated programs, through C and through LLVM, print the same
 #     (scripts/backend-programs.py);
 #   - debug: what gdb, lldb and AddressSanitizer say of a program built with -g
-#     (scripts/check-debug-info.sh);
+#     (scripts/check-debug-info.sh); on Windows it is lldb or cdb and CodeView;
+#   - examples: the example projects of README.md, built and tested through both
+#     backends (scripts/example-projects.sh);
 #   - ledger: what was left to C on each platform, with its reason. A function
 #     that was left makes the run red.
+# `platforms` chooses where: Linux runs a part when a Linux is among them, and
+# each Windows of them runs all of `parts` but `tsan` (LLVM has none for it), as
+# jobs of its own with a compiler made there. macOS runs `suite`, and with it
+# `debug` and `examples`.
 # With `auto` a function that the backend cannot print is made through C and
 # counted, so one run lists all of them. With `llvm` it is an error of its file.
 
@@ -39,20 +47,25 @@ on:
         options: ["auto", "llvm"]
         default: "auto"
       parts:
-        description: "The jobs to run, of: suite internal tsan twins clangs repeat checks programs debug"
+        description: "The jobs to run, of: suite internal cli tsan twins memory clangs repeat checks programs debug examples"
         type: string
-        default: "suite internal tsan twins clangs repeat checks programs debug"
+        default: "suite internal cli tsan twins memory clangs repeat checks programs debug examples"
       platforms:
-        description: "The platforms of the suite, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+        description: "Where they run, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
         type: string
         default: "linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+      files:
+        description: "The test files, or scripts that take the compiler (`*.sh`), of the part `files`, which runs on Windows alone and only when it is asked for"
+        type: string
+        default: ""
       times:
         description: "How often `repeat` runs each test"
         type: string
         default: "200"
 
 concurrency:
-  group: backend-llvm-${{ github.ref }}
+  # Two dispatches of a branch run side by side when they ask for other parts.
+  group: backend-llvm-${{ github.ref }}-${{ inputs.parts }}
   cancel-in-progress: false
 
 env:
@@ -73,16 +86,19 @@ jobs:
       native: ${{ steps.plan.outputs.native }}
       linux: ${{ steps.plan.outputs.linux }}
       musl: ${{ steps.plan.outputs.musl }}
+      chips: ${{ steps.plan.outputs.chips }}
+      windows: ${{ steps.plan.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
         env:
           PLATFORMS: ${{ inputs.platforms }}
-          SUITE: ${{ contains(inputs.parts, 'suite') }}
+          PARTS: ${{ inputs.parts }}
         run: |
           python3 -I - >> "$GITHUB_OUTPUT" <<'P'
           import json, os, re
-          asked = os.environ['PLATFORMS'].replace(',', ' ').split() if os.environ['SUITE'] == 'true' else []
+          platforms, parts = (os.environ[n].replace(',', ' ').split() for n in ('PLATFORMS', 'PARTS'))
+          asked = platforms if 'suite' in parts else []
           TARGETS = {
               'linux-x64-musl': 'x86_64-unknown-linux-musl',
               'macos-arm64': 'aarch64-apple-darwin',
@@ -98,13 +114,39 @@ jobs:
               'windows-arm64': ('windows-11-arm', 4),
           }
           LINUX = {'linux-x64': 'ubuntu-latest', 'linux-arm64': 'ubuntu-24.04-arm'}
-          unknown = [p for p in asked if p not in {**TARGETS, **LINUX}]
+          # The parts that Windows has beside the suite: a job for each of these, on each chip that is asked for.
+          numbered = lambda n: [{'label': str(i)} for i in range(n)]
+          THREADS = 'tests/sync/*.test.yo tests/thread.test.yo tests/thread-pool.test.yo tests/arc.test.yo tests/send-sync.test.yo tests/cross-thread-wake.test.yo tests/spawn-blocking.test.yo tests/parallelism-soundness.test.yo tests/async/mutex-threads.test.yo tests/async/wake-after-main.test.yo tests/async/channel.test.yo'
+          TASKS = 'tests/async/*.test.yo tests/async-*.test.yo tests/coroutines.test.yo tests/generators.test.yo tests/closure-inside-io-async.test.yo tests/match-async-arms.test.yo'
+          IO = 'tests/net/*.test.yo tests/io/*.test.yo tests/process/*.test.yo tests/process.test.yo tests/fs/*.test.yo tests/http/*.test.yo'
+          ON_WINDOWS = {
+              'internal': numbered(12),
+              'cli': numbered(6),
+              'twins': [{'label': 'compilers'}, {'label': 'bundled', 'cc': 'bundled'}],
+              'memory': [{'label': 'peak'}],
+              # zig on x64 alone: LLVM_BACKEND §7.2, item 5. With `bundled` a program is for -gnullvm, what a Windows build is without `--cc`: all of the suite runs with it.
+              'clangs': [{'label': cc, 'cc': cc, 'shard': 1} for cc in ('18.1.8', '22.1.8', '23.1.5', 'zig')]
+                      + [{'label': f'bundled-{i}', 'cc': 'bundled', 'shard': i} for i in range(4)],
+              'repeat': [{'label': f'{name}-O{o}', 'files': files, 'optimize': o} for name, files in (('threads', THREADS), ('tasks', TASKS), ('io', IO)) for o in (0, 2)],
+              'checks': numbered(4),
+              'programs': [{'label': seed} for seed in ('1000', '2000', '3000')] + [{'label': '4000', 'cc': 'bundled'}],
+              'debug': [{'label': 'information'}],
+              'files': [{'label': 'as asked'}],
+              # LLVM's own release: on arm64 Chocolatey's clang is an x64 program, and builds raylib for x64.
+              'examples': [{'label': f'with {build}', 'cc': '22.1.8', 'build': build} for build in ('clang', 'bundled')],
+          }
+          windows = [p for p in platforms if p.startswith('windows') and p in NATIVE and set(ON_WINDOWS) & set(parts)]
+          unknown = [p for p in platforms if p not in {**TARGETS, **LINUX}]
           if unknown:
               raise SystemExit(f'::error::unknown platforms: {unknown}')
           rows = lambda xs: json.dumps({'include': xs or [{'none': True}]})
-          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in asked if p in TARGETS]))
+          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in TARGETS if p in asked + windows]))
           print('native=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p], 'shard': i, 'shards': NATIVE[p][1]} for p in asked if p in NATIVE for i in range(NATIVE[p][1])]))
           print('linux=' + rows([{'platform': p, 'os': LINUX[p], 'shard': i} for p in asked if p in LINUX for i in range(4)]))
+          if windows:
+              chips = [{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p]} for p in windows]
+              print('chips=' + rows(chips))
+              print('windows=' + rows([{**chip, 'part': part, **row} for part, some in ON_WINDOWS.items() if part in parts for row in some for chip in chips if (row.get('cc'), chip['platform']) != ('zig', 'windows-arm64')]))
           print('musl=' + rows([{'shard': i} for p in asked if p == 'linux-x64-musl' for i in range(4)]))
           # test.yml's pin: this workflow has none of its own for a release to raise.
           print('seed=' + re.search(r'^ +SEED_VERSION: (v\S+)', open('.github/workflows/test.yml').read(), re.M)[1])
@@ -347,6 +389,17 @@ jobs:
       - name: lldb and AddressSanitizer
         if: ${{ !cancelled() && !matrix.none && runner.os == 'macOS' && matrix.shard == 0 && contains(inputs.parts, 'debug') }}
         run: bash scripts/check-debug-info.sh ./yo-suite
+      - name: Two Yo libraries in one program
+        if: ${{ !cancelled() && !matrix.none && matrix.shard == 0 }}
+        shell: bash
+        run: |
+          YO=./yo-suite; [ -f yo-suite.exe ] && YO=./yo-suite.exe
+          bash scripts/check-yo-libraries.sh "$YO"
+      - name: The example projects
+        if: ${{ !cancelled() && !matrix.none && runner.os == 'macOS' && matrix.shard == 1 && contains(inputs.parts, 'examples') }}
+        run: |
+          brew install raylib pkg-config
+          bash scripts/example-projects.sh ./yo-suite "$RUNNER_TEMP/examples"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && !matrix.none }}
         with:
@@ -357,7 +410,7 @@ jobs:
   internal:
     name: internal tests, shard ${{ matrix.shard }}/12
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'internal') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'internal') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
@@ -400,10 +453,73 @@ jobs:
           path: logs
           retention-days: 7
 
+  # The CLI cases (test.yml's `cli-cases`). Their goldens are of the default backend, C: a case that
+  # asks for the C itself, or shows how many files it compiled, differs for that.
+  cli:
+    name: CLI cases, shard ${{ matrix.shard }}/4
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'cli') && contains(inputs.platforms, 'linux') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-ubuntu-latest
+      - name: The cases of the shard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_TEST_LEAK_VERDICT: "0"
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; ./yo-stage1 install --locked
+          YO_SELF_BIN="$PWD/yo-stage1" bash scripts/cli-diff-test.sh --shard ${{ matrix.shard }}/4
+
+  # raylib is built from its release: no Ubuntu package has it.
+  examples:
+    name: example projects (${{ matrix.os }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'examples') && contains(inputs.platforms, 'linux') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - name: raylib, OpenSSL headers
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config cmake libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          git clone -q --depth 1 --branch 5.5 https://github.com/raysan5/raylib "$RUNNER_TEMP/raylib"
+          cmake -S "$RUNNER_TEMP/raylib" -B "$RUNNER_TEMP/raylib/out" -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_WAYLAND=OFF
+          cmake --build "$RUNNER_TEMP/raylib/out" -j4
+          sudo cmake --install "$RUNNER_TEMP/raylib/out"; sudo ldconfig
+          echo "PKG_CONFIG_PATH=/usr/local/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Each project through both backends
+        run: |
+          chmod +x yo-stage1
+          bash scripts/example-projects.sh ./yo-stage1 "$RUNNER_TEMP/examples"
+
   tsan:
     name: ThreadSanitizer
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'tsan') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'tsan') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -437,7 +553,7 @@ jobs:
   twins:
     name: twin compilers and the fixpoint (${{ matrix.os }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'twins') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'twins') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
     strategy:
@@ -474,7 +590,7 @@ jobs:
   clangs:
     name: std and a quarter of the suite (${{ matrix.cc }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'clangs') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'clangs') && contains(inputs.platforms, 'linux') }}
     # The newest Ubuntu for which apt.llvm.org has clang 17 to 20.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -527,7 +643,7 @@ jobs:
   repeat:
     name: ${{ inputs.times }} runs (${{ matrix.os }}, ${{ matrix.name }}, -O${{ matrix.optimize }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'repeat') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'repeat') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
@@ -567,7 +683,7 @@ jobs:
   checks:
     name: suite with YO_IR_CHECK, shard ${{ matrix.shard }}/4
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'checks') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'checks') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -598,7 +714,7 @@ jobs:
   programs:
     name: generated programs (${{ matrix.os }}, from seed ${{ matrix.seed }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'programs') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'programs') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -627,7 +743,7 @@ jobs:
   debug:
     name: debug information (${{ matrix.platform }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'debug') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'debug') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -650,9 +766,222 @@ jobs:
           chmod +x yo-stage1
           bash scripts/check-debug-info.sh ./yo-stage1
 
+  # Windows. One compiler for each chip, made from its C, and then a job for each row of the plan's `windows`: a part,
+  # with a number where it is cut in several.
+  windows-compiler:
+    name: The compiler (${{ matrix.platform }})
+    needs: [plan, cross-emit]
+    if: ${{ !cancelled() && needs.cross-emit.result == 'success' && needs.plan.outputs.chips != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.chips) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          name: suite-c-${{ matrix.platform }}
+          path: cross
+      - run: bash scripts/ci-windows-llvm.sh
+      # The command of native.yml's test-native.
+      - name: Compile the compiler natively
+        run: |
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
+            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
+          ./yo-suite.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-suite-${{ matrix.platform }}
+          path: yo-suite.exe
+          retention-days: 3
+          if-no-files-found: error
+
+  windows:
+    name: ${{ matrix.part }} ${{ matrix.label }} (${{ matrix.platform }})
+    needs: [plan, windows-compiler]
+    if: ${{ !cancelled() && needs.windows-compiler.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.windows) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      YO_BACKEND_ASKED: ${{ inputs.backend }}
+      GITHUB_TOKEN: ${{ github.token }}
+      # LLVM has no sanitizer runtime for arm64.
+      SAN: ${{ matrix.platform == 'windows-arm64' && '--disable-sanitize' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-suite-${{ matrix.platform }}
+      - name: Install ${{ matrix.cc || 'LLVM' }}
+        id: llvm
+        run: |
+          bash scripts/ci-windows-llvm.sh ${{ matrix.cc }}
+          echo "YO_STD=$(cygpath -m "$PWD")/std" >> "$GITHUB_ENV"
+          mkdir -p logs
+      # LLVM's lldb loads the Python it was built with, or any one where it asks for `python3.dll` (LLVM 23).
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.part == 'debug' && matrix.platform == 'windows-x64' }}
+        with:
+          python-version: ${{ steps.llvm.outputs.python }}
+          architecture: x64
+      - name: The test files that were asked for
+        if: ${{ matrix.part == 'files' }}
+        env:
+          FILES: ${{ inputs.files }}
+        run: |
+          r=0
+          for f in $FILES; do
+            for b in c llvm; do
+              echo "== $f, $b"
+              case $f in *.sh) YO_BACKEND=$b bash "$f" yo-suite.exe 2>&1 || r=1; continue ;; esac
+              YO_BACKEND=$b ./yo-suite.exe test "$f" --parallel 1 -v --timeout 3600 --c-compiler clang $SAN --compile-timeout-ms 3600000 2>&1 || r=1
+            done
+          done
+          exit $r
+      - name: Generated programs
+        if: ${{ matrix.part == 'programs' }}
+        run: |
+          python -I scripts/backend-programs.py ./yo-suite.exe --seed ${{ matrix.label }} --count 60 --jobs 3 --keep logs \
+            --cc ${{ matrix.cc || 'clang' }} ${{ (matrix.cc || matrix.platform == 'windows-arm64') && '--no-sanitize' || '' }}
+      # LLVM's arm64 build for Windows has no lldb, and the x64 one takes a breakpoint of an arm64 program for a signal.
+      - name: A debugger and AddressSanitizer
+        if: ${{ matrix.part == 'debug' }}
+        run: |
+          if [ "${{ matrix.platform }}" = windows-arm64 ]; then
+            export PATH="/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64:$PATH" DEBUGGER=cdb SANITIZE=no
+          else export DEBUGGER=lldb; fi
+          bash scripts/check-debug-info.sh ./yo-suite.exe
+      - name: Twin compilers and the fixpoint
+        if: ${{ matrix.part == 'twins' }}
+        run: |
+          ./yo-suite.exe install --locked
+          CC=${{ matrix.cc || 'clang' }} bash scripts/backend-twins.sh ./yo-suite.exe logs
+      # Item 10: C printed from the lowered bodies, and LLVM, each with its clangs, twice.
+      - name: The most memory of the compiler's own build
+        if: ${{ matrix.part == 'memory' }}
+        run: |
+          ./yo-suite.exe install --locked
+          mkdir -p out; r=0
+          for n in 1 2; do
+            for backend in c llvm; do
+              echo "== $backend, round $n"
+              more=; [ $backend = c ] && more="--emit-chunks auto"
+              YO_BACKEND=$backend python -I scripts/peak-memory.py ./yo-suite.exe compile src/main.yo --std-path ./std --optimize 2 --cc clang \
+                --no-cache $more -o out/yo-$backend > "logs/$backend-$n.log" 2>&1 || { r=1; tail -20 "logs/$backend-$n.log"; }
+              grep '^peak: \|^chunks: ' "logs/$backend-$n.log" || true
+            done
+          done
+          out/yo-llvm.exe --version
+          exit $r
+      # A test that fails through C too says nothing about this backend: it is named, and the run stays green.
+      - name: Internal tests
+        if: ${{ matrix.part == 'internal' }}
+        env:
+          YO_EMIT_REPORT: "1"
+        run: |
+          ./yo-suite.exe install --locked
+          files=$(scripts/bootstrap/differential_shard.sh ${{ matrix.label }} 12); [ -n "$files" ]
+          one() { # one <backend> <file> <log>
+            YO_BACKEND=$1 ./yo-suite.exe test "$2" --parallel 1 --verbose --c-compiler clang --disable-sanitize --compile-timeout-ms 3600000 --timeout 3600 > "$3" 2>&1
+          }
+          r=0
+          for f in $files; do
+            log="logs/$(basename "$f" .test.yo).log"
+            if one "$YO_BACKEND_ASKED" "$f" "$log"; then echo "ok $f"
+            elif one c "$f" c.txt; then
+              r=1; echo "::error file=$f::$f failed with the LLVM backend alone"; grep -v 'llvm: \(printed\|left\) \S*:' "$log" | tail -60
+            else echo "::warning file=$f::$f fails on this Windows through C too"; tail -40 c.txt; fi
+          done
+          exit $r
+      # The goldens are Linux'. What a case says here through C is recorded first, and LLVM has to say the same.
+      - name: CLI cases
+        if: ${{ matrix.part == 'cli' }}
+        run: |
+          export YO_SELF_BIN="$PWD/yo-suite.exe"
+          ./yo-suite.exe install --locked
+          bash scripts/cli-backends-agree.sh ${{ matrix.label }}/6 "$YO_BACKEND_ASKED" 2>&1 | tee logs/cli-${{ matrix.label }}.log
+          exit "${PIPESTATUS[0]}"
+      - name: The language suite with YO_IR_CHECK, and std on shard 0
+        if: ${{ matrix.part == 'checks' }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_IR_CHECK: "1"
+        run: |
+          r=0
+          bash scripts/test-groups.sh ./yo-suite.exe 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.label }}/4 \
+            -- --verbose --c-compiler clang --disable-sanitize || r=1
+          if [ "${{ matrix.label }}" = 0 ]; then ./yo-suite.exe test ./std --verbose --c-compiler clang --disable-sanitize || r=1; fi
+          exit $r
+      - name: std and a quarter of the suite
+        if: ${{ matrix.part == 'clangs' }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+        run: |
+          CC=clang; case "${{ matrix.cc }}" in zig | bundled) CC=${{ matrix.cc }} SAN=--disable-sanitize ;; esac
+          r=0
+          # On arm64 the script of one job ended without a word, and zig stood still for two hours in another (2026-12-31): a
+          # part has a time limit, and one that is red says its code, the machine's room and what still runs.
+          part() { # part <log> <which tests>...
+            local log=logs/$1.log rc=0; shift
+            timeout -k 60 9000 bash scripts/test-groups.sh ./yo-suite.exe 16 "$@" -- --verbose --c-compiler $CC $SAN --compile-timeout-ms 1200000 > "$log" 2>&1 || rc=$?
+            grep -v 'llvm: \(printed\|left\) \S*:' "$log" || true
+            echo "$log: rc=$rc"
+            [ $rc = 0 ] && return
+            r=1; df -h .; grep -E '^(Mem|Swap)' /proc/meminfo
+            ps -W | grep -iE 'zig|clang|lld|yo-' || true
+            for p in zig clang yo-suite; do taskkill //F //IM $p.exe > /dev/null 2>&1 || true; done
+          }
+          [ ${{ matrix.shard }} != 1 ] || part std ./std
+          part suite ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4
+          exit $r
+      # raylib is built from its release, for a program that finds it with pkg-config.
+      - name: The example projects
+        if: ${{ matrix.part == 'examples' }}
+        run: |
+          choco install pkgconfiglite -y --no-progress > choco.txt || { tail -15 choco.txt; exit 1; }
+          raylib=$(cygpath -m "$RUNNER_TEMP")/raylib
+          git clone -q --depth 1 --branch 5.5 https://github.com/raysan5/raylib "$raylib-src"
+          cmake -S "$raylib-src" -B "$raylib-out" -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$raylib"
+          cmake --build "$raylib-out"
+          cmake --install "$raylib-out" > /dev/null
+          export PKG_CONFIG_PATH="$raylib/lib/pkgconfig" PATH="$(cygpath -u "$raylib")/bin:$PATH"
+          pkg-config --cflags --libs raylib
+          [ ${{ matrix.build }} = clang ] || { SAN=--disable-sanitize; ./yo-suite.exe toolchain install; }
+          PROJECT_CC=${{ matrix.build }} TEST_OPTIONS="$SAN" bash scripts/example-projects.sh ./yo-suite.exe "$RUNNER_TEMP/examples"
+      - name: Repeat
+        if: ${{ matrix.part == 'repeat' }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+        run: |
+          python -I scripts/repeat-tests.py ./yo-suite.exe --times ${{ inputs.times }} --out logs ${{ matrix.files }} \
+            -- --c-compiler clang --optimize ${{ matrix.optimize }} --disable-sanitize --compile-timeout-ms 3600000
+      # `logs-…` is what the ledger counts.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ contains('internal twins clangs', matrix.part) && 'logs' || 'said' }}-${{ matrix.platform }}-${{ matrix.part }}-${{ matrix.label }}
+          path: |
+            logs/*.log
+            logs/*.yo
+          if-no-files-found: ignore
+          retention-days: 7
+
   ledger:
     name: What stays in C
-    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, clangs]
+    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, clangs, windows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

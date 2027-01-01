@@ -21,9 +21,9 @@
 { t_u8 } :: import("../../types/creators.yo");
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -283,17 +283,17 @@ _pair_of :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, p : PositionPair
   })
 );
 /// `from` goes to each of `into`, and may have a hidden cell that they have then.
-_share :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.shared.len() == (old(d.shared.len()) + into.len()))) -> unit)(
+_share :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.shared.len() == (old(d.shared.len()) + into.len()))) -> unit)(
   for(into, b => d.shared.push(Equality(a : from, b : b.*, stmt : stmt)))
 );
 /// `from` went to each of `into`, and they have no cell in common.
-_hand :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.handed.len() == (old(d.handed.len()) + into.len()))) -> unit)(
+_hand :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.handed.len() == (old(d.handed.len()) + into.len()))) -> unit)(
   for(into, b => d.handed.push(Flow(sub : from, sup : b.*, stmt : stmt)))
 );
 /// Whether `v` is an origin of the body's signature, or `static`.
 _is_fixed :: (fn(facts : &Facts, v : VarId, ensures(match(facts.vars.get(usize(v)), .Some(x) => (fixed || (x.*.owner != VarOwner.Static)), .None => true))) -> (fixed : bool))(match(facts.vars(usize(v)).owner, .Static => true, .Named(_) => true, _ => false));
 /// The variable that stands for the class of `v`, with the path to it halved.
-_class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.len()), ensures(usize(class) < classes.len(), classes.len() == old(classes.len()))) -> (class : VarId))({
+_class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.len()), ensures(usize(class) < classes.len()), ensures(classes.len() == old(classes.len()))) -> (class : VarId))({
   (mut(at) : VarId) = v;
   while(classes(usize(at)) != at, {
     up := classes(usize(classes(usize(at))));
@@ -310,7 +310,7 @@ _class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.le
 /// (`_written_back`), where the signature has to allow it. The equalities of the types
 /// alone say which is which, each pair by all of them, so the order of the statements does
 /// not matter.
-_settle_shared :: (fn(d : &mut _Derive, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.shared.is_empty())) -> unit)({
+_settle_shared :: (fn(d : &mut _Derive, ensures(d.facts.vars.len() == old(d.facts.vars.len())), ensures(d.shared.is_empty())) -> unit)({
   if(d.shared.is_empty() && (d.handed.is_empty() || d.writes.is_empty()), {
     return(());
   });
