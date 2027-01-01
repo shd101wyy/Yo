@@ -2109,19 +2109,27 @@ _steps_of :: (fn(ty : &TypeValue, ensures(steps.is_empty() || !is_some_type(ty))
   steps
 });
 /// Whether a value of type `ty` holds nothing that ends: no position of it is an
-/// origin other than `static`. One bound at each call of a function type is no
+/// origin other than `static`, and what an `Impl(...)` in it hides holds nothing that ends
+/// either (a closure over a closure). One bound at each call of a function type is no
 /// place the value holds. False for a type that is still open, and for one whose
 /// positions are not known.
-holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
+holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))(_holds_only_static(w, ty, usize(0)));
+/// `holds_only_static` of what stands `depth` hidden types deep.
+_holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, depth : usize, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
   known := resolution_chain_end(ty);
-  if(is_some_type(&known), {
+  if(is_some_type(&known) || (depth > usize(8)), {
     return(false);
   });
-  match(
-    positions(w, &type_view(&known)),
-    .Ok(t) => t.positions.iter().all(p => (p.per_call || is_static_origin(&p.origin))),
-    .Err(_) => false
-  )
+  table := match(positions(w, &type_view(&known)), .Ok(t) => t, .Err(_) => return(false));
+  (i : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    p := table.positions(i).clone();
+    hidden_static := ((p.kind == PositionKind.Opaque) && is_some_type(&p.of) && recur(w, &p.of, depth + usize(1)));
+    if(!p.per_call && !is_static_origin(&p.origin) && !hidden_static, {
+      return(false);
+    });
+  });
+  true
 });
 /// The positions of a type that stand inside a reference, `a`, each with that
 /// reference's own, `b`: what the place of a `&(X, p)` holds outlives `p`, so
