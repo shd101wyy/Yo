@@ -155,7 +155,7 @@ are the same:
 | --- | --- |
 | A function | Its number of parameters (the fixed ones of a variadic), each argument on its way into C, the result on its way out |
 | A global or a constant (`EOF : int`) | Its value on the way out of C |
-| A Yo struct adopted by `Name : Type` | Each field, both ways; an array field by its element type and its size |
+| A Yo struct adopted by `Name : Type` | Each field, both ways; an array field (`T a[N]`, a Yo `Array(T, N)`) by its element type and its size |
 
 - A wider result passes: `i64` or `f64` for a C `int`. So does `-> unit` for any
   result, and `bool` for an `int`, which reads C's truth value.
@@ -238,8 +238,13 @@ An integer in a C variadic slot is passed as its Yo type's C type: a `usize` is 
   in a value that Yo builds. `size_of(Point)` and `align_of(Point)` are C's own,
   so a collection or a `Box` of them has the room that C needs. They are known to
   the C compiler alone, as `size_of(int)` is: the length of an array type, or
-  another compile-time value, cannot be made from one. Write the `c_include` above
-  the first function that needs the size; below it, the adoption is error E0638.
+  another compile-time value, cannot be made from one.
+- The `c_include` may stand above or below the struct, its derives and its uses.
+  Write it in the module that defines the struct: when another module adopts the
+  type after this one has used its size, the adoption is error E0638.
+- A derived `Clone` copies C's whole value, with the fields that the Yo struct does
+  not name. `Eq`, `Ord`, `Hash` and `Debug` read the named fields alone, and
+  `Default` makes the others zero.
 - An enum is adopted in the same way, `Heat :: enum(Cold = 1, Warm = 7)`. The
   variants may have other names than C's constants, so give each one the number
   that the header gives its constant: nothing compares them.
