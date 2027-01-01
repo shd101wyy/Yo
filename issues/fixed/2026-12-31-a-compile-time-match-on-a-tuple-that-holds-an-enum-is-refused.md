@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a right program does not compile: an internal compiler error, or a message that names no cause.
 
-**Status:** OPEN. Found 2026-12-31 with the released v0.2.97, beside
+**Status:** fixed (v0.2.99). Found 2026-12-31 with the released v0.2.97, beside
 `issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md`.
 
 **Program:**
@@ -33,3 +33,11 @@ When the arms are statements that assign a `mut(c) ::` and the function returns 
 **Cause:** `evaluate_match` takes a scrutinee as known when `_is_literal_val` says so (`src/evaluator/exprs/match.yo`):
 a number, a text, a `bool`, and a tuple or struct of those. An enum value counts at the top only, so a tuple that holds
 one is "not known" and the `match` has no value.
+
+## Fix (v0.2.99)
+
+**Root cause.** As above. An array was missing in the list as well, and there the failure was silent: `X :: match(&_ROWS, all => all.*(1))` passed `yo check`, and the C named an undeclared `X`.
+
+**Change.** In compile-time code `_is_literal_val` takes an array of known values, and an enum value inside another value, as known: nothing but the value can pick the arm there. Code that runs is as before, since the program builds such a value and picks the arm itself. A name that a compile-time `match(&x, ...)` binds reads with `.*`, as at run time; it was refused as "a value" (E0621).
+
+**Test.** `tests/match-known-scrutinee.test.yo`, "a compile-time match on an array, a borrow and a tuple with an enum".

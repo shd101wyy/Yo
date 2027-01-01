@@ -2,9 +2,7 @@
 
 **Severity:** S2 — impl assoc-const from a c_include constant passes check, fails as a pasted C-comment syntax error
 
-**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). `repros/c-include-global-accepted-by-comptime-binding.yo` passes `check` and fails in the C compiler.
-
-**Status:** PARTIALLY FIXED 2026-09-08 — the `::` half is fixed, the ASSOCIATED-CONST half is not
+**Status:** FIXED: the `::` half 2026-09-08, the rest in v0.2.99 (2026-12-31)
 **Found:** 2026-09-08, alongside `issues/fixed/c-include-global-does-not-emit-its-header.md`.
 
 ## Symptom
@@ -116,3 +114,11 @@ neither the `impl` nor the use site — worth fixing on its own account.
 `tests/c_include_global_header.test.yo` for the runtime read. The `::`
 rejection wants a `comptime_expect_error` case; the associated-const rejection
 wants one too, once the guard exists.
+
+## Fix of the rest (v0.2.99)
+
+**Root cause.** The value of an impl's member went into the type as it was. A member without a value became `unit`, and a run-time-only unknown stayed one, so a read of the member was a field of a type name in C. It was not about C headers: `LIMIT : g()` and `LIMIT : _g` with a module variable did the same.
+
+**Change.** Each place that makes a constant asks `value_holds_run_time_part` (`src/value.yo`), which looks inside structs, enums, tuples and arrays: an impl's member (concrete, generic, a trait's), the `?=` default of a trait's constant, a constant of a struct (`limit :: v`), a `::` binding, whose check missed `Q :: P(v : HUGE_VAL)`, and the argument of a `comptime` parameter. The answer is E1111, "`LIMIT` is a compile-time constant, and `HUGE_VAL` is known only when the program runs", with the function to write instead.
+
+**Test.** `tests/struct-constant-field.test.yo`, "a constant is not a value of the running program".

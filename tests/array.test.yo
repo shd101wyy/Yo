@@ -788,3 +788,22 @@ test("an array parameter of a generic method has its bound length", {
   assert(g.of_array(&three) == usize(5), "a method of a generic type");
   assert(g.of_array(&two) == usize(7), "and at another length");
 });
+// A table without a written type that a pattern binds has the type it is stored
+// with: its strings are `&(str, static)` and its numbers `i32`
+// (issues/fixed/2026-12-25-a-method-of-an-element-of-an-untyped-string-table-bound-by-a-pattern-does-not-compile.md).
+_NAMES :: ["ab", "xyz"];
+_ROWS :: [["ab", "xyz"], ["c", "defg"]];
+_NUMBERS :: [1, 2];
+_name_length :: (fn(i : usize) -> usize)(match(&_NAMES, all => all.*(i).len()));
+_first_length :: (fn(comptime(i) : usize) -> comptime(usize))(match(&_NAMES, all => all.*(i).len()));
+_COMPUTED :: _first_length(usize(0));
+test("an untyped table bound by a pattern", {
+  i := runtime(usize(1));
+  assert(_name_length(i) == usize(3), "a method of an element");
+  assert(match(_NAMES, all => all(i).len()) == usize(3), "matched by value");
+  assert(match(&_NAMES, all => (all.*(i) == "xyz")), "compared");
+  assert(match(&_ROWS, all => all.*(i)(i).len()) == usize(4), "a table of tables");
+  assert(match(&_NUMBERS, all => `${all.*(i)}`) == "2", "a number is shown");
+  assert(match(&_NUMBERS, all => (all.*(i) + i32(1))) == i32(3), "a number is an i32");
+  assert(_COMPUTED == usize(2), "while compiling");
+});

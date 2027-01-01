@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program that calls `Type.method(&value)` fails to compile with a C error when the struct also has a field named `method`. The receiver form `value.method()` works.
 
-**Status: OPEN.** **Found**: 2026-12-09 by ZIG_STYLE_ALLOCATORS C0 (lane v87-c0). A `GlobalAlloc` example had a counter field `live` and a method `live`, and called it as `LiveCount.live(addr_of(global_allocator))`. The v0.2.85 seed shows the same failure, so this was not introduced by that lane.
+**Status: FIXED** in v0.2.99 (2026-12-31). **Found**: 2026-12-09 by ZIG_STYLE_ALLOCATORS C0 (lane v87-c0). A `GlobalAlloc` example had a counter field `live` and a method `live`, and called it as `LiveCount.live(addr_of(global_allocator))`. The v0.2.85 seed shows the same failure, so this was not introduced by that lane.
 
 ## Symptom
 
@@ -38,3 +38,9 @@ Save the program above as `tmp/fixme.yo` and run `yo compile tmp/fixme.yo`.
 So `Counter.count` evaluates to "an unknown `usize`", and the call built on it loses its arguments. Codegen then finds the method by name and emits it with an empty argument list.
 
 A type-level field projection has no meaning here: no expression reads a field from a type. When both a field and an impl member have the name, the impl member should win, as it already does for `value.name(...)`.
+
+## Fix (v0.2.99)
+
+The branch asks the impls first, the generic registry and the concrete one, and a field answers only when it has a value of its own (`tag :: "counter"`, a constant of the type). A name that is a field and nothing else is E0406: a type has no such member, and `f := Counter.count` was an unknown `usize` before. The same holds for a generic type, a trait's method, a constant named like a field and a union.
+
+**Test.** `tests/member-named-like-a-field.test.yo`.

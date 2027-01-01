@@ -99,6 +99,6 @@ One follow-up filed while landing this: the STATIC spelling
 `MaybeUninit(i64)._probe(m)` still passes — but an A/B against a non-prelude
 module shows that is not a prelude defect: the static form of a generic impl's
 private method is not E0405-gated for ANY module (instance form is), see
-`issues/static-form-of-a-generic-impl-private-method-is-not-e0405-gated.md`.
+`issues/fixed/static-form-of-a-generic-impl-private-method-is-not-e0405-gated.md`.
 
 Fixed 2026-10-04 on branch `s3/batch-2-fixes`.
