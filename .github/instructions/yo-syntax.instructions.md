@@ -431,7 +431,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 - Two lends of one call may not overlap when one is `&mut` and both are rooted at the same value local
   (either order): `s.push_str(s.as_str())`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
   (`t := s.clone(); s.push_str(t.as_str())`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
-  root (`_check_call_value_root_overlap`, `src/evaluator/calls/function.yo`).
+  root. The loan-facts pass judges it (`src/evaluator/loans/`).
 
 ### `&mut` parameters
 

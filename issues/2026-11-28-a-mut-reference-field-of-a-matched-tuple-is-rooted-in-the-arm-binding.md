@@ -29,6 +29,8 @@ error[E0912]: Cannot return a value holding `kv`: the origin names a local of th
 
 The same arm with a shared field (`Tuple(&(i32, p), &(i32, p))`, `kv.1` a `&i32`) is accepted.
 
+Since v0.2.100 (the tree borrow checker is deleted) the evaluator refuses it at the same place, as E0901: `kv.1` is read as a value to copy, and a `&mut` is moved.
+
 ## Root cause
 
 `kv.1` of type `&mut i32` is read as a place of the arm binding `kv` (a reborrow through `kv`) rather than as the

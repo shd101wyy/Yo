@@ -209,9 +209,12 @@ _raw_two :: (fn(x : &mut ArrayList(i32), y : &mut ArrayList(i32)) -> unit)({
   x.push(i32(1));
   y.push(i32(2));
 });
-// The same field behind one raw pointer lent `&mut` twice is
-// tests/origins/unsound/same-field-behind-a-raw-pointer-lent-twice-pos.yo: refused until the loan-facts
-// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
+test("the same field behind one raw pointer may be lent `&mut` twice", {
+  mut(s) := _RawS(a : ArrayList(ArrayList(i32)).new(), b : ArrayList(i32).new());
+  p := unsafe(addr_of(s));
+  unsafe(_raw_two(&mut p.*.b, &mut p.*.b));
+  assert(s.b.len() == usize(2), "both pushes reached the list");
+});
 // The same two borrows of a place the checker does follow overlap.
 comptime_expect_error(
   _owned_same_field_twice :: (fn() -> unit)({

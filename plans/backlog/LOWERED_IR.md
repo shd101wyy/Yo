@@ -208,8 +208,8 @@ then the checker is deleted. The builder's output must have its final shape befo
 2. **The pass derives its facts from the body.** `relate` is called by a function over a finished YIR body
    (`loans/derive.yo`), not by the builder. So a `call` statement carries the definition's id and the type
    arguments it was instantiated with, and "two types of different shapes" is validator rule V4. The loans
-   directory imports `src/yir/` and `src/types/` and nothing of the evaluator; `scripts/check-origin-sinks.sh`
-   gains that line in place of the one LOAN_FACTS_PASS §2 planned.
+   directory imports `src/yir/` and `src/types/` and nothing of the evaluator (no script
+   checks it).
 3. **The builder lowers any body.** "No facts for a body that holds no loan" becomes a value of the knob
    (`YO_YIR=loans`, the default under `YO_BORROW_FACTS`), not a property of the builder. `YO_YIR=all` lowers every
    body, for the drop comparison and for L2's coverage number. B1's CPU gate (at most 5% on `check ./src`) is
