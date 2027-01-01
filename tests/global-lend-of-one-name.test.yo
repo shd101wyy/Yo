@@ -1,0 +1,23 @@
+//! The receiver of a `clone()` that runs user code may not be a lent `mut` global, also
+//! where a type of the same name, whose `Clone` is derived, stands before it
+//! (issues/fixed/2027-01-01-a-clone-with-user-code-passes-e0916-behind-a-type-of-one-name.md).
+{ assert } :: import("std/assert");
+{ String : Text } :: import("std/string");
+mut(clones) := i32(0);
+String :: struct(n : i64);
+impl(
+  String,
+  Clone(
+    clone : (fn(self : &Self) -> Self)({
+      clones = (clones + i32(1));
+      String(n : self.n)
+    })
+  )
+);
+Both :: struct(text : Text, loud : String);
+derive(Both, Clone);
+mut(both) := Both(text : Text.from("text"), loud : String(n : i64(1)));
+test("the second type of the name is asked too", {
+  comptime_expect_error(both.clone(), "is declared `mut(both)`");
+  assert(clones == i32(0), "no clone ran");
+});

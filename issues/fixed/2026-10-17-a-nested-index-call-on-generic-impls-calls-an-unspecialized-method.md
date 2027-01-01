@@ -146,7 +146,7 @@ variants:
 - **Phantom-only.** With `Bag :: struct(v : i32, _k : Option(K))` (a field
   mentions `K`) every variant compiles. `K` lives only in `Bag(K)`'s type
   arguments, and `get_all_some_types` does not walk type arguments
-  (`issues/generic-inference-ignores-phantom-type-arguments-of-structs.md`
+  (`issues/fixed/generic-inference-ignores-phantom-type-arguments-of-structs.md`
   is the same blind spot on the inference side).
 - **The generic-impl substitution is correct.** The method value's result
   key rewrites from the raw `Bag(K)` to `Bag(i32)`, so the
