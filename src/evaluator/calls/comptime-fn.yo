@@ -21,7 +21,7 @@
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
-{ trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
+{ trait_instance_key, no_value_bindings, integer_argument_text, type_key } :: import("../../types/type-key.yo");
 { ExprInfo, expr_info_table_get, register_struct_ctor_value, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, find_variable_in_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
@@ -1084,7 +1084,8 @@ _ctor_result_is_own :: (
 _OriginTypeArgs :: struct(bindings : ArrayList(Variable), args : ArrayList(EvalValue), marked : ArrayList(EvalValue));
 /// A constructor's argument as `register_trait_value_args` and
 /// `register_nominal_value_args` record it: the
-/// text of a scalar, nothing for a type, and `OPEN_VALUE_ARGUMENT` for the rest.
+/// text of a value that is known in all its parts, nothing for a type, and
+/// `OPEN_VALUE_ARGUMENT` for the rest.
 _trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unknown_val(arg))) -> (r : String))(
   match(
     arg,
@@ -1094,13 +1095,29 @@ _trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unkn
     Rc(.TypeVal(_)) => String.new(),
     Rc(.IntLit(raw)) => integer_argument_text(raw),
     Rc(.BoolVal(_) | .FloatLit(_) | .StrLit(_)) => value_to_string(arg),
-    Rc(.EnumVal(_, fields)) => cond(
+    Rc(.EnumVal(variant, fields)) => cond(
       fields.is_empty() => value_to_string(arg),
-      true => String.from(OPEN_VALUE_ARGUMENT)
+      true => _parts_argument(`.${variant}`, &fields.*.*.items)
     ),
+    Rc(.StructVal(_, _, parts) | .TupleVal(parts) | .ArrayVal(parts)) => _parts_argument(String.new(), &parts.*.*.with(xs => xs.clone())),
+    // A function is one value where it is named, and holds nothing.
+    Rc(.FuncVal(data, captured)) => if(captured.len() == usize(0), `fn ${data.*.*.func_id}`, String.from(OPEN_VALUE_ARGUMENT)),
     _ => String.from(OPEN_VALUE_ARGUMENT)
   )
 );
+/// The text of a value with `parts`, `head` before them; `OPEN_VALUE_ARGUMENT` when
+/// one of them is not known.
+_parts_argument :: (fn(head : String, parts : &ArrayList(EvalValue), ensures(!r.is_empty())) -> (r : String))({
+  mut(texts) := ArrayList(String).new();
+  for(parts, part => {
+    text := match(part, Rc(.TypeVal(t)) => if(type_is_open(t), String.from(OPEN_VALUE_ARGUMENT), type_key(t)), _ => _trait_value_argument(part));
+    if(text.starts_with(OPEN_VALUE_ARGUMENT), {
+      return(String.from(OPEN_VALUE_ARGUMENT));
+    });
+    texts.push(text);
+  });
+  `${head}(${texts.join(", ")})`
+});
 _value_arguments :: (fn(args : &ArrayList(EvalValue), ensures(r.len() == args.len())) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
   for(args, a => out.push(_trait_value_argument(a)));
