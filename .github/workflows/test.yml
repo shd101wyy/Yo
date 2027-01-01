@@ -637,6 +637,9 @@ jobs:
   # A PR checks the examples of the Markdown files
   # it changed (~10-20 s per block); a develop push checks all of them. Links,
   # parity and the pack cap take seconds and always cover the whole tree.
+  # With stage 1, every complete program (`export(main);`) of the whole tree is
+  # also compiled to an executable (`--compile`, about two minutes), on a PR
+  # too: a compiler change breaks programs of pages it does not touch.
   #
   # BLOCKING: any finding fails the job, and the job is on merge-gate's needs.
   # A fragment that cannot stand alone is fenced ```yo ignore; the summary
@@ -694,19 +697,24 @@ jobs:
       - name: Run the docs checks
         run: |
           set -euo pipefail
+          COMPILE=()
           if [ -f yo-stage1 ]; then
             chmod +x yo-stage1
             YO_BIN="$PWD/yo-stage1"
+            COMPILE=(--compile)
+            # The C compiler of `yo compile` on Linux: stage 1's own toolchain.
+            # Fetched once here, not by the first of four compiles.
+            "$YO_BIN" toolchain install
           else
             YO_BIN="$(command -v yo)"
-            echo "::warning::no stage 1 (build cache miss): checking the examples with the seed $(yo --version)"
+            echo "::warning::no stage 1 (build cache miss): checking the examples with the seed $(yo --version), compiling none of the programs"
           fi
           SCOPE=()
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             SCOPE=(--changed HEAD^1)
           fi
           rc=0
-          python3 scripts/check-docs.py --yo "$YO_BIN" --jobs 4 "${SCOPE[@]}" > docs-checks.txt || rc=$?
+          python3 scripts/check-docs.py --yo "$YO_BIN" --jobs 4 "${SCOPE[@]}" "${COMPILE[@]}" > docs-checks.txt || rc=$?
           cat docs-checks.txt
           { echo '### Docs checks'; echo; echo '```text'; cat docs-checks.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
@@ -1656,6 +1664,9 @@ jobs:
       - name: G-E sink grep gate
         if: matrix.part == 'gates'
         run: bash scripts/check-origin-sinks.sh
+      - name: The answer of check does not depend on an order
+        if: matrix.part == 'gates'
+        run: python3 scripts/check-orders.py /tmp/yo-stage1 --jobs 4
       - name: G-A corpus (today)
         if: matrix.part == 'gates'
         run: JOBS=4 YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today

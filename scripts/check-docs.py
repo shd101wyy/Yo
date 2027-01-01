@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The docs gates: doc examples, links, en/zh parity.
 
-Four checks over the user manuals (`docs/en-US`, `docs/zh-CN`) and the READMEs
+Five checks over the user manuals (`docs/en-US`, `docs/zh-CN`) and the READMEs
 (plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md K5). CI's `docs-checks` job
 runs them as a blocking gate.
 
@@ -32,12 +32,17 @@ runs them as a blocking gate.
             has the same number of ```yo fences and of H2 headings.
             docs/zh-CN/README.md and CONTRIBUTING.md translate the root files
             and are paired with them instead.
+  compile   (--compile) Every complete program that exports `main` is compiled
+            and linked to an executable with --yo, and not run: `yo check` stops
+            before codegen. Always the whole tree. NO_LINK lists the programs
+            that cannot be linked alone, and why.
   pack      pack/context.md stays within its byte cap (24 KB,
             plans/reference/YO_CONTEXT.md D2): what overflows goes to a manual.
 
 Usage:
   scripts/check-docs.py [--yo PATH] [--jobs N] [--changed BASE]
                         [--checks examples,links,parity,pack]
+                        [--compile [--backend c|llvm]]
 
   --changed BASE   examples: only blocks in Markdown files changed between BASE
                    and HEAD (`git diff BASE...HEAD`). links, parity and pack
@@ -70,6 +75,7 @@ LINK_FILES_EXTRA = ['README.md', 'CONTRIBUTING.md']
 FENCE_OPEN = re.compile(r'^(\s*)(`{3,}|~{3,})(.*)$')
 PROGRAM = re.compile(r'export\(|test\(|\bmain ::')
 TOP_TEST = re.compile(r'^\s*test\(', re.M)
+EXPORT_MAIN = re.compile(r'^\s*export\([^)]*\bmain\b', re.M)
 EXPECT = re.compile(r'^expect=((?:E\d{4})(?:,E\d{4})*)$')
 ERROR_CODE = re.compile(r'error\[(E\d{4})\]')
 
@@ -176,6 +182,28 @@ def block_key(src: str, is_test: bool) -> str:
     return hashlib.sha256(((is_test and 'T' or 'C') + strip_comments(src)).encode()).hexdigest()
 
 
+def run_compile(yo: str, std: str, src: str, backend, timeout: int):
+    """Compile one program to an executable in a fresh directory: (rc, output, secs).
+
+    `--no-cache`: the C (or IR) is compiled and linked here, never taken from the
+    cache that checkouts share. Nothing is run."""
+    with tempfile.TemporaryDirectory(prefix='yo-doc-compile-') as td:
+        (pathlib.Path(td) / 'block.yo').write_text(src)
+        cmd = [yo, 'compile', 'block.yo', '-o', 'block', '--no-cache', '--std-path', std]
+        if backend:
+            cmd += ['--backend', backend]
+        t0 = time.time()
+        try:
+            r = subprocess.run(cmd, cwd=td, capture_output=True, text=True,
+                               errors='replace', timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, f'timed out after {timeout}s', time.time() - t0
+        rc, out = r.returncode, (r.stdout or '') + (r.stderr or '')
+        if rc == 0 and not (pathlib.Path(td) / 'block').is_file():
+            rc, out = 1, out + '\nerror: yo compile succeeded but wrote no executable'
+        return rc, out, time.time() - t0
+
+
 def run_block(yo: str, std: str, src: str, is_test: bool, timeout: int):
     """Run one block through its oracle in a fresh directory: (rc, output, secs)."""
     with tempfile.TemporaryDirectory(prefix='yo-doc-block-') as td:
@@ -203,8 +231,12 @@ def first_error(out: str) -> str:
     return tail[-1].strip()[:160] if tail else '(no output)'
 
 
+def example_files():
+    return md_files(EN, ZH) + [ROOT / f for f in EXAMPLE_FILES_EXTRA if (ROOT / f).exists()]
+
+
 def check_examples(args, report):
-    files = md_files(EN, ZH) + [ROOT / f for f in EXAMPLE_FILES_EXTRA if (ROOT / f).exists()]
+    files = example_files()
     if args.changed:
         changed = changed_files(args.changed)
         files = [f for f in files if f in changed]
@@ -261,6 +293,79 @@ def check_examples(args, report):
         f'{len(fails)} failed; {fragments} fragments not checked, {ignored} `yo ignore`; '
         f'{total} ```yo blocks in {len(files)} files ({scope}); {wall:.0f}s with {args.jobs} jobs')
     report['failures'] += [f'EXAMPLE {rel(f)}:{line} [{oracle}] {msg}' for f, line, oracle, msg in fails]
+
+
+# ---------------------------------------------------------------- compile
+
+# The programs that cannot be compiled and linked alone, each named by a line of
+# its code (so one entry covers the en and zh copies): that line, the failure
+# that is expected of it, and why. An entry whose program compiles, fails in
+# another way or is gone fails the check.
+NO_LINK = {
+    'extern("Yo", add : (fn(a : i32, b : i32) -> i32));': (
+        re.compile(r"undefined symbol: add\b|undefined reference to .add'"),
+        'BUILD_SYSTEM.md, "Cross-Module Linking": `add` is in the static library '
+        'that the page\'s build.yo builds from add.yo and links in'),
+}
+
+COMPILE_ERROR = re.compile(r'\berror(\[E\d{4}\])?:|undefined reference|undefined symbol')
+
+
+def compile_errors(out: str) -> str:
+    """The first lines that name the failure: Yo's, the C compiler's or the linker's."""
+    hits = [ln.strip()[:200] for ln in out.splitlines() if COMPILE_ERROR.search(ln)]
+    return '\n          '.join(hits[:3]) if hits else first_error(out)
+
+
+def check_compile(args, report):
+    """Every complete program (a block that exports `main`) compiles and links.
+
+    `yo check` stops before codegen, so a program can pass it and have C that does
+    not compile. Always the whole tree, whatever --changed says: a change to the
+    compiler breaks programs of pages that no diff touches."""
+    programs = []                     # (file, line, src, its NO_LINK key or None)
+    for f in example_files():
+        for b in scan(f)[0]:
+            is_yo, ignore, expect = yo_info(b['info'])
+            if is_yo and not ignore and not expect and EXPORT_MAIN.search(strip_comments(b['src'])):
+                lines = {ln.strip() for ln in strip_comments(b['src']).splitlines()}
+                programs.append((f, b['line'], b['src'], next((k for k in NO_LINK if k in lines), None)))
+
+    unique = {}
+    for _, _, src, _ in programs:
+        unique.setdefault(block_key(src, False), src)
+    std = str(ROOT / 'std')
+    t0 = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        futs = {key: ex.submit(run_compile, args.yo, std, src, args.backend, args.timeout)
+                for key, src in unique.items()}
+        results = {key: fu.result() for key, fu in futs.items()}
+    wall = time.time() - t0
+
+    fails, excepted = [], 0
+    for f, line, src, key in programs:
+        rc, out, _ = results[block_key(src, False)]
+        where = f'COMPILE {rel(f)}:{line}'
+        if key is None:
+            if rc != 0:
+                fails.append(f'{where} rc={rc}\n          {compile_errors(out)}')
+            continue
+        excepted += 1
+        expected, why = NO_LINK[key]
+        if rc == 0:
+            fails.append(f'{where} compiles and links, so its NO_LINK entry in scripts/check-docs.py '
+                         f'is not needed any more: remove it ({why})')
+        elif not expected.search(out):
+            fails.append(f'{where} rc={rc}, not the failure its NO_LINK entry expects ({why})'
+                         f'\n          {compile_errors(out)}')
+    for key in NO_LINK.keys() - {p[3] for p in programs}:
+        fails.append(f'COMPILE no program has the line `{key}`: remove its NO_LINK entry '
+                     f'in scripts/check-docs.py')
+    report['summary'].append(
+        f'compile: {len(programs)} programs ({len(unique)} unique) compiled to executables '
+        f'with the {args.backend or "default"} backend, {len(fails)} failed, {excepted} expected '
+        f'not to link (NO_LINK); {wall:.0f}s with {args.jobs} jobs')
+    report['failures'] += fails
 
 
 # ---------------------------------------------------------------- links
@@ -411,6 +516,10 @@ def main() -> int:
     ap.add_argument('--timeout', type=int, default=600, help='seconds per example')
     ap.add_argument('--changed', metavar='BASE', help='examples: only files changed vs BASE')
     ap.add_argument('--checks', default='examples,links,parity,pack')
+    ap.add_argument('--compile', action='store_true',
+                    help='also compile every program to an executable (needs a C compiler '
+                         "and the tree's own compiler as --yo)")
+    ap.add_argument('--backend', choices=('c', 'llvm'), help='--compile: the backend (default: yo\'s)')
     ap.add_argument('--progress', action='store_true', help='example progress on stderr')
     args = ap.parse_args()
 
@@ -418,12 +527,14 @@ def main() -> int:
     unknown = set(checks) - {'examples', 'links', 'parity', 'pack'}
     if unknown:
         ap.error(f'unknown check(s): {", ".join(sorted(unknown))}')
+    if args.compile:
+        checks.append('compile')
     report = {'summary': [], 'failures': []}
-    if 'examples' in checks:
+    if 'examples' in checks or args.compile:
         r = subprocess.run([args.yo, '--version'], capture_output=True, text=True)
         report['summary'].append(f'checker: {args.yo} ({(r.stdout or r.stderr).strip()}), std: std/')
     for name, fn in (('links', check_links), ('parity', check_parity), ('pack', check_pack),
-                     ('examples', check_examples)):
+                     ('examples', check_examples), ('compile', check_compile)):
         if name in checks:
             fn(args, report)
 

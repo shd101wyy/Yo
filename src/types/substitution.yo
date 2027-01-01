@@ -12,7 +12,7 @@
 // cycle guard (now fixed + guarded, issues/fixed/patch-self-shell-exponential-walk.md);
 // interning was exonerated. Measured win: −1.45 M TypeValues / −0.28 GB.
 { intern_type } :: import("./intern.yo");
-{ t_dyn, struct_final_type_arguments, enum_final_recorded_args, shell_base_final, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_with_list, resolve_enum_shell, resolve_struct_shell, type_value_tag } :: import("./creators.yo");
+{ t_dyn, struct_final_type_arguments, enum_final_recorded_args, shell_base_final, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_with_list, resolve_enum_shell, resolve_struct_shell, type_value_tag, nominal_value_args, is_open_value_argument } :: import("./creators.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
@@ -57,6 +57,11 @@ Substitution :: struct(
   /// Parallel arrays, name → concrete length.
   len_var_names : ArrayList(String),
   len_var_values : ArrayList(usize),
+  /// The value arguments that are known, by the text `nominal_value_args` records:
+  /// the `N` of `Grid(N)`. Every length is here too. Unlike a length they count inside
+  /// a nominal type: its instance is made again as a whole (`_instance_at_values`).
+  value_names : ArrayList(String),
+  value_texts : ArrayList(String),
   /// SomeT ids whose OWN resolution (`SomeT.resolution`) this walk
   /// adopts: each occurrence that carries a resolution is replaced by it,
   /// and an occurrence without one is left to the (name, level) entries.
@@ -92,6 +97,8 @@ subst_new :: (fn() -> Substitution)(
     self_to : ArrayList(TypeValue).new(),
     len_var_names : ArrayList(String).new(),
     len_var_values : ArrayList(usize).new(),
+    value_names : ArrayList(String).new(),
+    value_texts : ArrayList(String).new(),
     own_resolution_ids : ArrayList(String).new(),
     only_ids : ArrayList(String).new(),
     node_memo_from : ArrayList(TypeValue).new(),
@@ -105,6 +112,7 @@ subst_add_len_var :: (fn(s : &mut Substitution, name : &String, value : usize) -
   if(name.len() == usize(0), {
     return(());
   });
+  subst_add_value(s, name, &value.to_string());
   i := usize(0);
   n := s.len_var_names.len();
   while(i < n, {
@@ -118,6 +126,19 @@ subst_add_len_var :: (fn(s : &mut Substitution, name : &String, value : usize) -
   s.len_var_names.push(name.clone());
   s.len_var_values.push(value);
 });
+/// Bind the value binder `name` to the value that `text` names, as
+/// `nominal_value_args` records it. Overwrites an existing binding of the same name.
+subst_add_value :: (fn(s : &mut Substitution, name : &String, text : &String, ensures(s.value_names.len() >= old(s.value_names.len()))) -> unit)({
+  for(
+    usize(0) .. s.value_names.len(),
+    i => if(s.value_names(i) == name.*, {
+      s.value_texts(i) = text.clone();
+      return(());
+    })
+  );
+  s.value_names.push(name.clone());
+  s.value_texts.push(text.clone());
+});
 /// A field-wise copy of `s` (a `Substitution` is move-only over its arrays).
 _subst_clone :: (fn(s : &Substitution) -> Substitution)(
   Substitution(
@@ -129,6 +150,8 @@ _subst_clone :: (fn(s : &Substitution) -> Substitution)(
     self_to : s.self_to.clone(),
     len_var_names : s.len_var_names.clone(),
     len_var_values : s.len_var_values.clone(),
+    value_names : s.value_names.clone(),
+    value_texts : s.value_texts.clone(),
     own_resolution_ids : s.own_resolution_ids.clone(),
     only_ids : s.only_ids.clone(),
     node_memo_from : s.node_memo_from.clone(),
@@ -164,6 +187,8 @@ _without_len_vars :: (fn(s : &mut Substitution) -> Option(Substitution))(
         self_to : s.self_to.clone(),
         len_var_names : ArrayList(String).new(),
         len_var_values : ArrayList(usize).new(),
+        value_names : s.value_names.clone(),
+        value_texts : s.value_texts.clone(),
         own_resolution_ids : s.own_resolution_ids.clone(),
         only_ids : s.only_ids.clone(),
         node_memo_from : ArrayList(TypeValue).new(),
@@ -185,6 +210,15 @@ AssocConstLookupFn :: (fn(recv : &TypeValue, label : &String) -> Option(usize));
 set_lookup_assoc_const :: (fn(f : AssocConstLookupFn) -> unit)({
   g_lookup_assoc_const = Option(AssocConstLookupFn).Some(f);
   ()
+});
+/// The instance of the constructor that made `ty`, for the type arguments `arguments`
+/// and the values that `texts` name (`nominal_value_args`). `.None` when it cannot run.
+InstanceOfValuesFn :: (fn(ty : &TypeValue, arguments : &SharedList(TypeValue), texts : &ArrayList(String)) -> Option(TypeValue));
+(mut(g_instance_of_values) : Option(InstanceOfValuesFn)) = Option(InstanceOfValuesFn).None;
+/// `types/` cannot import the evaluator: it gives its function here, as for
+/// `set_lookup_assoc_const`.
+set_instance_of_values :: (fn(f : InstanceOfValuesFn) -> unit)({
+  g_instance_of_values = Option(InstanceOfValuesFn).Some(f);
 });
 /// Look a type parameter up by NAME alone, ignoring frame level.
 ///
@@ -447,7 +481,7 @@ _mfb_is_binder :: (fn(labels : &ArrayList(String), nm : &String) -> bool)({
   hit
 });
 _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(String)) -> Option(Substitution))({
-  if((forall_labels.len() == usize(0)) || ((s.names.len() == usize(0)) && (s.len_var_names.len() == usize(0))), {
+  if((forall_labels.len() == usize(0)) || ((s.names.len() == usize(0)) && (s.value_names.len() == usize(0))), {
     return(Option(Substitution).None);
   });
   (any_masked : bool) = false;
@@ -461,19 +495,12 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
       si = (si + usize(1));
     });
   };
-  // A const-generic LENGTH binder shadows the same way a type binder does:
+  // A value binder shadows the same way a type binder does:
   // a nested `fn(generic(N : usize), ...)` binds its own `N`, so an outer
   // `N := 4` must not rewrite `Array(T, N)` inside it.
-  {
-    (li : usize) = usize(0);
-    while((li < s.len_var_names.len()) && !any_masked, {
-      lnm := match(s.len_var_names.get(li).cloned(), .Some(v) => v, .None => ``);
-      if(_mfb_is_binder(forall_labels, &lnm), {
-        any_masked = true;
-      });
-      li = (li + usize(1));
-    });
-  };
+  any_masked = (
+    any_masked || s.value_names.iter().any({ forall_labels : &forall_labels.* }(name) => forall_labels.contains(name))
+  );
   if(!any_masked, {
     return(Option(Substitution).None);
   });
@@ -492,6 +519,8 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
     self_to : s.self_to.clone(),
     len_var_names : ArrayList(String).new(),
     len_var_values : ArrayList(usize).new(),
+    value_names : ArrayList(String).new(),
+    value_texts : ArrayList(String).new(),
     // An adopted own resolution belongs to its SomeT, never to a nested
     // fn's binder (a distinct SomeT), so the mask never applies to it.
     own_resolution_ids : s.own_resolution_ids.clone(),
@@ -518,6 +547,13 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
     });
     mli = (mli + usize(1));
   });
+  for(
+    usize(0) .. s.value_names.len(),
+    i => if(!forall_labels.contains(&s.value_names(i)), {
+      masked.value_names.push(s.value_names(i).clone());
+      masked.value_texts.push(s.value_texts(i).clone());
+    })
+  );
   Option(Substitution).Some(masked)
 });
 /// `xs` with `s` applied to every element: `.None` when no element changed
@@ -644,6 +680,36 @@ _subst_trait_fields_with :: (fn(s : &mut Substitution, fts : &ArrayList(TypeValu
     i = (i + usize(1));
   });
   new_fts
+});
+/// `Grid(N)` with the number that `s` has for `N`: the instance that the
+/// constructor makes for it. A copy of the fields would keep the id, and the id is
+/// what the value arguments are recorded for. `.None` when `s` leaves one open.
+_instance_at_values :: (fn(s : &mut Substitution, ty : &TypeValue, ensures(instance.is_none() || (s.value_names.len() > usize(0)))) -> (instance : Option(TypeValue)))({
+  if(s.value_names.is_empty(), {
+    return(.None);
+  });
+  (id, arguments) := match(
+    ty,
+    Rc(.Struct({ id, type_arguments })) => (id.clone(), Rc.clone(type_arguments)),
+    Rc(.EnumT({ id, type_arguments })) => (id.clone(), Rc.clone(type_arguments)),
+    _ => return(.None)
+  );
+  recorded := nominal_value_args(&id);
+  if((recorded.len() != arguments.len()) || !recorded.*.items.iter().any(v => is_open_value_argument(v)), {
+    return(.None);
+  });
+  make := try(g_instance_of_values);
+  texts := ArrayList(String).new();
+  for(&recorded.*.items, recorded_text => {
+    texts.push(
+      if(!is_open_value_argument(recorded_text), recorded_text.clone(), {
+        name := recorded_text.substring(usize(1), recorded_text.len());
+        at := s.value_names.iter().position({ &name }(bound) => (bound.* == name.*));
+        match(at, .Some(i) => s.value_texts(i).clone(), .None => return(.None))
+      })
+    );
+  });
+  make(ty, &_subst_list(s, &arguments), &texts)
 });
 /// The Struct arm's body under the substitution the arm chose. A recursive
 /// struct's self-shell goes through `_subst_shell`.
@@ -1075,23 +1141,31 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
         },
         // Struct / Enum / Union — recurse into field types.
         Rc(.Struct({ id : _ })) => match(
-          // Nominal boundary — see _without_len_vars.
-          _without_len_vars(s),
-          .Some(m) => {
-            mut(s_nom) := m;
-            _subst_struct_with(&mut s_nom, ty)
-          },
-          .None => _subst_struct_with(s, ty)
+          _instance_at_values(s, ty),
+          .Some(instance) => instance,
+          .None => match(
+            // Nominal boundary — see _without_len_vars.
+            _without_len_vars(s),
+            .Some(m) => {
+              mut(s_nom) := m;
+              _subst_struct_with(&mut s_nom, ty)
+            },
+            .None => _subst_struct_with(s, ty)
+          )
         ),
         // EnumT has variant_fields : ArrayList(ArrayList(TypeValue)) — nested.
         Rc(.EnumT(..)) => match(
-          // Nominal boundary — see _without_len_vars.
-          _without_len_vars(s),
-          .Some(m) => {
-            mut(s_nom_e) := m;
-            _subst_enum_with(&mut s_nom_e, ty)
-          },
-          .None => _subst_enum_with(s, ty)
+          _instance_at_values(s, ty),
+          .Some(instance) => instance,
+          .None => match(
+            // Nominal boundary — see _without_len_vars.
+            _without_len_vars(s),
+            .Some(m) => {
+              mut(s_nom_e) := m;
+              _subst_enum_with(&mut s_nom_e, ty)
+            },
+            .None => _subst_enum_with(s, ty)
+          )
         ),
         Rc(.Union(name, labels, types)) => {
           new_types := _subst_list(s, &types.*);
@@ -1210,6 +1284,8 @@ export(
   subst_limit_to,
   subst_lookup,
   subst_add_len_var,
+  subst_add_value,
+  set_instance_of_values,
   subst_lookup_len_var,
   substitute,
   substitute_all,

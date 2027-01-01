@@ -71,6 +71,10 @@ clamp :: (
 
 子句中出现第二项是 E0957。`decreases(M1, M2)` 是一个按字典序比较的测度，因此只写一次。
 
+子句不改变任何东西。`requires`、`ensures`、`invariant` 或 `decreases` 给在它之外绑定的位置赋值，或以
+`&mut` 借出它，是 E0959：子句是否运行不能改变程序的行为。子句自己声明的局部变量可以写入，它所调用函数的
+局部变量也可以。`assert` 是语句而不是子句，可以写入。
+
 ### `requires` 的消息
 
 `requires` 失败是调用者的错误，因此它可以说明要求是什么。它的第二个参数就是消息，类型为 `&str`，
@@ -616,6 +620,10 @@ next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
 `invariant` 或它们的 `logic` 函数陈述。在规约或证明内部，代码本身已经是幽灵代码，在那里
 写 `ghost(...)` 也是 `E0929`。
 
+`forall` 与 `exists` 先写一个或多个绑定 `name : Type`，再写条件。`forall` 是保留名字；
+`exists` 是普通名字（`std/fs/file` 导出了函数 `exists`）：在子句和 `assert` 中，第一个实参是绑定时，
+`exists(...)` 是量词，否则就是对程序自己的 `exists` 的调用。
+
 `assert` 可以读取幽灵名字、使用量词或调用 `logic` 函数。这时它整体都是规约，任何部分都不会运行，
 即使其条件中有一部分本可以运行；本次运行把它计为 `unchecked`，并指出该 `assert` 与原因。
 要保留能运行的部分，请写成两个 `assert`：
@@ -1041,6 +1049,11 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 而不信任产生该证明的任何东西。它读取
 [`lean4export`](https://github.com/leanprover/lean4export) 写出的文件（格式 3.2，
 Lean v4.38 起）。这个命令不读取 Yo 源码。`--report` 找到的证明由同一个内核接受（[证明了什么](#证明了什么)）。
+
+这个内核接受了整个 [Mathlib](https://github.com/leanprover-community/mathlib4)（提交 `59eeb892`）：
+573,487 个定理和 235,623 个定义，所用公理只有 `propext`、`Classical.choice` 和 `Quot.sound` 三条，
+用了 78 分钟 CPU 时间和 5.5 GB 内存。这说明有效的证明能通过；无效的证明是否会被拒绝是另一个问题，
+Yo 的测试用改动过的证明和专门为骗过内核而写的文件来检验它。
 
 ```bash
 yo kernel check Nat.ndjson

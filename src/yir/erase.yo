@@ -9,12 +9,14 @@
 //! Which checks may go is not decided here. `Ranges.holds` says what a range has
 //! that a run could stop at, because a proof of the check is a proof for the
 //! runs that reach it: a `check`, a call, a `diverge` or an `asm` in the range
-//! ends some runs, and with the range they would go on.
+//! ends some runs, and with the range they would go on. It also says whether a
+//! run could tell that the range is gone (`leaves_no_trace`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../token.yo");
 { Body, StmtId, FnRefId, LocalKind, Stmt, Rvalue, CheckFail, Access, AccessKind, Provenance, stmt_accesses } :: import("./body.yo");
 { Graph } :: import("./graph.yo");
+{ is_built_in_place, runs_unseen } :: import("./unseen.yo");
 _NEVER :: u32(4294967295);
 /// Where each local is used first and last. The end of its storage is no use.
 Ranges :: struct(_first : ArrayList(u32), _last : ArrayList(u32));
@@ -67,6 +69,33 @@ changes_outside :: (
   stmt_accesses(body, s, &mut accesses);
   accesses.iter().any({ body }(a) => (match(a.kind, .Assign => true, .Move => true, .Drop(_) => true, _ => false) && _is_outside(body, a.place)))
 });
+/// Whether nobody can tell that statement `s` is gone when nothing reads the locals
+/// it sets: it changes nothing outside, ends no run, and does nothing in C that the
+/// body does not show (`runs_unseen`). A check ends a run when it fails, and a call of a
+/// function does what its body does; those two are asked elsewhere.
+leaves_no_trace :: (
+  fn(
+    body : &Body,
+    s : StmtId,
+    requires(usize(s) < body.stmts.len()),
+    ensures(!r || match(&body.stmts(usize(s)), (.Drop(..) | .Suspend(..) | .Asm(..) | .Diverge) => false, _ => true))
+  ) -> (r : bool)
+)(
+  !runs_unseen(body, usize(s)) && !changes_outside(body, s) && match(
+    &body.stmts(usize(s)),
+    .Assign(_, rv) => match(
+      rv,
+      (.Use(_) | .Ref(..) | .AddrOf(_) | .Discriminant(_) | .Len(_) | .Prim(..) | .Cast(..)) => true,
+      .Aggregate(kind, ty, _) => is_built_in_place(kind.*, ty),
+      .Call(.Direct(_), _) => true,
+      .Call(..) => false,
+      .Opaque(..) => false
+    ),
+    (.Check(..) | .Read(_) | .StorageDead(_) | .Branch(..) | .Jump(_) | .Return) => true,
+    // A drop can run a `Drop` impl of the program.
+    (.Drop(..) | .Suspend(..) | .Asm(..) | .Diverge) => false
+  )
+);
 /// Whether an access changes the local of its place: takes its value away, ends
 /// it or gives it another. A write to a place outside does not (`changes_outside`
 /// is the question there), nor do a pointer and a `&mut` that are only made.
@@ -79,8 +108,8 @@ _changes_local :: (fn(body : &Body, a : &Access, requires(usize(a.place) < body.
     _ => false
   )
 );
-/// What a range has that can end a run or change what is read after it, or that
-/// this file does not judge.
+/// What a range has that can end a run or that one can tell, or that this file does
+/// not judge.
 Stops :: struct(checks : ArrayList(StmtId), calls : ArrayList(FnRefId), other : bool);
 impl(
   Ranges,
@@ -155,29 +184,19 @@ impl(
     mut(stops) := Stops(checks : ArrayList(StmtId).new(), calls : ArrayList(FnRefId).new(), other : false);
     (mut(i) : StmtId) = from;
     while(i < s, i = (i + u32(1)), {
-      // What is written outside stays written.
-      if(changes_outside(body, i), {
+      if(!leaves_no_trace(body, i), {
         stops.other = true;
       });
       match(
         &body.stmts(usize(i)),
         .Check(..) => stops.checks.push(i),
         .Assign(_, .Call(.Direct(f), _)) => stops.calls.push(f.*),
-        .Assign(_, .Call(..)) => {
-          stops.other = true;
-        },
-        // A drop can run a `Drop` impl of the program.
-        .Drop(..) => {
-          stops.other = true;
-        },
-        .Diverge => {
-          stops.other = true;
-        },
-        .Asm(..) => {
-          stops.other = true;
-        },
         _ => ()
       );
+    });
+    // The check reads its operand.
+    if(runs_unseen(body, usize(s)), {
+      stops.other = true;
     });
     stops
   })
@@ -277,4 +296,4 @@ _renumbered :: (fn(s : &Stmt, now : &ArrayList(u32), ensures(match(s, .Return =>
     _ => s.clone()
   )
 );
-export(through_pointer, changes_outside, Ranges, Stops, range_of, erase_checks);
+export(through_pointer, leaves_no_trace, Ranges, Stops, range_of, erase_checks);

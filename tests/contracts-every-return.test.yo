@@ -273,7 +273,7 @@ comptime_expect_error(
   a_clause_writing_the_holder_place :: (fn(buf : &mut i32, ensures(bump_i32(buf))) -> RefEnsuresWriter(buf))({
     RefEnsuresWriter(buf)(r : buf)
   }),
-  "Cannot write `buf.*` here"
+  "`buf` is bound outside the clause"
 );
 test("a &mut holder result under an ensures that reads its parameter", {
   mut(n) := i32(0);
@@ -312,8 +312,8 @@ test("a compile-time function whose every path returns under an ensures", {
 });
 
 // The exit binding of a reference result holds the parameters the result may
-// point into read-only: a clause may read them, never write them (a write
-// could move the place the result points into).
+// point into read-only, and no clause writes what is bound outside it (E0959):
+// here the write could move the place the result points into.
 grow_list :: (fn(xs : &mut ArrayList(i32)) -> bool)({
   xs.push(i32(0));
   true
@@ -322,7 +322,7 @@ comptime_expect_error(
   a_clause_writing_the_result_place :: (fn(xs : &mut ArrayList(i32), ensures(grow_list(xs))) -> &mut i32)({
     &mut xs(usize(0))
   }),
-  "Cannot write `xs.*` here"
+  "`xs` is bound outside the clause"
 );
 
 // issues/fixed/2026-12-22-a-runtime-ensures-rejects-a-body-that-only-panics.md:

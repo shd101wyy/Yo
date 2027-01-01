@@ -86,6 +86,12 @@ clamp :: (
 A second item in a clause is E0957. `decreases(M1, M2)` is one measure, compared
 lexicographically, so it is written once.
 
+A clause changes nothing. A `requires`, `ensures`, `invariant` or `decreases`
+that assigns a place bound outside it, or lends it `&mut`, is E0959: whether the
+clause runs must not change what the program does. A local that the clause
+declares may be written, and so may the locals of a function that it calls. An
+`assert` is a statement, not a clause, and may write.
+
 ### A message on a `requires`
 
 A `requires` that fails is the caller's mistake, so it may say what was asked.
@@ -718,6 +724,11 @@ name. A value that changes across a loop is stated by an `invariant` over the
 loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
 
+`forall` and `exists` take one or more binders `name : Type` and then the condition.
+`forall` is a reserved name. `exists` is an ordinary one (`std/fs/file` exports a
+function `exists`): in a clause and in an `assert`, `exists(...)` is the quantifier
+when its first argument is a binder, and a call of the program's `exists` otherwise.
+
 An `assert` may read a ghost name, quantify or call a `logic` function. It is then
 specification as a whole and nothing of it runs, also where a part of its condition
 could; the run counts it `unchecked` and names the `assert` and the reason. Write two
@@ -1222,6 +1233,12 @@ checks a finished proof and trusts nothing that produced it. It reads the file
 [`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
 from Lean v4.38 on). The command reads no Yo source.
 The same kernel accepts the proofs that `--report` finds ([What is proved](#what-is-proved)).
+
+The kernel accepts all of [Mathlib](https://github.com/leanprover-community/mathlib4) at commit
+`59eeb892`: 573,487 theorems and 235,623 definitions, over the three axioms `propext`,
+`Classical.choice` and `Quot.sound`, in 78 minutes of CPU time and 5.5 GB. That shows that valid proofs
+pass. Whether an invalid one is refused is another question, and Yo's tests ask it with
+altered proofs and with files made to fool a kernel.
 
 ```bash
 yo kernel check Nat.ndjson
