@@ -1293,6 +1293,11 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    pass accepted, and the address sanitizer reported. So the checker's first rejection of a body stood beside the pass
    for four releases, until every program that only the tree checker refused was read: the holes of the pass were closed
    (their programs are in `tests/origins/unsound/`), and the right programs are accepted now.
+   Of the 461 attack programs the pass alone accepts two more than both checkers did, and both are right:
+   `G.get_or_init(...)` of a module-level `OnceLock` (its value is written once and never moves, so the reference lives
+   as long as the program, Rust's `&'static T`; the wrong twins stay refused, `tests/origins/unsound/once-lock-*.yo`),
+   and a `&Dyn(Tr)` of a struct that holds a `&str` which nothing changes while the reference lives. They are
+   `a-oncelock-global-lends-its-value` and `a-dyn-reference-to-a-holder-that-nothing-changes` in `tests/origins/accepted/`.
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests. Open: the future's origin.
 4. **The raises and what only they use** (done): the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
