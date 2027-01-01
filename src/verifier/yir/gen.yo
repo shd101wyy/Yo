@@ -86,7 +86,6 @@
   Place,
   PlaceId,
   PrimOp,
-  Region,
   RegionId,
   RegionKind,
   RuntimeFn,
@@ -113,7 +112,6 @@
   Symbols,
   Val,
   ValNode,
-  either_reach,
   goes_through_counted,
   goes_through_owned,
   owns_memory,
@@ -1440,57 +1438,6 @@ makes_raw_pointer :: (fn(body : &Body, ensures(!makes || (body.stmts.len() > usi
   false
 });
 _reaches :: (fn(r : Reach, ensures(some == (r.lends || r.raw))) -> (some : bool))(r.lends || r.raw);
-_no_reach :: (fn(ensures(!r.lends && !r.raw)) -> (r : Reach))(Reach(lends : false, raw : false));
-/// What statement `s` may write besides its destination's own local, from
-/// the types alone: what a loop forgets at its head.
-_static_reach :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!r.lends || (body.stmts.len() > usize(0)))) -> (r : Reach))({
-  (mut(r) : Reach) = _no_reach();
-  match(
-    &body.stmts(s),
-    .Assign(dest, rv) => {
-      match(
-        dest,
-        .Some(d) => {
-          pl := body.places(usize(d.*));
-          (mut(i) : u32) = u32(0);
-          while(i < pl.step_count, i = (i + u32(1)), {
-            match(
-              body.steps(usize(pl.first_step + i)),
-              .DerefRef(_) => {
-                r = either_reach(r, Reach(lends : true, raw : false));
-              },
-              .DerefRaw => {
-                r = either_reach(r, Reach(lends : true, raw : true));
-              },
-              _ => ()
-            );
-          });
-        },
-        .None => ()
-      );
-      match(
-        rv,
-        .Call(callee, args) => {
-          mut(operands) := ArrayList(Operand).new();
-          call_operands(body, callee, args.*, &mut operands);
-          (mut(i) : usize) = usize(0);
-          while(i < operands.len(), i = (i + usize(1)), {
-            r = either_reach(r, match(operand_type(body, operands(i)), .Ok(t) => reach_of(&t), .Err(_) => Reach(lends : true, raw : true)));
-          });
-        },
-        _ => ()
-      );
-    },
-    .Drop(place, _, _) => {
-      r = match(place_type(body, place.*), .Ok(t) => if(has_drop_glue(&t), reach_of(&t), _no_reach()), .Err(_) => Reach(lends : true, raw : true));
-    },
-    .Suspend(..) => {
-      r = Reach(lends : true, raw : true);
-    },
-    _ => ()
-  );
-  r
-});
 /// The function that `f` names in `body`: the one the evaluator resolved, or the
 /// member `<type id>.<name>` of a type whose impl was not finished there
 /// (`FnRef`). The finished type has it in its table, where another may have the
@@ -1590,15 +1537,6 @@ _runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ens
     unseen = (unseen || match(o.*, .Func(f) => _may_be_macro(&body.fns(usize(f)).linkage), _ => false));
   });
   unseen
-});
-/// The path of `place` goes through a raw pointer.
-_through_raw :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
-  pl := body.places(usize(place));
-  mut(through) := false;
-  for(usize(0) .. usize(pl.step_count), i => {
-    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRaw => true, _ => false));
-  });
-  through
 });
 /// `place` is a `mut` global or lies in one. A reference that `unsafe` code
 /// made may name it, so a write to it is one through a raw pointer.
@@ -1705,24 +1643,6 @@ _writes_only_lent :: (fn(body : &Body, s : usize, requires(s < body.stmts.len())
     _ => false
   )
 );
-/// The path of `place` goes through a reference.
-_through_reference :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
-  pl := body.places(usize(place));
-  mut(through) := false;
-  for(usize(0) .. usize(pl.step_count), i => {
-    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false));
-  });
-  through
-});
-/// The path of `place` goes through memory that a value owns.
-_through_owned :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
-  pl := body.places(usize(place));
-  mut(through) := false;
-  for(usize(0) .. usize(pl.step_count), i => {
-    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefOwn(_) => true, _ => false));
-  });
-  through
-});
 /// One of `operands` gives a callee memory that its value owns, which the
 /// callee may write although it was lent nothing.
 _gives_memory :: (fn(body : &Body, operands : &ArrayList(Operand), known : &mut HashMap(String, bool), ensures(!gives || (operands.len() > usize(0)))) -> (gives : bool))({
@@ -1732,10 +1652,10 @@ _gives_memory :: (fn(body : &Body, operands : &ArrayList(Operand), known : &mut 
   });
   gives
 });
-/// The storage of local `l` ends inside the loop `r`.
-_ends_in :: (fn(body : &Body, r : &Region, l : LocalId, ensures(!ends || (body.stmts.len() > usize(0)))) -> (ends : bool))({
+/// The storage of local `l` ends inside the statements `first` to `end`.
+_ends_in :: (fn(body : &Body, first : usize, end : usize, l : LocalId, requires(end <= body.stmts.len()), ensures(!ends || (first < end))) -> (ends : bool))({
   mut(ends) := false;
-  for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
+  for(first .. end, s => {
     ends = (ends || match(&body.stmts(s), .StorageDead(d) => (d.* == l), _ => false));
   });
   ends
@@ -2066,7 +1986,6 @@ impl(
         while(i < list.count, i = (i + u32(1)), {
           parts.push(try(self.operand_val(body, st, body.operands(usize(list.first + i)))));
         });
-        if(!_is_built_in_place(kind.*, &ty), self.forget_raw(st));
         whole := match(record_fields(&ty), .Some(fields) => (fields.len() == parts.len()), .None => false);
         elements := match(_array_len(&ty), .Some(n) => n, .None => usize(0));
         .Some(
@@ -2176,71 +2095,6 @@ impl(
       },
       .Opaque(..) => .None
     )
-  }),
-  /// Whether statement `s` of the loop `r`, which is entered in `st`, may write
-  /// through a raw pointer: it calls or ends something that may, or it writes
-  /// through a `&mut` that a callee may have made of one.
-  _writes_what_it_likes : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, r : &Region, s : usize, requires(s < body.stmts.len()), ensures(!may || (body.stmts.len() > usize(0)))) -> (may : bool))(
-    _runs_unseen(body, s) || match(
-      &body.stmts(s),
-      .Assign(_, .Call(callee, args)) => {
-        mut(operands) := ArrayList(Operand).new();
-        call_operands(body, callee, args.*, &mut operands);
-        mut(may) := self._may_write_raw(bodies, body, callee);
-        for(&operands, o => {
-          lends := match(operand_type(body, o.*), .Ok(t) => reach_of(&t).lends, .Err(_) => true);
-          may = (may || (lends && !self._is_known_loan(body, st, r, o.*)));
-        });
-        may
-      },
-      .Assign(.Some(dest), rv) => (!match(rv, .Aggregate(kind, ty, _) => _is_built_in_place(kind.*, ty), _ => true) || _is_mut_global(body, dest.*) || (_through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*))),
-      .Drop(..) => _is_call_or_glue(body, s),
-      .Suspend(..) => true,
-      _ => false
-    )
-  ),
-  /// Whether the operand `o` is a `&mut` that the body made itself, of a local
-  /// or of what a parameter of its own names, wherever it was made.
-  _is_known_loan : (fn(self : &Self, body : &Body, st : &State, r : &Region, o : Operand, ensures(!known || (body.stmts.len() > usize(0)))) -> (known : bool))({
-    place := match(o, .Copy(p) => p, .Move(p) => p, _ => return(false));
-    pl := body.places(usize(place));
-    if(pl.step_count != u32(0), {
-      return(false);
-    });
-    mut(made) := false;
-    mut(known) := true;
-    for(
-      &body.stmts,
-      s => if(match(stored_place(s), .Some(d) => (body.places(usize(d)).local == pl.local), .None => false), {
-        made = true;
-        known = (
-          known && match(
-            s,
-            .Assign(_, .Ref(true, of, _)) => ((!_through_reference(body, of.*) && !_through_raw(body, of.*)) || self._through_parameter(body, st, r, of.*)),
-            _ => false
-          )
-        );
-      })
-    );
-    made && known
-  }),
-  /// Whether `place` is written through one `&mut` alone, a parameter's that
-  /// the loop `r` does not change.
-  _through_parameter : (fn(self : &Self, body : &Body, st : &State, r : &Region, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!is || _through_reference(body, place))) -> (is : bool))({
-    pl := body.places(usize(place));
-    mut(steps) := if(_through_raw(body, place), usize(2), usize(0));
-    for(
-      usize(0) .. usize(pl.step_count),
-      i => if(match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false), {
-        steps = (steps + usize(1));
-      })
-    );
-    entry := match(st.vals.get(self.base + usize(pl.local)), .Some(v) => match(v, Rc(.Sym(id)) => self.symbols.all(id.*).entry, _ => false), .None => false);
-    mut(same) := ((steps == usize(1)) && entry);
-    for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
-      same = (same && match(stored_place(&body.stmts(s)), .Some(d) => ((body.places(usize(d)).local != pl.local) || _through_reference(body, d)), .None => true));
-    });
-    same
   }),
   /// Whether a call of `callee` may write a place that its arguments did not
   /// lend it. It may not when each body that it can enter is at hand and
@@ -2721,49 +2575,31 @@ impl(
   // -------------------------------------------------------------------------
   // Loops
   // -------------------------------------------------------------------------
-  /// Forget at the head of loop `r` all that one turn of it may write, as the
-  /// types of its statements say: each local it assigns, and what its writes
-  /// through references, its calls and its drops reach. What is left holds
-  /// before every turn.
-  _forget_turns : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, r : &Region, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
-    (mut(reach) : Reach) = Reach(lends : false, raw : self.raw);
-    mut(writes) := false;
-    mut(owned) := false;
-    (mut(s) : usize) = usize(r.first);
-    while((s < usize(r.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
-      match(
+  /// Forget at the head of the loop `first` to `end` all but the locals that it
+  /// does not store in and whose address nobody has: no statement of it can write
+  /// those, and nothing is asked of any other.
+  _forget_turns : (fn(self : &mut Self, body : &Body, st : &mut State, first : usize, end : usize, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
+    for(
+      first .. end,
+      s => match(
         stored_place(&body.stmts(s)),
         .Some(d) => {
           l := (self.base + usize(body.places(usize(d)).local));
-          ty := Rc.clone(self.types(l));
-          // One that is unset here is set again in every turn that reads it.
-          // One that is lent and outlives the turn has a value from the last.
-          if(!_is_unset(&st.vals(l)) || (self.lends.ever(l) && !_ends_in(body, r, body.places(usize(d)).local)), {
+          if(!_is_unset(&st.vals(l)), {
+            ty := Rc.clone(self.types(l));
             st.vals(l) = self.unknown(&ty, "loop");
           });
-          writes = (writes || self.lends.any(l));
-          owned = (owned || self.lends.outside(l) || _through_owned(body, d));
         },
         .None => ()
-      );
-      match(
-        &body.stmts(s),
-        .Assign(_, .Call(callee, args)) => {
-          mut(operands) := ArrayList(Operand).new();
-          call_operands(body, callee, args.*, &mut operands);
-          owned = (owned || _gives_memory(body, &operands, &mut self.owners));
-        },
-        _ => ()
-      );
-      one := if(self._writes_what_it_likes(bodies, body, st, r, s), Reach(lends : true, raw : true), _static_reach(body, s));
-      reach = either_reach(reach, one);
-    });
-    cond(
-      owned => self._forget_others(st, .None),
-      writes => self._forget_made(st),
-      true => ()
+      )
     );
-    self.forget(st, reach);
+    for(st.vals.indices(), l => {
+      if(self.lends.ever(l) && !_is_unset(&st.vals(l)), {
+        ty := Rc.clone(self.types(l));
+        st.vals(l) = self.unknown(&ty, "loop");
+      });
+    });
+    self.forget_raw(st);
   }),
   /// The state at the head of the loops that start at statement `first`,
   /// before any of their turns, from the state `st` in which they are
@@ -2779,10 +2615,9 @@ impl(
   /// the run has there at that moment. What is kept never names a new symbol,
   /// so the facts of `st` stay true.
   ///
-  /// A part that the types of the loop's statements say no turn can write
-  /// (`_forget_turns`) is kept whatever the walk says of it: a callee that is
-  /// followed into its raw pointers makes the walk forget more than its
-  /// arguments reach.
+  /// The walk of the turn is the only thing that says what a turn may write.
+  /// When it cannot be read, or the work is used up, next to nothing is kept
+  /// (`_forget_turns`).
   enter_loop : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, first : usize, requires(first < body.stmts.len()), ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
     // How many turns ran before this one is not known either.
     _lose(st, String.from("loop"));
@@ -2793,19 +2628,24 @@ impl(
         end = end.max(usize(r.end));
       })
     );
-    mut(by_type) := st.clone();
-    for(body.regions.indices(), r => {
-      region := body.regions(r);
-      if((region.kind == RegionKind.Loop) && (usize(region.first) == first) && (region.end > region.first), self._forget_turns(bodies, body, &mut by_type, &region));
-    });
-    // A lent local that a turn sets and does not end has a value before the
-    // later turns (`write_loc` asks whether it has one).
+    last := end.min(body.stmts.len());
+    // One that is unset here is set again in every turn that reads it. But a
+    // lent local that a turn sets and does not end has a value from the last one
+    // (`write_loc` asks whether it has one).
     for(
-      st.vals.indices(),
-      l => if(_is_unset(&st.vals(l)) && !_is_unset(&by_type.vals(l)), {
-        ty := Rc.clone(self.types(l));
-        st.vals(l) = self.unknown(&ty, "unset");
-      })
+      first .. last,
+      s => match(
+        stored_place(&body.stmts(s)),
+        .Some(d) => {
+          local := body.places(usize(d)).local;
+          l := (self.base + usize(local));
+          if(_is_unset(&st.vals(l)) && self.lends.ever(l) && !_ends_in(body, first, last, local), {
+            ty := Rc.clone(self.types(l));
+            st.vals(l) = self.unknown(&ty, "unset");
+          });
+        },
+        .None => ()
+      )
     );
     name := self._loop_name(first);
     mut(change) := match(self.turns.get(&name).cloned(), .Some(c) => if(c.locals.len() == st.vals.len(), c, _no_change(st.vals.len())), .None => _no_change(st.vals.len()));
@@ -2815,7 +2655,7 @@ impl(
       named := self.next_name;
       mut(head) := self._after_turns(st, &change);
       walked := self.contracted.len();
-      backs := self._turn(bodies, body, first, end.min(body.stmts.len()), &head);
+      backs := self._turn(bodies, body, first, last, &head);
       // After a statement that was not read nothing is known of the state.
       if(backs.iter().any(b => b.gave_up.is_some()), break);
       mut(all) := change.clone();
@@ -2823,14 +2663,14 @@ impl(
       // A write through a reference: each one that is known at the entry or
       // after a turn is compared, and what any other points at is not kept.
       began := head.epoch;
-      if(!all.epoch && (st.epoch != by_type.epoch) && backs.iter().any(b => (b.epoch != began)), {
+      if(!all.epoch && backs.iter().any(b => (b.epoch != began)), {
         all.epoch = true;
         more = true;
         _note_pointed(&st.pointed, &mut all);
         for(&backs, b => _note_pointed(&b.pointed, &mut all));
       });
       for(&backs, b => {
-        found := self._note_change(&head, b, st, &by_type, &mut all);
+        found := self._note_change(&head, b, &mut all);
         more = (more || found);
       });
       if(!more, {
@@ -2844,7 +2684,7 @@ impl(
       });
       change = all;
     });
-    st.* = by_type;
+    self._forget_turns(body, st, first, last);
   }),
   /// Add to `head`, the state before every turn of the loop at `first`, what
   /// may be true there of the integers its turns change (`guess.yo`). `st` is
@@ -3108,12 +2948,11 @@ impl(
     if(all, _all_changed(), Rc.new(_Changed.Parts(parts : parts)))
   }),
   /// Add to `all` what differs between `head`, where a turn began, and
-  /// `back`, where it came back, but for what is the same in `entry` and in
-  /// `by_type`: that no turn can write. Whether `all` did not have it.
-  _note_change : (fn(self : &mut Self, head : &State, back : &State, entry : &State, by_type : &State, all : &mut _TurnChange, requires((all.locals.len() == head.vals.len()) && (head.vals.len() == back.vals.len()) && (entry.vals.len() == by_type.vals.len()) && (head.vals.len() == entry.vals.len())), ensures(all.locals.len() == old(all.locals.len()))) -> (more : bool))({
+  /// `back`, where it came back. Whether `all` did not have it.
+  _note_change : (fn(self : &mut Self, head : &State, back : &State, all : &mut _TurnChange, requires((all.locals.len() == head.vals.len()) && (head.vals.len() == back.vals.len())), ensures(all.locals.len() == old(all.locals.len()))) -> (more : bool))({
     mut(more) := false;
     for(head.vals.indices(), l => {
-      if(!_is_unset(&head.vals(l)) && !same_val(&entry.vals(l), &by_type.vals(l)) && !_covers(&all.locals(l), &_all_changed()), {
+      if(!_is_unset(&head.vals(l)) && !_covers(&all.locals(l), &_all_changed()), {
         ty := Rc.clone(self.types(l));
         c := self._difference(&head.vals(l), &back.vals(l), &ty, u32(0));
         if(!_covers(&all.locals(l), &c), {
@@ -3122,7 +2961,7 @@ impl(
         });
       });
     });
-    if(!all.made && (back.made_epoch != head.made_epoch) && (entry.made_epoch != by_type.made_epoch), {
+    if(!all.made && (back.made_epoch != head.made_epoch), {
       all.made = true;
       more = true;
     });
@@ -3274,9 +3113,10 @@ impl(
   statement : (fn(self : &mut Self, bodies : &Bodies, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), returned : &mut ArrayList(State), back : &mut ArrayList(_Back), requires((s < body.stmts.len()) && (waiting.len() == body.stmts.len())), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
     mut(now) := st;
     (mut(falls) : bool) = true;
-    // C may do that before or after what else the statement does.
-    unseen := _runs_unseen(body, s);
-    if(unseen, self.forget_raw(&mut now));
+    // What it may write beyond what the arms below write it may write
+    // before or after they do. A call says it of its callee there.
+    wild := !_writes_only_lent(body, s);
+    if(wild, self.forget_raw(&mut now));
     match(
       &body.stmts(s),
       .Assign(dest, rv) => {
@@ -3293,7 +3133,7 @@ impl(
           ),
           .None => _give_up(&mut now)
         );
-        if(unseen, self.forget_raw(&mut now));
+        if(wild, self.forget_raw(&mut now));
       },
       .Read(_) => (),
       .StorageDead(l) => {
