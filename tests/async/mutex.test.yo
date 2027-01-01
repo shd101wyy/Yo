@@ -325,3 +325,66 @@ test("Test a mutable borrow through an Arc is still E0909", {
     _v := io.await(unsafe(peek_mut(&mut a.*, io)));
   }, "mutably across its suspension");
 });
+// ---------------------------------------------------------------------------
+// `set` never dropped the value it replaced, and a `Drop` that comes back to
+// the mutex must find it free
+// (issues/fixed/2027-01-02-the-async-mutex-s-set-writes-the-value-a-with-lock-body-holds-and-leaks-the-old-one.md).
+// ---------------------------------------------------------------------------
+_DropLog :: struct(id : i32, drops : Rc(RefCell(ArrayList(i32))));
+impl(
+  _DropLog,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.drops.*.with_mut(l => l.push(self.id));
+    })
+  )
+);
+test("Test set drops the value it replaces, once", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    m := Mutex(_DropLog).new(_DropLog(id : i32(1), drops : Rc.clone(drops)));
+    m.set(_DropLog(id : i32(2), drops : Rc.clone(drops)));
+    assert(drops.*.with(l => ((l.len() == usize(1)) && (l(usize(0)) == i32(1)))), "the old value is dropped by set");
+    io.await(
+      m.with_lock(v => {
+        v.* = _DropLog(id : i32(3), drops : Rc.clone(drops));
+      }, io)
+    );
+    assert(drops.*.with(l => ((l.len() == usize(2)) && (l(usize(1)) == i32(2)))), "a store in the body drops too");
+  };
+  assert(drops.*.with(l => ((l.len() == usize(3)) && (l(usize(2)) == i32(3)))), "and the last with the mutex");
+});
+_SetAgain :: struct(log : Rc(RefCell(ArrayList(i64))), m : Option(Rc(Mutex(i64))));
+impl(
+  _SetAgain,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      match(
+        &self.m,
+        .Some(m) => {
+          m.*.set(m.*.get() + i64(1));
+          self.log.*.with_mut(l => l.push(m.*.get()));
+        },
+        .None => ()
+      );
+    })
+  )
+);
+test("Test set runs the old value's Drop outside the guard", {
+  log := Rc.new(RefCell(ArrayList(i64)).new(ArrayList(i64).new()));
+  other := Rc.new(Mutex(i64).new(i64(0)));
+  m := Mutex(_SetAgain).new(_SetAgain(log : Rc.clone(log), m : .Some(Rc.clone(other))));
+  m.set(_SetAgain(log : Rc.clone(log), m : .None));
+  assert(log.*.with(l => ((l.len() == usize(1)) && (l(usize(0)) == i64(1)))), "the Drop ran and used a mutex");
+});
+test("Test a mutex over unit, set and get", {
+  m := Mutex(unit).new(());
+  m.set(());
+  m.get();
+  io.await(
+    m.with_lock(v => {
+      v.* = ();
+    }, io)
+  );
+  assert(!m.is_locked(), "released");
+});
