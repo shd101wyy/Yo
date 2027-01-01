@@ -64,6 +64,7 @@
 //! waiter queue with FIFO acquisition. The mutex is a move-only value shared
 //! as `Arc(Mutex(T))`.
 { ArrayList } :: import("../collections/array-list");
+{ replace } :: import("../mem");
 { Waker, Park } :: import("./waker.yo");
 { RawMutex, __yo_thread_self } :: import("../sync/mutex");
 
@@ -84,6 +85,10 @@ _LockState :: struct(
   /// The ticket of the waiter the lock was handed to, until it resumes and
   /// takes it; `0` when the lock is free or held by a task that took it.
   _handed : u64,
+  /// True while a `with_lock` body holds the value as `&mut T`. Until the body
+  /// returns nothing else may read, write or lend the value, and only that
+  /// `with_lock` may release the lock.
+  _lent : bool,
   _next_ticket : u64,
   /// Waiters in arrival order. `unlock` hands the lock to the FRONT one,
   /// which is what makes acquisition FIFO; a stack here would starve the
@@ -137,10 +142,40 @@ impl(
       unsafe(consume(st.*._locked = false));
     });
   }),
-  /// Release the lock: `Mutex.unlock` and `with_lock`'s unlocker.
-  _release : (fn(self : &Self) -> unit)({
+  /// Mark the value as lent to a `with_lock` body. The caller holds the async
+  /// lock; the mark itself is exclusive, so two bodies never hold the value
+  /// even when somebody released a lock that was not theirs.
+  _lend : (fn(self : &Self) -> unit)({
     self._guard.lock();
     st := self._state();
+    free := (unsafe(st.*._locked) && !unsafe(st.*._lent));
+    if(!free, {
+      self._guard.unlock();
+      __yo_panic("Mutex.with_lock: the lock was released by a task that does not hold it");
+    });
+    unsafe(consume(st.*._lent = true));
+    self._guard.unlock();
+  }),
+  /// Enter a guarded access to the value (`get`, `set`): the guard is held on
+  /// return. Panics while a `with_lock` body holds the value.
+  _enter_value : (fn(self : &Self, what : &str) -> unit)({
+    self._guard.lock();
+    if(unsafe(self._state().*._lent), {
+      self._guard.unlock();
+      __yo_panic(what);
+    });
+  }),
+  /// Release the lock: `Mutex.unlock` and the unlockers of `with_lock` and
+  /// `with_lock_async`. `lent` is true for `with_lock`'s own, which takes the
+  /// value back from its body; any other release panics while a body holds it.
+  _release : (fn(self : &Self, lent : bool) -> unit)({
+    self._guard.lock();
+    st := self._state();
+    if(unsafe(st.*._lent) != lent, {
+      self._guard.unlock();
+      __yo_panic("Mutex.unlock: a with_lock body holds the value");
+    });
+    unsafe(consume(st.*._lent = false));
     held := unsafe(st.*._locked);
     // A lock still being handed to a waiter is that waiter's, not the
     // caller's.
@@ -214,16 +249,20 @@ impl(
     })
   )
 );
-/// Releases a `with_lock` section when it is dropped, so the async lock is
-/// let go on every way out of the section's frame, as `std/sync`'s
-/// `__MutexUnlocker` does for the blocking lock. Private: it holds its own
-/// handle on the mutex's core.
-_AsyncUnlocker :: struct(_core : Arc(_Core));
+/// Releases a `with_lock` or `with_lock_async` section when it is dropped, so
+/// the async lock is let go on every way out of the section's frame, as
+/// `std/sync`'s `__MutexUnlocker` does for the blocking lock. Private: it holds
+/// its own handle on the mutex's core.
+_AsyncUnlocker :: struct(
+  _core : Arc(_Core),
+  /// Whether the section lent the value to its body (`with_lock`).
+  _lent : bool
+);
 impl(
   _AsyncUnlocker,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      self._core.*._release();
+      self._core.*._release(self._lent);
     })
   )
 );
@@ -249,8 +288,8 @@ Mutex :: (fn(comptime(T) : Type) -> comptime(Type))(
 );
 // SAFETY: every read and write of the lock state goes through the core's
 // guard, one thread at a time; the value is read and written under the guard
-// or by the task holding the async lock; and wakers are thread-safe
-// (`std/async/waker`). So the mutex may be moved to and shared between threads
+// (`get`, `set`), or by the one `with_lock` body it is lent to, and `_lent`
+// keeps the two apart; and wakers are thread-safe (`std/async/waker`). So the mutex may be moved to and shared between threads
 // whenever `T` may be moved between them: `Sync` for `T <: Send`, as
 // `std/sync`'s `Mutex` and Rust's `tokio::sync::Mutex`.
 unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Send()));
@@ -264,14 +303,14 @@ impl(
       _core : Arc.new(
         _Core(
           _guard : RawMutex.new(),
-          _st : Box.new(_LockState(_locked : false, _handed : u64(0), _next_ticket : u64(1), _waiters : ArrayList(_Waiter).new()))
+          _st : Box.new(_LockState(_locked : false, _handed : u64(0), _lent : false, _next_ticket : u64(1), _waiters : ArrayList(_Waiter).new()))
         )
       ),
       _value : Box.new(UnsafeCell(T).new(value))
     )
   ),
   /// The value's place, inside the `UnsafeCell`. Read or write it under the
-  /// core's guard, or while holding the async lock.
+  /// core's guard with `_lent` false, or as the section that set `_lent`.
   _value_ptr : (fn(self : &Self) -> *T)(unsafe(UnsafeCell(T).raw_get(addr_of(self._value.*)))),
   /// Take the lock if it is free (`.None`), else queue a fresh park's waker
   /// (moved) at the back of the waiters and return the park with its ticket,
@@ -326,8 +365,9 @@ impl(
   /// a section that spans awaits is `with_lock_async`'s. Only the
   /// async lock is held while `body` runs, never the guard, so a waiter on
   /// another thread parks instead of blocking its loop, and `body` may call
-  /// `is_locked`/`try_lock` on this mutex (`get`/`set` too, though it has the
-  /// value already). Was DEFERRED on C54 — a generic
+  /// `is_locked`/`try_lock` on this mutex. `body` has the value to itself:
+  /// `get`, `set` and `unlock` on this mutex panic until it returns, from any
+  /// thread. Was DEFERRED on C54 — a generic
   /// `-> Impl(Future(R))` method called with two different `R`s miscompiled
   /// because the async body's `body(..)` result was stamped as the bare
   /// forall `R` and rendered through the global last-writer registry; the
@@ -340,8 +380,9 @@ impl(
       // `body` runs, so a long body never blocks another thread's loop in
       // `_acquire_or_park`, and `body` may ask this mutex `is_locked` or
       // `try_lock`. The unlocker releases the lock however the frame is left.
+      self._core.*._lend();
+      _release := _AsyncUnlocker(_core : Arc.clone(self._core), _lent : true);
       vp := self._value_ptr();
-      _release := _AsyncUnlocker(_core : Arc.clone(self._core));
       r := body(&mut unsafe(vp.*));
       return(r);
     })
@@ -368,7 +409,7 @@ impl(
   with_lock_async : (fn(generic(R : Type), self : &Self, section : Impl(Future(R)), io : Io) -> Impl(Future(R)))(
     io.async({ self : &self.*, section }(io : Io) => {
       io.await(self.lock(io));
-      _release := _AsyncUnlocker(_core : Arc.clone(self._core));
+      _release := _AsyncUnlocker(_core : Arc.clone(self._core), _lent : false);
       io.await(section)
     })
   ),
@@ -387,9 +428,10 @@ impl(
   /// Release the lock and hand it to the longest-waiting acquirer, if any:
   /// the lock stays held, and that waiter owns it when its task resumes, on
   /// whichever thread's loop it runs (see the module doc on ordering). With no
-  /// waiter the lock is free. Panics if the mutex is not locked.
+  /// waiter the lock is free. Panics if the mutex is not locked, or while a
+  /// `with_lock` body runs: that lock is released when the body returns.
   unlock : (fn(self : &Self) -> unit)({
-    self._core.*._release();
+    self._core.*._release(false);
   }),
   /// True while some task holds the lock, or it is being handed to one.
   is_locked : (fn(self : &Self) -> bool)({
@@ -408,22 +450,25 @@ impl(
     self._core.*._guard.unlock();
     n
   }),
-  /// Read the protected value. Meaningful only while YOU hold the lock: an
-  /// unlocked read is a logic bug. The guard orders it against other
-  /// `get`/`set` calls, not against a `with_lock` body, which runs under the
-  /// async lock alone.
+  /// A copy of the protected value (`T` is `Copy`). Meaningful only while YOU
+  /// hold the lock: an unlocked read is a logic bug. The guard orders it against
+  /// other `get`/`set` calls. Panics while a `with_lock` body runs, on any
+  /// thread: the body holds the value as `&mut T`.
   get : (fn(self : &Self) -> T)({
     vp := self._value_ptr();
-    self._core.*._guard.lock();
+    self._core.*._enter_value("Mutex.get: a with_lock body holds the value");
     v := unsafe(vp.*);
     self._core.*._guard.unlock();
     v
   }),
-  /// Replace the protected value (same locking contract as `get`).
+  /// Replace the protected value and drop the old one (same locking contract
+  /// as `get`, and the same panic while a `with_lock` body runs).
   set : (fn(self : &Self, value : T) -> unit)({
     vp := self._value_ptr();
-    self._core.*._guard.lock();
-    unsafe(consume(vp.* = value));
+    self._core.*._enter_value("Mutex.set: a with_lock body holds the value");
+    // The old value is dropped after the guard is released: its `Drop` is the
+    // user's code and may come back to this mutex.
+    _old := unsafe(replace(&mut vp.*, value));
     self._core.*._guard.unlock();
   })
 );
