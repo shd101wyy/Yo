@@ -118,7 +118,7 @@ export(main);
 | 调用 C 函数 | `unsafe(abs(int(-2)))` | std 的包装（`std/fs`、`std/net`、`std/sys`） |
 | 把 C 函数当作值 | `f := unsafe(C.toupper)` | 由 Yo 函数来调用它 |
 | 内联汇编 | `unsafe(asm("nop"))` | 无 |
-| 读取 union 的成员 | `unsafe(u.x)` | `enum` 与 `match` |
+| 读取联合体的成员 | `unsafe(u.x)` | `enum` 与 `match` |
 | 手动声明 `Send` 或 `Sync` | `unsafe(impl(T, Send()))` | 让编译器推导 |
 
 `unsafe(...)` 在运行时没有开销。它标记这一行，让审阅者找得到每一个可能出错的地方。

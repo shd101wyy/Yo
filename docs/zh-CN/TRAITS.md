@@ -11,7 +11,7 @@ trait 是一组可以由类型实现的函数、常量和类型，与 Rust 的 t
 带参数的 trait（例如 `Eq(T)`）是一个返回 `Trait` 的函数（[`Index`](#index-trait-的定义) 就是这样写的）。
 
 ```yo
-// 定义一个 trait（类似于 Rust 中的 trait）
+// 定义一个 trait
 Summary :: trait(
   summarize : (fn(self : &mut Self) -> String)
 );
@@ -62,7 +62,7 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
-trait 声明它的成员 `name : Type`，由每个 `impl` 给出它们。函数或常量可以有默认值 `(name : Type) ?= value`；没有写出该成员的 `impl` 取用它：
+trait 声明它的成员 `name : Type`，由每个 `impl` 给出它们。函数或常量可以有默认值 `(name : Type) ?= value`；没有写出该成员的 `impl` 就用默认值：
 
 ```yo
 Limited :: trait(
@@ -103,9 +103,9 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 ### 约束
 
-`<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明父 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
+`<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明父 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 参数。
 
-名字的 `:` 给它指定类型或种类，从不指定 trait。绑定者的种类是 `Type`、`?Sized`、`Type.Struct`、`Origin`、`Trait` 或类型构造器的种类，它的约束写在 `where(...)` 中：Rust 的 `T: Clone + Hash` 写作 `generic(T : Type), where(T <: (Clone, Hash))`。值的类型只指定一种类型，因此 trait 要通过 `Impl(...)` 或 `Dyn(...)` 出现在那里：
+名字的 `:` 给它指定类型或种类，从不指定 trait。类型参数的种类是 `Type`、`?Sized`、`Type.Struct`、`Origin`、`Trait` 或类型构造器的种类，它的约束写在 `where(...)` 中：Rust 的 `T: Clone + Hash` 写作 `generic(T : Type), where(T <: (Clone, Hash))`。值的类型只指定一种类型，因此要在那里写 trait，必须通过 `Impl(...)` 或 `Dyn(...)`：
 
 | 目的 | 写法 |
 | --- | --- |
@@ -117,7 +117,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 Yo 没有子类型。约束从不让 `T` 出现在需要 `Dyn(Trait)` 的位置：转换由 `dyn(&x)` 写明。`<:` 从不关联两个类型或两个 trait。
 
-错误写法在书写处即报错。种类位置上的约束是 E0624：`where(T : Trait)`、`generic(T : Trait)`、`generic(T : (A, B))`、`generic(T <: Trait)`、`trait(Item : Trait, ...)`，以及右侧不是 trait 的约束（`T <: Circle`，其中 `Circle` 是结构体）。`yo fix` 会把 `where(T : Trait)` 改写为 `<:`，并分两遍把约束移出绑定者的种类位置：先把约束写成签名的一个 `where(...)`，再把种类改为 `Type`。把 trait 当作值的类型是 E0625：`a : Trait`、`a : &Trait`、`-> Trait`、`(x : Trait) = v`、`struct(v : Trait)`。trait 构造器要写出实参，即 `where(T <: Eq(T))`；`where(T <: Eq)` 是 E0603。从裸 trait 上读取成员是 E0628，无论是否调用：`View.view(c)`、`f := View.view`、`Default.default()`。trait 列出的是要求，并不指明任何实现；请写 `(C <: View).view(&c)`（在泛型函数体中，对 `t : &T` 写 `(T <: View).view(t)`），或在值上调用方法：`c.view()`。限定调用按 trait 的声明传递接收者：`self : &Self` 传 `&c`，`self : &mut Self` 传 `&mut c`，`self : Self` 传 `c`。help 会根据第一个参数的类型给出限定后的调用。`Self.X`、`T.X` 和 `(T <: Tr).X` 是从类型上读取，依然有效；`Drop.drop(x)` 是 E0915。
+错误的写法就在写下的地方报错。种类位置上的约束是 E0624：`where(T : Trait)`、`generic(T : Trait)`、`generic(T : (A, B))`、`generic(T <: Trait)`、`trait(Item : Trait, ...)`，以及右侧不是 trait 的约束（`T <: Circle`，其中 `Circle` 是结构体）。`yo fix` 会把 `where(T : Trait)` 改写为 `<:`，并分两遍把约束移出类型参数的种类位置：先把约束写成签名的一个 `where(...)`，再把种类改为 `Type`。把 trait 当作值的类型是 E0625：`a : Trait`、`a : &Trait`、`-> Trait`、`(x : Trait) = v`、`struct(v : Trait)`。trait 构造器要写出实参，即 `where(T <: Eq(T))`；`where(T <: Eq)` 是 E0603。从裸 trait 上读取成员是 E0628，无论是否调用：`View.view(c)`、`f := View.view`、`Default.default()`。trait 列出的是要求，并不指明任何实现；请写 `(C <: View).view(&c)`（在泛型函数体中，对 `t : &T` 写 `(T <: View).view(t)`），或在值上调用方法：`c.view()`。限定调用按 trait 的声明传递接收者：`self : &Self` 传 `&c`，`self : &mut Self` 传 `&mut c`，`self : Self` 传 `c`。help 会根据第一个参数的类型给出限定后的调用。`Self.X`、`T.X` 和 `(T <: Tr).X` 是从类型上读取，依然有效；`Drop.drop(x)` 是 E0915。
 
 ### 静态 trait 方法
 
@@ -156,7 +156,7 @@ FromIntLiteral :: trait(
 );
 ```
 
-十种整数类型、`f32` 与 `f64` 实现了它。在带 `where(T <: FromIntLiteral)` 约束的函数体中，`T.from_int_literal(0)` 就是作为 `T` 的 `0`。该值是编译期参数，按实例化类型的取值范围检查，因此 `T = u8` 时 `T.from_int_literal(300)` 报 E1102：错误报在函数体中，并在调用处附一条 `instantiated here` 注记。
+十种整数类型、`f32` 与 `f64` 实现了它。在带 `where(T <: FromIntLiteral)` 约束的函数体中，`T.from_int_literal(0)` 就是作为 `T` 的 `0`。该值是编译期参数，按实例化类型的取值范围检查，因此 `T = u8` 时 `T.from_int_literal(300)` 是 E1102：错误报在函数体中，并在调用处附一条 `instantiated here` 说明。
 
 ```yo
 { println } :: import("std/fmt");
@@ -238,13 +238,13 @@ Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait
 
 两个固有 impl 定义不同的成员时可以覆盖同一个类型。两者都定义的成员同样是 E0612：`impl(generic(T : Type), G(T), m : ...)` 与 `impl(G(i32), m : ...)` 并存。
 
-固有的一揽子 impl，即接收者是裸类型变量的 impl（`impl(generic(T : Type), where(T <: Bound), T, m : ...)`），在每个满足 `Bound` 的类型上定义 `m`，约束蕴含 `Bound` 的泛型函数体会调用它。以下情况同样是 E0612，无论注册顺序：
+固有的 blanket impl，即接收者是裸类型变量的 impl（`impl(generic(T : Type), where(T <: Bound), T, m : ...)`），在每个满足 `Bound` 的类型上定义 `m`，约束蕴含 `Bound` 的泛型函数体会调用它。以下情况同样是 E0612，与先后顺序无关：
 
-- 第二个定义 `m` 的固有一揽子 impl，且两者之一的约束蕴含另一个的约束（较窄 impl 的每个接收者都满足较宽的那个）；
+- 第二个定义 `m` 的固有 blanket impl，且两者之一的约束蕴含另一个的约束（较窄 impl 的每个接收者都满足较宽的那个）；
 - 满足 `Bound` 的类型上的具体固有 `m`（`impl(P, m : ...)`）；
 - impl 自己的某个 `where` trait（或其父 trait）声明的 `m`。
 
-接收者相同、约束互不相关的两个固有 impl（无论是否为一揽子 impl）可以都定义 `m`：`std` 的 `Iterator` 与 `Stream` 组合子都定义了 `map`。只有同时满足两者约束的接收者上的调用才有歧义，且歧义是该调用处的错误，绝不由先注册的 impl 胜出：具体接收者的 `x.m()` 是 E0616，并指出两个 impl；约束同时蕴含两者的泛型函数体是 E0634。固有成员没有限定调用形式，因此解决办法是让接收者只满足一个约束，或在其中一个 impl 中给成员改名。
+接收者相同、约束互不相关的两个固有 impl（无论是否为 blanket impl）可以都定义 `m`：`std` 的 `Iterator` 与 `Stream` 组合子都定义了 `map`。只有同时满足两者约束的接收者上的调用才有歧义，且歧义是该调用处的错误，绝不会由先注册的 impl 胜出：具体接收者的 `x.m()` 是 E0616，并指出两个 impl；约束同时蕴含两者的泛型函数体是 E0634。固有成员没有限定调用形式，因此解决办法是让接收者只满足一个约束，或在其中一个 impl 中给成员改名。
 
 ### Trait 方法消歧义
 
@@ -286,9 +286,9 @@ use_t2(point); // 20
 
 ## trait 作为接口：处理器与契约
 
-trait 也是函数接收一种它没有对应类型的能力的方式：trait 是接口，操作是方法，**处理器**是实现它的类型的值，
+函数要接收一种能力，却不知道它的具体类型时，用的也是 trait：trait 是接口，操作是方法，**处理器**是实现它的类型的值，
 作为参数传入（[CAPABILITIES.md](./CAPABILITIES.md#处理器)）。接收者是接口的一部分：`self : &mut Self`
-改变处理器的状态，调用期间独占借出；`self : &Self` 可以由多个持有者调用。操作通过返回来作答；可能失败的
+改变处理器的状态，调用期间独占借出；`self : &Self` 可以由多个持有者调用。操作以返回值作答；可能失败的
 操作返回 `Result`。
 
 成员的 `requires` 与 `ensures` 就是接口的契约。调用方依赖契约，而不是依赖某个实现，每个 `impl` 都为它
@@ -332,7 +332,7 @@ export(main);
 - `impl` 以函数字面量写出、且不写任何子句的成员，会继承 trait 的子句，并在运行时断言它们，无论是直接调用、
   通过约束还是通过 `Dyn` 调用。绑定到成员上的具名函数要自己声明契约，不声明任何契约的是 E0633；
   写了 `requires` 却漏掉 trait 的 `ensures` 的成员也是。
-- 带 `self : &Self` 接收者、有结果、不带子句，且被同一 trait 的某个子句读取的成员是**观察者**：它指称
+- 带 `self : &Self` 接收者、有结果、不带子句，且被同一 trait 的某个子句读取的成员是**观察者**：它表示
   `self` 背后的状态。观察者的每个实现是一个在每条路径上都有值的单一表达式（否则是 E0637）。
 - trait 对象（`&Dyn(Counter)`）与有界类型变量的调用方式相同：成员的契约对所有处理器都成立。
 
@@ -349,7 +349,7 @@ Describe :: trait(
 impl(i32, Describe(describe : (self -> `i32: ${self}`)));
 impl(bool, Describe(describe : (self -> `bool: ${self}`)));
 
-// 参数可以是任意一种实现了 `Describe` 的类型。
+// 参数的类型可以是任意一种实现了 `Describe` 的类型。
 show :: (fn(value : &Impl(Describe)) -> unit)(println(&value.describe()));
 
 // 同一个函数，但给类型起了名字：函数体需要这个名字时这样写。
@@ -437,7 +437,7 @@ perform :: (fn(actor : &Impl(Speak, Run)) -> unit)({
 });
 ```
 
-<a id="index-特征"></a>
+<a id="index-trait"></a>
 
 ## Index trait
 
@@ -456,7 +456,7 @@ first := list(usize(0)); // 42
 
 ### Index trait 的定义
 
-`Index` trait 及其写入的一半 `IndexMut` 在 prelude 中定义，所有 Yo 程序都可以使用：
+`Index` trait 及其负责写入的另一半 `IndexMut` 在 prelude 中定义，所有 Yo 程序都可以使用：
 
 ```yo
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
@@ -543,7 +543,7 @@ assert(t(usize(1)) == i32(20), "index");
 投影遵循以下规则：
 
 - **位置从借用参数出发。** 位置以投影自己的某个 `&`/`&mut` 参数为根，经由字段和元素访问到达。局部变量、临时值、按值参数和模块级绑定都会被拒绝，因为它们的存储随调用结束。`-> &mut T` 投影的位置必须以 `&mut` 参数为根。
-- **借用符号与结果一致。** `-> &T` 投影写 `&place`，`-> &mut T` 投影写 `&mut place`。引用绑定同样可作结果：参数 `x : &T` 的 `x` 就是该引用本身（结果是引用位置，裸读即引用，与 `&x.*` 等价），根与 origin 检查相同。对另一个投影的调用同样可作结果：`r.get()` 或 `bump(h)` 就是该调用返回的引用，与 `&r.get()` 完全一样地被转借，因此其参数必须以本投影的借用参数为根。`&mut` 绑定可作 `&T` 返回；`&` 绑定不能作 `&mut T` 返回。
+- **借用符号与结果一致。** `-> &T` 投影写 `&place`，`-> &mut T` 投影写 `&mut place`。引用绑定同样可以作为结果：参数 `x : &T` 的 `x` 就是该引用本身（结果是引用槽位，直接读取得到的就是引用，与 `&x.*` 等价），根与来源的检查相同。对另一个投影的调用同样可以作为结果：`r.get()` 或 `bump(h)` 就是该调用返回的引用，与 `&r.get()` 完全一样地继续借出，因此它的实参必须以本投影的借用参数为根。`&mut` 绑定可以作为 `&T` 返回；`&` 绑定不能作为 `&mut T` 返回。
 - **裸指针位置。** 在 `unsafe(...)` 里，位置可以是裸指针解引用（`unsafe(&p.add(i).*)`），结果也可以直接是裸指针 `*T`。std 的缓冲区使用的就是这种形式。
 - **ABI。** 投影的 `&T` 参数按指针传递（在其他地方 `&T` 参数按值传递），所以它返回的位置属于调用方。
 - **直接调用投影。** 投影也是普通的函数或方法，按名字调用：`t.index(i)`、`Trio.index(&t, i)`、`first(&t)`。投影类型的函数值也以同样方式调用：`fn(s : &T) -> &U` 类型的参数或字段，或持有具名投影或函数体产出 `&place` 的闭包的 `Impl(Fn(s : &T) -> &U)` 或 `Dyn(Fn(s : &T) -> &U)`。调用的结果就是那个位置本身，绝不是副本：
@@ -634,31 +634,31 @@ list(usize(0)) = i32(999);
 assert(list(usize(0)) == i32(999), "should be 999");
 ```
 
-### 范围切片
+### 区间切片
 
-数组可以用 `..`（不包含结尾）或 `..=`（包含结尾）的范围作为索引。范围是一个类型为 `[T]` 的位置，所以 `&arr(a .. b)` 是数组自身元素上的 `&[T]`，从数组借用。超出长度的端点收敛到长度：
+数组可以用 `..`（不包含结尾）或 `..=`（包含结尾）的区间作为索引。区间是一个类型为 `[T]` 的位置，所以 `&arr(a .. b)` 是数组自身元素上的 `&[T]`，从数组借用。超出长度的终点截断到长度：
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
 
-// 不包含结尾的范围：索引 1, 2, 3 处的元素
+// 不包含结尾的区间：索引 1、2、3 处的元素
 s := &arr(usize(1) .. usize(4));
 assert(s.len() == usize(3), "length is 3");
 assert(s(usize(0)) == i32(20), "first element is 20");
 
-// 包含结尾的范围：索引 1, 2, 3 处的元素
+// 包含结尾的区间：索引 1、2、3 处的元素
 s2 := &arr(usize(1) ..= usize(3));
 assert(s2.len() == usize(3), "length is 3");
 assert(s2(usize(0)) == i32(20), "first element is 20");
 
-// 对视图取范围得到同一批元素上的视图；`to_owned` 把它们复制出来
+// 对视图取区间，得到同一批元素上的视图；`to_owned` 把它们复制出来
 sub := &s(usize(0) .. usize(2));
 assert(sub.len() == usize(2), "two elements");
 (owned : ArrayList(i32)) = sub.to_owned();
 assert(owned(usize(1)) == i32(30), "a copy");
 ```
 
-`..` 和 `..=` 构造 `Range(T)` 和 `RangeInclusive(T)`，它们是 prelude 中的两个结构体；数组接收 `usize` 上的范围：
+`..` 和 `..=` 构造 `Range(T)` 和 `RangeInclusive(T)`，它们是 prelude 中的两个结构体；数组接收 `usize` 上的区间：
 
 ```yo
 Range :: (fn(comptime(T) : Type) -> comptime(Type))(
@@ -670,7 +670,7 @@ RangeInclusive :: (fn(comptime(T) : Type) -> comptime(Type))(
 );
 ```
 
-`unsize(&arr)` 是整个数组的视图，对它取范围也是同样的方式：
+`unsize(&arr)` 是整个数组的视图，对它取区间的方式也一样：
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
@@ -681,9 +681,9 @@ assert(middle.len() == usize(3), "three elements, no copy");
 
 ### 内置索引与 trait 索引
 
-数组（`[T; N]`）的元素由编译器直接读写，带边界检查，没有调用。其余的都使用 `Index` trait：数组的范围、`[T]`，以及 `ArrayList` 这样的集合。因此 `value(arg)` 依次表示：
+数组（`[T; N]`）的元素由编译器直接读写，带边界检查，没有调用。其余的都使用 `Index` trait：数组的区间、`[T]`，以及 `ArrayList` 这样的集合。因此 `value(arg)` 依次表示：
 
-1. 数组的元素：`value` 是数组，且 `arg` 不是范围；
+1. 数组的元素：`value` 是数组，且 `arg` 不是区间；
 2. 对 `value` 类型的 `Index(type_of(arg))` impl 的调用；
 3. 普通调用：`value` 是函数或闭包。
 
@@ -784,7 +784,7 @@ match(
 
 ## 解引用
 
-prelude 中的 `Deref` trait 给出 `w.*` 所代表的位置，`DerefMut` 是它的写入半边：
+prelude 中的 `Deref` trait 给出 `w.*` 所代表的位置，`DerefMut` 是它负责写入的另一半：
 
 ```yo ignore
 Deref :: trait(Target : ?Sized, deref : (fn(self : &Self) -> &Self.Target));
@@ -796,15 +796,15 @@ DerefMut :: trait(Target : ?Sized, deref_mut : (fn(self : &mut Self) -> &mut Sel
 `Deref` 而没有 `DerefMut` 的类型，其 `.*` 是只读的；两个实现共用同一个 `Target`。
 
 `x.*` 是唯一的解引用：引用的被引用值、裸指针的被指向值、句柄的载荷、所有者的
-`deref` 视图。`Deref` 和 `DerefMut` 只定义 `.*`，不定义别的。保留下来的隐式
-步骤由三条规则命名：
+`deref` 视图。`Deref` 和 `DerefMut` 只定义 `.*`，不定义别的。仍然隐式进行的
+步骤只有以下三条规则：
 
 - **引用透明性。** `.` 访问接收者自身类型所命名的成员。`&T` 与 `&mut T` 对它是
   透明的——它们没有自己的成员，任何 impl 也无法为它们提供——因此字段读取、
   方法调用和下标调用都无需 `.*` 即可穿过任意多层引用，且适用于每一种接收者
   形式：绑定、字段、调用结果、临时值。所有用户定义的间接层——`Deref`/
-  `DerefMut` 类型、裸指针、所有者——都要求写出 `.*`（下文的 E0623）。对命名
-  绑定，引用的整值读取、借出或写入仍要写 `.*`（E0926），且没有任何转换会把
+  `DerefMut` 类型、裸指针、所有者——都要求写出 `.*`（下文的 E0623）。对具名
+  绑定，把引用所指的值整个读取、借出或写入仍要写 `.*`（E0926），且没有任何转换会把
   `&&T` 变成 `&T`。
 - **接收者自动借用。** 方法接收者遵循其槽位声明的模式：`x.m(...)` 按 impl
   声明的方式把 `x` 传给 `self`——按值接收者消耗（`Copy` 则复制），`&Self` 槽位
@@ -812,10 +812,10 @@ DerefMut :: trait(Target : ?Sized, deref_mut : (fn(self : &mut Self) -> &mut Sel
   本身是引用值的接收者无需借用：引用就是槽位的值。写作 `(&x).m(...)` /
   `(&mut x).m(...)` 与之是同一个调用。声明的模式就是契约；
   `yo context <type> <method>` 会打印它。
-- **按书写上下文选择孪生。** 处于读取位置的 `x.*` 和 `x(i)` 分派 `deref` /
+- **按书写的上下文选择读或写的版本。** 处于读取位置的 `x.*` 和 `x(i)` 分派 `deref` /
   `index`；只有当书写的语法让一次写入或一次独占借出经过该位置时——赋值目标、
-  `&mut` 实参或接收者、`addr_of`——才会选择 mut 孪生，别无其他。两个孪生共用
-  一个 `Target` / `Output`，只有读取孪生的类型是只读的（E0908）。
+  `&mut` 实参或接收者、`addr_of`——才会选择可变版本，别无其他。两个版本共用
+  一个 `Target` / `Output`，只有读取版本的类型是只读的（E0908）。
 
 `Box`、`Rc` 和 `Arc` 是**句柄**：`w.*` 是其指针所指的载荷，由编译器直接读取，
 它们的 `deref` 是 `&self.*.*`。`Rc` 和 `Arc` 没有 `DerefMut`，因为通过句柄
@@ -876,7 +876,7 @@ assert(b.*.norm1() == 9);
   impl(MathError, Display(fmt : ((self, f) -> f.write(&`Division by zero`))), Error());
   main :: (fn() -> unit)({
     p := Rc.new(Point(x : 3, y : 4));
-    println(`p = ${p}`); // p = (3, 4)：Rc 以它的载荷渲染
+    println(`p = ${p}`); // p = (3, 4)：打印 Rc 就是打印它的载荷
     a := Arc.new(i32(2));
     assert((a == Arc.new(i32(2))) && (a < Arc.new(i32(3))), "by payload");
     (err : Box(Dyn(Error))) = dyn(Box.new(MathError.DivisionByZero));
@@ -937,8 +937,8 @@ export(main);
   调用的位置。视图借用所有者，因此视图存活期间，所有者不能被写入、移动或以
   `&mut` 借出（E0911）。
 - 上例中 `r.len()` 是 `Ring` 的，`r.*.len()` 是视图的。`r.is_empty()` 是
-  E0623：只有视图有 `is_empty`，而 `r.*` 指称视图。
-- **其他地方都不解引用。** `&Ring` 不能填入 `&[i32]` 形参：`count(&r)` 是
+  E0623：只有视图有 `is_empty`，而 `r.*` 表示视图。
+- **其他地方都不解引用。** `&Ring` 不能填入 `&[i32]` 参数：`count(&r)` 是
   E0601，其帮助信息给出 `count(&r.*)`。运算符的操作数也从不解引用（`h.* + 1`）。
   索引和迭代同样不解引用：`h : Rc(ArrayList(T))` 上的 `h(i)` 是 E0606，其帮助
   信息给出 `h.*(i)`；`for(&h, …)` 是 E0623，其帮助信息给出 `for(&h.*, …)`。

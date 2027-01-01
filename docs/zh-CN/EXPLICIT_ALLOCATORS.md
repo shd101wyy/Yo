@@ -111,7 +111,7 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
 - 插值字符串（用 `StringBuilder.new(alloc : .Some(a))` 构建一个被放置的字符串），
 - 闭包环境，
 - `io.async` 任务的状态机（`io.spawn(f, alloc : .Some(a))` 放置被 spawn 的任务块，
-  `BoxFuture.new(f, alloc : .Some(a))` 放置装箱的 Future），
+  `BoxFuture.new(f, alloc : .Some(a))` 放置装箱的 future），
 - 运行时自身的簿记（事件循环结构、线程池）。
 
 `Box.new`、`Rc.new` 和 `Arc.new` 都直接调用 `a` 的 `alloc`。单元会记住 `a`：
@@ -767,7 +767,7 @@ export(main);
 ```
 
 **任务默认是全局的，除非 spawn 放置它。** `io.async` 任务的状态机位于全局分配器上；
-`io.spawn(f, alloc : .Some(a))` 改为从 `a` 取得冷 Future 的任务块，并在任务释放时把它
+`io.spawn(f, alloc : .Some(a))` 改为从 `a` 取得冷 future 的任务块，并在任务释放时把它
 还给 `a`。任务创建的对象由它们自己的创建处决定放置，与其他地方一样。
 
 ## 编写自己的分配器
@@ -990,7 +990,7 @@ export(main);
 `where(T <: TrivialDrop)` 是 `Arena.alloc` 的约束：它接受可以不运行析构函数就被遗忘的值。这个标记由类型推导，
 从不手写实现：
 
-- 普通值、裸指针和引用是 `TrivialDrop`，由这样的部分组成的 struct、元组或 enum 也是；
+- 普通值、裸指针和引用是 `TrivialDrop`，由这样的部分组成的结构体、元组或枚举也是；
 - `Box`、`Rc`、`Arc`、`String`、集合、带 `Drop` 实现的类型，以及任何持有它们的类型都不是。尚未确定的闭包类型
   （裸的 `Impl(...)`）也不是。
 
