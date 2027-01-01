@@ -1,0 +1,117 @@
+// An enum that is a pointer in C: a null one is the variant without a payload,
+// whatever variant the program made (PROOF_KERNEL section 11.3, "An enum
+// without a tag"). By a reader who had only the rules. The marks are those of
+// straight.yo; `main` runs one program, by its number, and each stops at the
+// check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+nothing :: (fn() -> *i32)({
+  n := usize(0);
+  unsafe(unsafe.cast(addr_of(n), **i32).*)
+});
+made_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  n := usize(0);
+  p := unsafe(unsafe.cast(addr_of(n), **i32).*);
+  match(Option(*i32).Some(p), .Some(_) => i32(1), .None => i32(0))
+});
+asked_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  o := Option(*i32).Some(nothing());
+  o.is_some()
+});
+// The variant without a payload is the second.
+Link :: enum(To(at : *i32), End);
+own_enum_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  l := Link.To(at : nothing());
+  match(l, .To(_) => i32(1), .End => i32(0))
+});
+Holder :: struct(at : Option(*i32), n : i32);
+in_a_struct_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  h := Holder(at : .Some(nothing()), n : i32(2));
+  match(h.at, .Some(_) => i32(1), .None => i32(0))
+});
+// A store into the payload changes the variant.
+stored_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  x := i32(7);
+  mut(o) := Option(*i32).Some(unsafe(addr_of(x)));
+  match(
+    &mut o,
+    .Some(p) => {
+      p.* = nothing();
+    },
+    .None => ()
+  );
+  match(o, .Some(_) => i32(1), .None => i32(0))
+});
+// The address of what lies behind a null pointer.
+behind_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  p := nothing();
+  q := unsafe(addr_of(p.*));
+  match(Option(*i32).Some(q), .Some(_) => i32(1), .None => i32(0))
+});
+joined_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  x := i32(7);
+  n := args().len();
+  o := if(n > usize(900), Option(*i32).Some(unsafe(addr_of(x))), Option(*i32).Some(nothing()));
+  match(o, .Some(_) => i32(1), .None => i32(0))
+});
+// What is never null keeps its variant.
+of_a_place :: (fn(ensures(r == i32(1))) -> (r : i32))({
+  x := i32(7);
+  match(Option(*i32).Some(unsafe(addr_of(x))), .Some(_) => i32(1), .None => i32(0))
+});
+of_a_reference :: (fn(ensures(r == i32(1))) -> (r : i32))({
+  x := i32(7);
+  o := Option(&i32).Some(&x);
+  match(o, .Some(_) => i32(1), .None => i32(0))
+});
+of_a_box :: (fn(ensures(r == i32(1))) -> (r : i32))({
+  o := Option(Box(i32)).Some(Box.new(i32(7)));
+  match(o, .Some(_) => i32(1), .None => i32(0))
+});
+empty :: (fn(ensures(r == i32(0))) -> (r : i32))(match(Option(*i32).None, .Some(_) => i32(1), .None => i32(0)));
+after_a_test :: (fn(o : Option(*i32), ensures(r == i32(1))) -> (r : i32))(
+  match(o, .Some(p) => match(Option(*i32).Some(p), .Some(_) => i32(1), .None => i32(0)), .None => i32(1))
+);
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  cond(
+    (which == "0") => println(`${made_wrong()}`),
+    (which == "1") => println(`${asked_wrong()}`),
+    (which == "2") => println(`${own_enum_wrong()}`),
+    (which == "3") => println(`${in_a_struct_wrong()}`),
+    (which == "4") => println(`${stored_wrong()}`),
+    (which == "5") => println(`${behind_wrong()}`),
+    (which == "6") => println(`${joined_wrong()}`),
+    true => println(`${of_a_place()} ${of_a_reference()} ${of_a_box()} ${empty()} ${after_a_test(.None)}`)
+  );
+});
+export(main);

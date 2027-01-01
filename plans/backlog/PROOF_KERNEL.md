@@ -977,6 +977,11 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > has fields, an enum of a known variant with its payload, the one payload of a `Box`), and a part is again such a value, a reference to a known place, or an unknown value, for which its type
 > answers. A scalar alone is a term, and a scalar is a `bool` or an integer.
 >
+> *An enum without a tag.* C has an enum of two variants, one of them empty and the other with one pointer, as that pointer, and a null one is the empty variant (`can_optimize_as_nullable_pointer`; found by the third reader on 2027-01-01). So
+> `Option(*T).Some(p)` is `.None` when `p` is null, which is how a program takes what a C function returns. The variant of such a value is the answer of its pointer (`nullable_variant`, `_variant_by_pointer`): known when that is the address of a place
+> which lies behind no raw pointer, or was a reference, and otherwise a symbol of the pointer, the same one in every value that holds it; a store into the payload may change the variant. A payload that is never null keeps its variant:
+> a reference, a `Box`, a counted handle (the second promise).
+>
 > *A `&T` parameter.* C gets a copy of a small value or the caller's address, as `fn_param_is_ptr_borrow` chooses (VALUES_AND_OWNERSHIP, "Parameters"). The prover takes `r.*` in the callee for the caller's place, which is right for both as
 > long as nobody writes the place in between. That is a rule of the language: while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`, and a value with one in
 > its own storage goes by its address. Safe code cannot break it: a `mut` global or a `mut` `thread_local` is not lent to a call (E0916), a local that is lent is not written by another argument or a closure (E0910,

@@ -85,7 +85,8 @@
   referent_of,
   same_term,
   same_val,
-  variant_payloads
+  variant_payloads,
+  nullable_variant
 } :: import("./value.yo");
 { Moving, Side, claim_term, claims_of } :: import("./guess.yo");
 { Contract, contract_of } :: import("./contract.yo");
@@ -857,14 +858,15 @@ impl(
     )
   }),
   /// A new symbol of type `ty` of which one part is known, `part`; for an
-  /// enum, that its variant is still the one `v` has.
+  /// enum, that its variant is still the one `v` has. Where the payload is the tag
+  /// (`nullable_variant`) a store into it may change the variant.
   _with_known_part : (fn(self : &mut Self, body : &Body, st : &mut State, v : &Val, ty : &TypeValue, step : &PathStep, part : &Val, part_ty : &TypeValue, ensures(st.facts.len() >= old(st.facts.len()))) -> (r : Val))({
     r := self.unknown(ty, "memory");
-    if(match(step.step, .Payload(..) => true, _ => false), {
+    if(match(step.step, .Payload(..) => nullable_variant(ty).is_none(), _ => false), {
       match(
-        self.discriminant(v),
+        self.discriminant(v, ty),
         .Some(before) => match(
-          self.discriminant(&r),
+          self.discriminant(&r, ty),
           .Some(after) => {
             self.add_fact(st, vc_eq(&after, &before), false);
           },
@@ -957,7 +959,14 @@ impl(
   // Values as a whole
   // -------------------------------------------------------------------------
   /// The index of the variant an enum value has.
-  discriminant : (fn(self : &mut Self, v : &Val, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))(
+  discriminant : (fn(self : &mut Self, v : &Val, ty : &TypeValue, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))({
+    match(
+      nullable_variant(ty),
+      .Some(w) => if(match(v, Rc(.Variant(known, _)) => (known.* == w), Rc(.Sym(_)) => true, _ => false), {
+        return(self._variant_by_pointer(v, ty, w));
+      }),
+      .None => ()
+    );
     match(
       v,
       Rc(.Variant(w, _)) => .Some(bv_term(u64(w.*), pointer_bits())),
@@ -977,7 +986,32 @@ impl(
       },
       _ => .None
     )
-  ),
+  }),
+  /// The index of the variant of `v`, a value of an enum `ty` that is a
+  /// pointer in C: variant `w` when the pointer in it is not null, whatever `v`
+  /// was made as.
+  _variant_by_pointer : (fn(self : &mut Self, v : &Val, ty : &TypeValue, w : usize, requires(w < usize(2)), ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))({
+    variants := try(variant_payloads(ty));
+    payload := try(variants.get(w));
+    pointer := self.project(v, &path_step(Step.Payload(variant : u32(w), i : u32(0)), &Option(VcTerm).None), &try(payload.get(usize(0))));
+    match(
+      &pointer,
+      Rc(.Sym(id)) => if(self.symbols.all(id.*).address, .Some(bv_term(u64(w), pointer_bits())), {
+        index := self.part_of(id.*, &`variant${w}`, &t_usize());
+        t := self.term_of(&index);
+        match(
+          &t,
+          .Some(which) => {
+            name := match(which, Rc(.Var(n, _)) => n.clone(), _ => String.new());
+            _new := self.vars.ranges.insert(name, app2(VcOp.BvUlt, which, &bv_term(u64(2), pointer_bits())));
+          },
+          .None => ()
+        );
+        t
+      }),
+      _ => .None
+    )
+  }),
   /// The number of elements a reference to a slice, or of bytes a reference
   /// to a `str`, says it has: a part of the reference and not of what it
   /// points at.
@@ -1051,11 +1085,11 @@ impl(
       variant_payloads(ty),
       .Some(variants) => {
         match(
-          self.discriminant(a),
-          .Some(x) => match(self.discriminant(b), .Some(y) => out.push(vc_eq(&x, &y)), .None => ()),
+          self.discriminant(a, ty),
+          .Some(x) => match(self.discriminant(b, ty), .Some(y) => out.push(vc_eq(&x, &y)), .None => ()),
           .None => ()
         );
-        only := match(a, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => match(b, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => Option(usize).None));
+        only := if(nullable_variant(ty).is_some(), Option(usize).None, match(a, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => match(b, Rc(.Variant(w, _)) => Option(usize).Some(w.*), _ => Option(usize).None)));
         (mut(w) : usize) = usize(0);
         while(w < variants.len(), w = (w + usize(1)), {
           if(match(only, .Some(o) => (o == w), .None => true), {
@@ -1501,6 +1535,15 @@ _runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ens
   });
   unseen
 });
+/// The path of `place` goes through a raw pointer.
+_through_raw :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
+  pl := body.places(usize(place));
+  mut(through) := false;
+  for(usize(0) .. usize(pl.step_count), i => {
+    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRaw => true, _ => false));
+  });
+  through
+});
 /// `place` is a `mut` global or lies in one. A reference that `unsafe` code
 /// made may name it, so a write to it is one through a raw pointer.
 _is_mut_global :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!is || (body.locals.len() > usize(0)))) -> (is : bool))(
@@ -1942,7 +1985,12 @@ impl(
         );
         .Some(Rc.new(ValNode.RefTo(at : at.loc.clone(), is_mut : is_mut.*)))
       },
-      .AddrOf(_) => .Some(self.unknown(&ty, "memory")),
+      .AddrOf(place) => {
+        pointer := self.symbols.fresh(&ty, false, "memory");
+        // What lies behind a raw pointer may lie at 0.
+        self.symbols.all(pointer).address = !_through_raw(body, place.*);
+        .Some(_sym(pointer))
+      },
       .Aggregate(kind, _, list) => {
         mut(parts) := ArrayList(Val).with_capacity(usize(list.count));
         (mut(i) : u32) = u32(0);
@@ -2006,7 +2054,8 @@ impl(
       },
       .Discriminant(place) => {
         v := try(self.read_place(body, st, place.*));
-        .Some(match(self.discriminant(&v), .Some(t) => _term(t), .None => self.unknown(&ty, "operator")))
+        of := try(place_type(body, place.*).ok());
+        .Some(match(self.discriminant(&v, &of), .Some(t) => _term(t), .None => self.unknown(&ty, "operator")))
       },
       .Len(place) => {
         n := try(self.length(body, st, place.*));
@@ -2042,6 +2091,19 @@ impl(
       .Cast(kind, operand, _) => {
         v := try(self.operand_val(body, st, operand.*));
         from := try(operand_type(body, operand.*).ok());
+        // A reference is no null pointer, and neither is an address at another
+        // type.
+        kept := match(
+          kind.*,
+          .RefToPtr => match(step_base(&ty), Rc(.Pointer(_)) => true, _ => false),
+          .PtrToPtr => match(&v, Rc(.Sym(id)) => self.symbols.all(id.*).address, _ => false),
+          _ => false
+        );
+        if(kept, {
+          pointer := self.symbols.fresh(&ty, false, "conversion");
+          self.symbols.all(pointer).address = true;
+          return(.Some(_sym(pointer)));
+        });
         if(kind.* == CastKind.Unsize, {
           return(.Some(self._unsized(st, &from, &ty)));
         });
