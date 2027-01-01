@@ -89,6 +89,7 @@ json :: import("std/encoding/json");
   E_IMPL_INSIDE_A_TYPE,
   E_TRAIT_MEMBER_FORM,
   E_TYPED_BINDING_FORM,
+  E_IMPL_HOLDS_ITSELF,
   E_TYPE_PARAMETER_ON_A_CLOSURE_TYPE,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
@@ -158,6 +159,7 @@ json :: import("std/encoding/json");
   E_CALLER_LOCATION_POSITION,
   E_COMPTIME_REQUIRES_FALSE,
   E_FIELD_DEFAULT_CYCLE,
+  E_RUNTIME_CONSTANT,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -1753,6 +1755,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_RUNTIME_CONSTANT,
+      "constant whose value is known only when the program runs",
+      "值要到程序运行时才知道的常量",
+      "A `::` binding, a constant of an `impl` or the result of a function that returns `comptime(T)` is given a value that the compiler does not know.",
+      "`::` 绑定、`impl` 的常量或返回 `comptime(T)` 的函数的结果得到了一个编译器不知道的值。",
+      "A `::` binding and a member of an `impl` are evaluated while compiling, and every use is folded to the value. A call of a function that runs, a variable, and a constant of a C header (`c_include`: its value is the C compiler's) are known only when the program runs, and so is a struct, an enum or a tuple that holds one. Bind the value with `:=` where it is used. In an `impl`, write a function that returns it and call that: `limit : (fn() -> f64)(HUGE_VAL)`, then `Meters.limit()`.",
+      "`::` 绑定与 `impl` 的成员在编译时求值，每次使用都折叠为该值。运行时函数的调用、变量，以及 C 头文件的常量（`c_include`：它的值由 C 编译器决定）都要到程序运行时才知道；包含这种值的结构体、枚举或元组也是如此。请在使用处用 `:=` 绑定该值。在 `impl` 中，请写一个返回该值的函数并调用它：`limit : (fn() -> f64)(HUGE_VAL)`，然后 `Meters.limit()`。",
+      "{ HUGE_VAL } :: import(\"std/libc/math\");\nMeters :: struct(n : f64);\nimpl(Meters, limit : HUGE_VAL);\n",
+      "{ HUGE_VAL } :: import(\"std/libc/math\");\nMeters :: struct(n : f64);\nimpl(Meters, limit : (fn() -> f64)(HUGE_VAL));\n",
+      "`HUGE_VAL` is C's; the function reads it when the program calls `Meters.limit()`.",
+      "`HUGE_VAL` 属于 C；程序调用 `Meters.limit()` 时该函数读取它。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_MATCH_NOT_EXHAUSTIVE,
       "match is not exhaustive",
       "match 未覆盖所有情况",
@@ -2321,7 +2338,22 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "`LIMIT` 和 `Ring.size` 是类型为 `usize` 的常量。"
     )
   );
-  // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────
+  out.push(
+    _mk_explain(
+      E_IMPL_HOLDS_ITSELF,
+      "an `Impl(...)` result whose type would contain itself",
+      "一个 `Impl(...)` 结果的类型会包含它自己",
+      "A function declared `-> Impl(...)` returns a value that holds what the function itself returns, or returns nothing but its own result.",
+      "声明为 `-> Impl(...)` 的函数返回的值持有该函数自身的返回值，或者除自身的结果外什么也不返回。",
+      "`Impl(Trait)` as a result is one type, chosen at compile time: the type of the value that the body returns. A closure's type holds its captures by value. So a closure that captures the result of a call of the same function (or a struct, a tuple or an `Option` that holds it) would have a type that contains itself, which has no finite size. Two functions that capture each other's results are the same case. The body may call the result of such a call, but it may not pass it to a generic function either: that is compiled for the types of its arguments, and this one is known only when the whole body has been read. Box the value: `Rc(Dyn(Fn(x : i64) -> i64))` is one pointer pair for every closure of that signature, built with `dyn(Rc.new(f))` and called with `f.*(x)`. A function that returns its own result in one branch and a value in another, `cond((n > i64(0)) => pick(n - i64(1)), true => f)`, is fine: the other branch names the type.",
+      "作为结果的 `Impl(Trait)` 是一个在编译期选定的类型：函数体返回的值的类型。闭包的类型按值持有它的捕获。因此，如果闭包捕获了对同一函数的调用结果（或者捕获了持有该结果的结构体、元组或 `Option`），它的类型就会包含自己，而这样的类型没有有限的大小。两个函数互相捕获对方的结果也是同样的情况。函数体可以调用这种调用的结果，但也不能把它传给泛型函数：泛型函数按实参的类型编译，而这个类型要读完整个函数体才知道。请把值装箱：`Rc(Dyn(Fn(x : i64) -> i64))` 对该签名的所有闭包都是同一对指针，用 `dyn(Rc.new(f))` 构造，用 `f.*(x)` 调用。如果函数在一个分支返回自身的结果、在另一个分支返回一个值，例如 `cond((n > i64(0)) => pick(n - i64(1)), true => f)`，则没有问题：另一个分支给出了类型。",
+      "inc :: (fn(x : i64) -> i64)(x + i64(1));\nrepeated :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))({\n  rest := repeated(n - i64(1));\n  { rest }(x : i64) => inc(rest(x))\n});\n",
+      "inc :: (fn(x : i64) -> i64)(x + i64(1));\nrepeated :: (fn(n : i64) -> Rc(Dyn(Fn(x : i64) -> i64)))({\n  if(n == i64(0), {\n    return(dyn(Rc.new((x : i64) => x)));\n  });\n  rest := repeated(n - i64(1));\n  dyn(Rc.new({ rest }(x : i64) => inc(rest.*(x))))\n});\n",
+      "The closure captures `rest`, a closure of the type that `repeated` returns; boxed, `rest` is a pointer.",
+      "闭包捕获了 `rest`，它正是 `repeated` 返回的那个类型的闭包；装箱后 `rest` 是一个指针。"
+    )
+  );
+  // ── Internal errors (E13xx) and CLI/build/deps (E15xx) ──────────────────
   // These codes are raised OUTSIDE the evaluator — the ICE wrapper and the
   // dependency toolchain — so their examples are command and manifest
   // transcripts, not Yo programs (the examples harness exempts the band).
@@ -2345,14 +2377,14 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_INTERNAL_COMPILER_ERROR,
       "internal compiler error",
       "编译器内部错误",
-      "The compiler reached a state its own emitters declare impossible — a bug in the Yo compiler, not in your program.",
-      "编译器进入了它自己的发射器声明不可能出现的状态 —— 这是 Yo 编译器的缺陷，而不是你的程序的问题。",
-      "This code is raised only by the codegen ICE wrapper, which guards emitter preconditions no source the evaluator accepted can reach (a builtin that reached codegen with the wrong arity, an expression with no type information). Do not try to fix your program: reduce the failing file to the smallest reproducer and open an issue at https://github.com/shd101wyy/Yo/issues, or update to the newest release — the newest seed may already carry the fix.",
-      "此错误码只由 codegen 的 ICE 包裹层抛出，它守护的是“求值器已接受的源码不可能到达”的发射器前置条件（内建函数以错误的参数个数到达 codegen、没有类型信息的表达式等）。请不要试图修改你的程序：把出错的文件缩减为最小的复现，到 https://github.com/shd101wyy/Yo/issues 提交 issue，或更新到最新版本 —— 最新的 seed 可能已携带修复。",
+      "The compiler reached a state that it holds impossible — a bug in the Yo compiler, not in your program.",
+      "编译器进入了它自己认为不可能出现的状态 —— 这是 Yo 编译器的缺陷，而不是你的程序的问题。",
+      "Two places raise this code. Codegen raises it for a precondition that no source the evaluator accepted can break (a builtin that reached codegen with the wrong arity, an expression with no type information). The borrow checker raises it for a function body that it has no verdict on: such a body is not known to be safe, so it is not compiled. Do not try to fix your program: reduce the failing file to the smallest reproducer and open an issue at https://github.com/shd101wyy/Yo/issues, or update to the newest release — the newest seed may already carry the fix.",
+      "有两处会抛出此错误码。codegen 在“求值器已接受的源码不可能破坏”的前置条件被破坏时抛出它（内建函数以错误的参数个数到达 codegen、没有类型信息的表达式等）。借用检查器在无法对某个函数体给出结论时抛出它：这样的函数体不能确定是安全的，因此不会被编译。请不要试图修改你的程序：把出错的文件缩减为最小的复现，到 https://github.com/shd101wyy/Yo/issues 提交 issue，或更新到最新版本 —— 最新的 seed 可能已携带修复。",
       "# No Yo source reproduces E1301 by construction — the wrapper guards\n# emitter preconditions no accepted source can reach.\n$ yo compile app.yo\nerror[E1301]: internal compiler error: emit_expr: no type info for expr 4711\nThis is a bug in the Yo compiler, not in your program — please report it:\nhttps://github.com/shd101wyy/Yo/issues\nhelp: run `yo explain E1301` for more information",
       "$ yo compile app.yo   # the same program under a compiler without the bug\n$ # a clean compile; if you do hit E1301, report the file at\n$ # https://github.com/shd101wyy/Yo/issues",
-      "E1301 is the wrapper's own code: a compiler bug, never a program bug — report it, don't chase it in your source.",
-      "E1301 是该包裹层专属的错误码：它是编译器的缺陷，绝不是程序的缺陷 —— 请报告它，不要在你的源码里找原因。"
+      "E1301 is a compiler bug, never a program bug — report it, don't chase it in your source.",
+      "E1301 是编译器的缺陷，绝不是程序的缺陷 —— 请报告它，不要在你的源码里找原因。"
     )
   );
   out.push(

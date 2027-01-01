@@ -28,7 +28,7 @@
 { is_target_linux, is_target_macos, is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
 { PaddingTable } :: import("../../layout/padding.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
-{ get_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
+{ get_storage_type_string, get_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override, internal_function_linkage } :: import("./declarations.yo");
 { t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -544,7 +544,9 @@ emit_module_level_variable_declarations :: (
             if(!seen.contains(dedup_key.clone()), {
               seen.insert(dedup_key.clone());
               mg_is_tl := is_thread_local(mg_decl_path.*.clone(), var_name.clone());
-              c_type_str := get_type_string(&vi.ty(), &mut context.base);
+              // C declares no `void` variable: a `unit` one is a byte that only
+              // its address reads.
+              c_type_str := get_storage_type_string(&vi.ty(), &mut context.base);
               if(!seen.contains(c_var_name.clone()), {
                 seen.insert(c_var_name.clone());
                 // A thread-local's storage carries a per-thread storage class

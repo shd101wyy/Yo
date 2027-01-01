@@ -1,0 +1,28 @@
+// expect: E0911
+// A function literal in the body of a compile-time function is judged where it is written: the
+// second push may move the buffer that `r` points into (heap-use-after-free).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Named :: trait(id : (fn() -> i32));
+First :: struct(n : i32);
+impl(First, Named(id : (() -> i32(1))));
+Table :: struct(id : (fn() -> i32));
+bad :: (fn(n : i32) -> i32)(n);
+_table :: (fn(comptime(T) : Type, where(T <: Named)) -> comptime(Table))(
+  Table(
+    id : (
+      () -> {
+        mut(xs) := ArrayList(i32).new();
+        xs.push(T.id());
+        r := xs.index(usize(0));
+        xs.push(i32(2));
+        r.*
+      }
+    )
+  )
+);
+main :: (fn() -> unit)({
+  one :: _table(First);
+  println((one.id)());
+});
+export(main);
