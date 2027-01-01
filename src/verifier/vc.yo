@@ -89,6 +89,7 @@
   VerifyTask,
   _is_contract_assert_call,
   requires_is_runtime_checkable,
+  is_call_of_own_exists,
   is_contracted_clause_call
 } :: import("../evaluator/builtins/contracts.yo");
 { trait_member_is_observer } :: import("../evaluator/values/type-trait-methods.yo");
@@ -8002,7 +8003,9 @@ _call_term :: (
     });
     return(Option(VcTerm).Some(_app2(VcOp.ImpOp, a.unwrap(), b.unwrap())));
   });
-  if(((head.* == "forall") || (head.* == "exists")) && (n >= usize(2)), {
+  // `exists` is the quantifier unless the program's own function was called.
+  own_exists := match(e, Rc(.FnCall(_, callee, _, _, _)) => is_call_of_own_exists(&callee.*, &ctx.table), Rc(.Atom(..)) => false);
+  if(((head.* == "forall") || ((head.* == "exists") && !own_exists)) && (n >= usize(2)), {
     return(_quant_term(ctx, e, head, args));
   });
   // --- std/spec ghost collections (V5 task 5) -----------------------------
