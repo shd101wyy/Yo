@@ -38,6 +38,14 @@ T :: trait(C : i32, D : i32);
 impl(generic(Q : Type), A(Q), T(C : i32(1), D : (C + i32(1))));
 ```
 
+A fourth form (found 2027-01-01 by the prover's fourth reader): a second constant of a generic
+impl without a trait that reads the first, as `CAP` or as `Self.CAP`, is E0406 `No member "CAP"`.
+
+```yo ignore
+Buf :: (fn(comptime(N) : usize) -> comptime(Type))(struct(d : Array(u8, N)));
+impl(generic(N : usize), Buf(N), CAP : N, LAST : (CAP - usize(1)));
+```
+
 ## Workaround
 
 Give the member a receiver, `self : &Self`, and call it on a value.

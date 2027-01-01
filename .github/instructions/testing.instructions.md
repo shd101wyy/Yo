@@ -705,6 +705,15 @@ scripts/check-std-targets.sh` compiles one program per platform-dependent module
 The whole list takes about 20 CPU minutes, `JOBS=<n>` at a time. It reads top-level code and plain functions, not
 generic bodies that nothing instantiates, and no C compiler runs.
 
+### The answer of `check` does not depend on an order
+
+`python3 scripts/check-orders.py <binary>` checks the small modules of `tests/orders/` in orders of the files on the
+command line, of the imports of one program, and of the same definitions in one file: 20 processes, about 5 CPU
+minutes (CI job `origins-corpus`, part `gates`). Any three of the parts stand in each of their orders; `--all` runs every
+order. Run it when a change touches what `check` keeps of a module after its table is gone
+(`summarize_function_bodies`, a memo by function id) or what a registered impl makes stale. A new part is a file whose
+first line is `// expect: accept` or a part of its error, with names of its own, and a line in `USES` of the script.
+
 ## The proof kernel's gate: the Lean Kernel Arena's suite
 
 `python3 -I scripts/kernel-arena.py --bin <binary> --suite <tarball> --jobs 2` runs `yo kernel check` over 455 exports:

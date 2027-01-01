@@ -11,7 +11,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants, t_slot_is_borrow } :: import("./definitions.yo");
 { type_to_string, bump_type_key_epoch, type_key_epoch, type_finals_epoch, type_cells_read } :: import("./string.yo");
-{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, is_open_value_argument, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds, get_all_some_types } :: import("./utils.yo");
 { debug_knob, parse_raw_int } :: import("../utils.yo");
@@ -268,8 +268,9 @@ _tk_seen :: (fn(id : &String) -> bool)(
   // self-emit, the #2 string-churn site).
   g_tk_visited.with({ id : &id.* }(xs) => xs.contains(id))
 );
-/// The value arguments of the instance `id` that are known, for its key: no field
-/// need mention one, and `P(u8, 4)` is not `P(u8, 5)`.
+/// The value arguments of the instance `id` that are known or are a parameter, for its
+/// key: no field need mention one, and `P(u8, 4)` is not `P(u8, 5)`, nor `P(u8, N)`
+/// `P(u8, M)`.
 _known_values_part :: (fn(id : &String, ensures(!id.is_empty() || r.is_empty())) -> (r : String))({
   out := String.new();
   values := nominal_value_args(id);
@@ -1302,7 +1303,7 @@ _argument_name :: (fn(t_in : &TypeValue, bound : &ValueBindings, depth : usize, 
           bound_value_text(&slot, bound),
           .Some(text) => _ArgumentName.Named(`=${text}`),
           .None => cond(
-            (value == OPEN_VALUE_ARGUMENT) => _ArgumentName.Open,
+            is_open_value_argument(&value) => _ArgumentName.Open,
             !value.is_empty() => _ArgumentName.Named(`=${value}`),
             // A `unit` that no record tells from an erased value.
             ((values.len() == usize(0)) && is_unit_type(&slot)) => _ArgumentName.Open,
@@ -1398,7 +1399,7 @@ trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), valu
       // The trait's own value argument, `Tag(N)`, named as `Tag(4)` is below.
       .Some(text) => out.push_str(`=${text}`.as_str()),
       .None => cond(
-        (value == OPEN_VALUE_ARGUMENT) => return(String.new()),
+        is_open_value_argument(&value) => return(String.new()),
         !value.is_empty() => out.push_str(`=${value}`.as_str()),
         true => match(_named_within(&args(i), bound, usize(0)), .Some(name) => out.push_str(name.as_str()), .None => return(String.new()))
       )

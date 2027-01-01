@@ -1120,6 +1120,18 @@ lookup_struct_ctor_fid :: (fn(struct_id : &String, ensures(fid.is_none() || !g_s
     }
   )
 });
+/// The phantom positions of the struct instance `ty`, by its constructor's record: one
+/// flag for each of its type arguments, or none for a struct that no constructor made.
+struct_phantom_positions :: (fn(ty : &TypeValue, ensures(r.is_empty() || match(ty, Rc(.Struct(..)) => true, _ => false))) -> (r : ArrayList(bool)))(
+  match(
+    ty,
+    Rc(.Struct({ id, constructor_func_id })) => {
+      made_by := if(constructor_func_id.is_empty(), lookup_struct_ctor_fid(id).unwrap_or(String.new()), constructor_func_id.clone());
+      g_ctor_phantom_positions.with({ made_by }(m) => m.get(&made_by).cloned()).unwrap_or(ArrayList(bool).new())
+    },
+    _ => ArrayList(bool).new()
+  )
+);
 /// The function ids of the prelude's `ScopedJoinHandle`, whose instances have no
 /// name of their own. More than one when the prelude is evaluated again (`yo lsp`).
 (g_scoped_handle_ctors : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
@@ -1163,6 +1175,9 @@ OPEN_VALUE_ARGUMENT :: "?";
 /// type constructor whose arguments are not known: the constructor did not run
 /// (`Quantity(Self.N)` in a trait).
 UNKNOWN_TYPE_RESULT :: "ctfe_result_";
+/// `text` records a value that is not known: `OPEN_VALUE_ARGUMENT`, with the name of
+/// the value parameter after it when the argument is one (`?N`).
+is_open_value_argument :: (fn(text : &String) -> bool)(text.starts_with(OPEN_VALUE_ARGUMENT));
 /// The value arguments of a generic struct's or enum's instance, by its id: one
 /// text per constructor parameter, empty at a type's position (`_Grid(u8, 4)`:
 /// "", "4"). A type's arguments hold only `unit` at a value's position. An empty list
@@ -1175,7 +1190,7 @@ register_nominal_value_args :: (fn(id : &String, values : &ArrayList(String), en
     list := shared_list(values.clone());
     _prev := g_nominal_value_args.with_mut({ key, list }(m) => m.insert(key, Rc.clone(list)));
     type_fact_added(.Arguments, id);
-    // `type_key` renders the known ones.
+    // `type_key` renders them, a parameter's name too.
     if(values.iter().any(v => (!v.is_empty() && (v.* != OPEN_VALUE_ARGUMENT))), bump_type_key_epoch());
   });
 });
@@ -1192,6 +1207,12 @@ nominal_value_args :: (fn(id : &String, ensures(!id.is_empty() || (r.len() == us
     }
   )
 );
+/// `nominal_value_args` of an instance with the type arguments `types`. They hold
+/// `unit` at a value's position, so most instances need no look at the record.
+value_args_beside :: (fn(id : &String, types : &SharedList(TypeValue), ensures((r.len() == usize(0)) || (types.len() > usize(0)))) -> (r : SharedList(String)))({
+  for(&types.*.*.items, t => if(type_value_tag(t) == TypeTag.TUnit, return(nominal_value_args(id))));
+  no_labels()
+});
 /// Whether two instances were recorded with the same value arguments, one that is
 /// not known being the same as another such one only. True without a record.
 nominal_values_same :: (fn(a_id : &String, b_id : &String, ensures(r || (a_id.* != b_id.*))) -> (r : bool))({
@@ -1204,8 +1225,9 @@ nominal_values_same :: (fn(a_id : &String, b_id : &String, ensures(r || (a_id.* 
 });
 /// Whether two instances of one constructor were made with different values:
 /// `_Grid(u8, 4)` and `_Grid(u8, 5)`, whose type arguments are the same. A value that
-/// is not known on one side does not tell them apart.
-nominal_values_differ :: (fn(a_id : &String, b_id : &String, ensures(!r || (a_id.* != b_id.*))) -> (r : bool))({
+/// is not known on one side tells them apart under the identity rule alone
+/// (`identity`): `Grid(N)` may turn out to be `Grid(4)`, and is not it.
+nominal_values_differ :: (fn(a_id : &String, b_id : &String, identity : bool, ensures(!r || (a_id.* != b_id.*))) -> (r : bool))({
   if(a_id.* == b_id.*, {
     return(false);
   });
@@ -1216,7 +1238,8 @@ nominal_values_differ :: (fn(a_id : &String, b_id : &String, ensures(!r || (a_id
   while((i < a.len()) && (i < b.len()), i = (i + usize(1)), {
     av := a.get(i).unwrap_or(String.new());
     bv := b.get(i).unwrap_or(String.new());
-    differ = (differ || ((av != bv) && (av != OPEN_VALUE_ARGUMENT) && (bv != OPEN_VALUE_ARGUMENT)));
+    open := (is_open_value_argument(&av), is_open_value_argument(&bv));
+    differ = (differ || ((av != bv) && cond((open.0 && open.1) => false, (open.0 || open.1) => identity, true => true)));
   });
   differ
 });
@@ -1672,10 +1695,10 @@ is_env_first_c_type_name :: (fn(name : &String) -> bool)({
 });
 export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, update_enum_final_variant_fields, update_struct_final_fields, _shell_walk_visited);
 export(UNFRAMED_BINDER_LEVEL);
-export(stamp_enum_final_type_arguments, enum_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
+export(stamp_enum_final_type_arguments, enum_phantom_positions, struct_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
 export(register_struct_final, resolve_struct_shell, forget_type_finals, register_struct_ctor_fid, lookup_struct_ctor_fid);
 export(note_scoped_handle_ctor, is_scoped_handle_instance);
-export(UNKNOWN_TYPE_RESULT, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_value_args, nominal_values_same, nominal_values_differ);
+export(UNKNOWN_TYPE_RESULT, OPEN_VALUE_ARGUMENT, value_args_beside, is_open_value_argument, register_nominal_value_args, nominal_value_args, nominal_values_same, nominal_values_differ);
 export(stamp_struct_final_type_arguments, struct_final_type_arguments, enum_final_recorded_args, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_base_final, is_substituted_shell, shell_with_list);
 export(register_type_binding_name, type_binding_name, clear_type_binding_names);
 export(builtin_type_keyword, is_env_first_c_type_name);
