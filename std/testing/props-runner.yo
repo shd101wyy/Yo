@@ -1,0 +1,372 @@
+//! What the program of `yo test --props` runs: one job, which the runner
+//! (`src/prop-runner.yo`) writes into a file and whose state comes back in it.
+//!
+//! Internal to `yo test --props`. Only the program it makes has the C functions
+//! below (`src/codegen/c/props-runtime.yo`), so nothing else can link this module.
+//!
+//! A failed check ends the process. So the state is written before every step that may
+//! end it, and the runner reads from it which input the process died of. A job and a
+//! state are both lists of numbers, with the choices of a tape at the end.
+{ String } :: import("../string");
+{ ArrayList } :: import("../collections/array-list");
+{ Tape, Arbitrary } :: import("./props");
+extern(
+  "c",
+  // Set the limits of this process and give the job's text.
+  __yo_props_start : (fn(room : *u8, size : usize) -> usize),
+  // Write the state's text over the one before.
+  __yo_props_note : (fn(text : *u8, size : usize) -> unit),
+  // Count steps from 0 and end the process after so many; 0 stops the counting.
+  __yo_props_count : (fn(steps : u64) -> unit),
+  // End the process: the job is done.
+  __yo_props_end : (fn() -> never)
+);
+/// The phases of a trial, the first number of a state. `STEPS` is written by the C
+/// function that counts them.
+DRAWS :: u64(1);
+ASKS :: u64(2);
+CALLS :: u64(3);
+DONE :: u64(4);
+STEPS :: u64(5);
+NO_GENERATOR :: u64(6);
+UNRUN :: u64(7);
+/// The jobs, the second number of a job after the function's.
+RUN :: u64(0);
+SHRINK :: u64(1);
+SHOW :: u64(2);
+/// The stages of `RUN`: every input there is, the small scope, random inputs.
+WHOLE :: u64(0);
+SCOPE :: u64(1);
+RANDOM :: u64(2);
+/// The numbers of a state before the choices.
+STATE_HEAD :: usize(5);
+/// The numbers of a `RUN` job before the state it goes on from.
+RUN_HEAD :: usize(5);
+/// The most inputs of `WHOLE`, and the most of one level of `SCOPE`.
+_MOST_OF_ALL :: u64(65536);
+_MOST_OF_A_LEVEL :: u64(3000);
+/// The last level of `SCOPE`.
+_LAST_LEVEL :: u64(3);
+/// The size of the largest random inputs.
+_LARGEST :: u64(30);
+/// A trial: the tape of its input, and the state around it.
+Trial :: struct(
+  tape : Tape,
+  _steps : u64,
+  _show : bool,
+  // No call is made: the tapes are only counted.
+  _dry : bool,
+  _stage : u64,
+  _at : u64,
+  _accepted : u64,
+  _rejected : u64,
+  _text : ArrayList(u8)
+);
+_digits :: (fn(out : &mut ArrayList(u8), n : u64, ensures(out.len() > old(out.len()))) -> unit)({
+  if(n >= u64(10), recur(out, n / u64(10)));
+  out.push(u8(48) + u8(n % u64(10)));
+});
+/// The numbers of `text`, which has one space between each two.
+_numbers :: (fn(text : &ArrayList(u8), ensures(r.len() <= text.len())) -> (r : ArrayList(u64)))({
+  mut(out) := ArrayList(u64).new();
+  (mut(open) : bool) = false;
+  for(text, b => {
+    if((b.* >= u8(48)) && (b.* <= u8(57)), {
+      n := if(open, out.pop().unwrap(), u64(0));
+      out.push((n * u64(10)) + u64(b.* - u8(48)));
+      open = true;
+    }, {
+      open = false;
+    });
+  });
+  out
+});
+/// Write `text` as the state.
+_note :: (fn(text : &ArrayList(u8), requires(!text.is_empty()), ensures(text.len() == old(text.len()))) -> unit)(
+  // SAFETY: the pointer and the length are those of a list that is alive.
+  unsafe(__yo_props_note(text.ptr().unwrap(), text.len()))
+);
+/// End the process with nothing but `phase` and `n` as its state.
+_ends :: (fn(phase : u64, n : u64) -> never)({
+  mut(text) := ArrayList(u8).new();
+  _digits(&mut text, phase);
+  text.push(u8(32));
+  _digits(&mut text, n);
+  text.push(u8(10));
+  _note(&text);
+  // SAFETY: it takes nothing.
+  unsafe(__yo_props_end())
+});
+/// A parameter of the function has a type without a generator: the number `n` of them.
+no_generator :: (fn(n : u64) -> never)(_ends(NO_GENERATOR, n));
+/// The `requires` number `n` cannot run.
+unrun :: (fn(n : u64) -> never)(_ends(UNRUN, n));
+/// Whether the type `T` has a generator.
+drawable :: (fn(comptime(T) : Type) -> comptime(bool))(Type.impls(T, Arbitrary));
+/// The next argument of a call.
+draw :: (fn(comptime(T) : Type, t : &mut Trial, where(T <: Arbitrary), ensures(t.tape.made() >= old(t.tape.made()))) -> T)(T.arbitrary(&mut t.tape));
+/// The Yo expression that makes `x`.
+source_of :: (fn(generic(T : Type), x : &T, where(T <: Arbitrary), ensures(!text.is_empty())) -> (text : String))(x.source());
+impl(
+  Trial,
+  /// Write the state: `phase` and the tape as far as it was read.
+  _notes : (fn(self : &mut Self, phase : u64, ensures(self._accepted == old(self._accepted))) -> unit)({
+    self._text.clear();
+    _digits(&mut self._text, phase);
+    (head : Array(u64, usize(4))) = [self._stage, self._at, self._accepted, self._rejected];
+    for(head, n => {
+      self._text.push(u8(32));
+      _digits(&mut self._text, n);
+    });
+    choices := self.tape.choices();
+    for(&choices, c => {
+      self._text.push(u8(32));
+      _digits(&mut self._text, c.*);
+    });
+    self._text.push(u8(10));
+    _note(&self._text);
+  }),
+  /// The arguments are made. `true`: the job asks what they are, and no call is made.
+  is_shown : (fn(self : &Self, ensures(r == self._show)) -> (r : bool))(self._show),
+  /// Give `call`, the source of the call, as the answer.
+  show : (fn(self : &mut Self, call : String, ensures(self._accepted == old(self._accepted))) -> unit)({
+    self._text.clear();
+    self._text.extend_from_slice(call.as_bytes());
+    self._text.push(u8(10));
+    _note(&self._text);
+  }),
+  /// The arguments are made, and the `requires` come next.
+  asks : (fn(self : &mut Self, ensures(self.tape.made() == old(self.tape.made()))) -> (r : bool))({
+    if(!self._dry, {
+      self._notes(ASKS);
+      // SAFETY: it takes a number.
+      unsafe(__yo_props_count(self._steps));
+    });
+    !self._dry
+  }),
+  /// Whether the call is made: `holds` says what the `requires` gave. The tape goes
+  /// back to its start, so that the same arguments are made again.
+  accepts : (fn(self : &mut Self, holds : bool, ensures(r == holds)) -> (r : bool))({
+    // SAFETY: it takes a number.
+    unsafe(__yo_props_count(u64(0)));
+    if(holds, {
+      self._notes(CALLS);
+      self.tape.rewind();
+      // SAFETY: as above.
+      unsafe(__yo_props_count(self._steps));
+      self._accepted = (self._accepted + u64(1));
+    }, {
+      self._rejected = (self._rejected + u64(1));
+    });
+    holds
+  })
+);
+/// What makes a trial of the function with a number.
+Call :: (fn(k : usize, t : &mut Trial) -> unit);
+_try :: (fn(call : Call, k : usize, t : &mut Trial, ensures(t._at == old(t._at))) -> unit)({
+  call(k, t);
+  // SAFETY: it takes a number.
+  unsafe(__yo_props_count(u64(0)));
+});
+/// How many tapes the small scope of `level` has, or more than `_MOST_OF_A_LEVEL`.
+_tapes_of_level :: (fn(call : Call, k : usize, t : &mut Trial, level : u64, ensures(n > u64(0))) -> (n : u64))({
+  t._dry = true;
+  t.tape = Tape.scope(level, ArrayList(u64).new());
+  (mut(n) : u64) = u64(0);
+  (mut(more) : bool) = true;
+  while(more && (n <= _MOST_OF_A_LEVEL), {
+    _try(call, k, t);
+    n = (n + u64(1));
+    more = t.tape.next();
+  });
+  t._dry = false;
+  n
+});
+/// Run the stage that a tape of `make` begins, up to its last tape or `most` of them.
+/// `after`: the tape is one that was tried already. `only_fresh` leaves out what the
+/// level below had. `true` when all were tried.
+_walk :: (fn(call : Call, k : usize, t : &mut Trial, after : bool, ensures(t._stage == old(t._stage))) -> (all : bool))({
+  (mut(more) : bool) = true;
+  if(after, {
+    // Read the tape without a call, which `next` needs.
+    t._dry = true;
+    _try(call, k, t);
+    t._dry = false;
+    more = t.tape.next();
+  });
+  (mut(n) : u64) = u64(0);
+  while(more && (n < _MOST_OF_ALL), {
+    t._dry = true;
+    _try(call, k, t);
+    t._dry = false;
+    if((t._stage == WHOLE) && !t.tape.is_whole(), return(false));
+    if(t.tape.is_fresh(), {
+      t.tape.rewind();
+      _try(call, k, t);
+    });
+    n = (n + u64(1));
+    more = t.tape.next();
+  });
+  !more
+});
+/// `RUN`: the stages one after the other, from the state that `job` has after its
+/// head (the seed, the number of random inputs, and whether the tape of the state was
+/// tried already).
+_run :: (fn(call : Call, k : usize, t : &mut Trial, job : &ArrayList(u64), requires(job.len() >= (RUN_HEAD + usize(4))), ensures(t._stage >= old(t._stage))) -> unit)({
+  seed := job(usize(2));
+  trials := job(usize(3));
+  after := (job(usize(4)) == u64(1));
+  t._stage = job(RUN_HEAD);
+  t._at = job(RUN_HEAD + usize(1));
+  t._accepted = job(RUN_HEAD + usize(2));
+  t._rejected = job(RUN_HEAD + usize(3));
+  choices := job.as_slice()((RUN_HEAD + usize(4)) .. job.len()).to_owned();
+  (mut(goes_on) : bool) = after;
+  if(t._stage == WHOLE, {
+    t.tape = Tape.whole(choices.clone());
+    if(_walk(call, k, t, goes_on), {
+      t._notes(DONE);
+      return(());
+    });
+    goes_on = false;
+    t._stage = SCOPE;
+    t._at = u64(0);
+  });
+  if(t._stage == SCOPE, {
+    (mut(fits) : bool) = true;
+    while(fits && (t._at <= _LAST_LEVEL), {
+      fits = (_tapes_of_level(call, k, t, t._at) <= _MOST_OF_A_LEVEL);
+      if(fits, {
+        t.tape = Tape.scope(t._at, if(goes_on, choices.clone(), ArrayList(u64).new()));
+        _all := _walk(call, k, t, goes_on);
+        goes_on = false;
+        t._at = (t._at + u64(1));
+      });
+    });
+    t._stage = RANDOM;
+    t._at = u64(0);
+  });
+  // The inputs of the small scope do not count as random ones.
+  if(goes_on, {
+    t._at = (t._at + u64(1));
+  });
+  while((t._at < trials) || ((t._at < trials.saturating_mul(u64(10))) && (t._accepted < trials)), {
+    size := (u64(1) + ((t._at * _LARGEST) / trials)).min(_LARGEST);
+    t.tape = Tape.random(seed.wrapping_add(t._at.wrapping_mul(u64(0xD1342543DE82EF95))), size);
+    _try(call, k, t);
+    t._at = (t._at + u64(1));
+  });
+  t._notes(DONE);
+});
+/// Whether `a` is a simpler tape than `b`: shorter, or as long and with a smaller
+/// choice where they part.
+_is_simpler :: (fn(a : &ArrayList(u64), b : &ArrayList(u64), ensures(!r || (a.len() <= b.len()))) -> (r : bool))({
+  if(a.len() != b.len(), return(a.len() < b.len()));
+  for(a.indices(), i => {
+    if(a(i) != b(i), return(a(i) < b(i)));
+  });
+  false
+});
+/// `xs` without the `n` choices from `at`.
+_without :: (fn(xs : &ArrayList(u64), at : usize, n : usize, ensures(r.len() <= xs.len())) -> (r : ArrayList(u64)))({
+  mut(out) := ArrayList(u64).new();
+  for(xs.indices(), i => {
+    if((i < at) || (i >= (at + n)), out.push(xs(i)));
+  });
+  out
+});
+/// The edits of a tape, the boldest first.
+_edits :: (fn(xs : &ArrayList(u64), ensures((xs.len() > usize(0)) || r.is_empty())) -> (r : ArrayList(ArrayList(u64))))({
+  mut(out) := ArrayList(ArrayList(u64)).new();
+  // Without some choices: alone, and with the choice before them that counts them one
+  // or more lower.
+  (mut(n) : usize) = usize(8);
+  while(n > usize(0), n = (n / usize(2)), {
+    for(xs.indices(), at => {
+      if((at + n) <= xs.len(), {
+        out.push(_without(xs, at, n));
+        for(usize(0) .. at, i => {
+          (mut(less) : u64) = u64(1);
+          while((less <= u64(n)) && (less <= xs(i)), less = (less * u64(2)), {
+            mut(e) := _without(xs, at, n);
+            e(i) = (xs(i) - less);
+            out.push(e);
+          });
+        });
+      });
+    });
+  });
+  // Each choice lower: 0, then half the way back to where it is, and so on. Two equal
+  // choices also together.
+  for(xs.indices(), i => {
+    (mut(gap) : u64) = xs(i);
+    while(gap > u64(0), gap = (gap / u64(2)), {
+      mut(e) := xs.clone();
+      e(i) = (xs(i) - gap);
+      out.push(e);
+      for((i + usize(1)) .. xs.len(), j => {
+        if(xs(j) == xs(i), {
+          mut(both) := xs.clone();
+          both(i) = (xs(i) - gap);
+          both(j) = (xs(i) - gap);
+          out.push(both);
+        });
+      });
+    });
+  });
+  out
+});
+/// `SHRINK`: try the edits of a failing tape from the edit with a number on. The
+/// process dies of the first one that fails too.
+_shrink :: (fn(call : Call, k : usize, t : &mut Trial, job : &ArrayList(u64), requires(job.len() >= usize(3)), ensures(t._stage == old(t._stage))) -> unit)({
+  best := job.as_slice()(usize(3) .. job.len()).to_owned();
+  edits := _edits(&best);
+  (mut(i) : usize) = usize(job(usize(2)));
+  while(i < edits.len(), i = (i + usize(1)), {
+    t._at = u64(i);
+    t.tape = Tape.replay(edits(i).clone());
+    t._dry = true;
+    _try(call, k, t);
+    t._dry = false;
+    made := t.tape.choices();
+    if(_is_simpler(&made, &best), {
+      t.tape = Tape.replay(made);
+      _try(call, k, t);
+    });
+  });
+  t._notes(DONE);
+});
+/// The program's `main`: do the job, with `call` making a trial of a function.
+run :: (fn(call : Call) -> never)({
+  mut(room) := ArrayList(u8).new();
+  room.resize(usize(65536), &u8(0));
+  // SAFETY: the pointer and the length are those of a list that is alive.
+  size := unsafe(__yo_props_start(room.ptr().unwrap(), room.len()));
+  room.truncate(size);
+  job := _numbers(&room);
+  k := usize(job(usize(0)));
+  what := job(usize(1));
+  mut(t) := Trial(
+    tape : Tape.replay(ArrayList(u64).new()),
+    _steps : u64(2000000),
+    _show : (what == SHOW),
+    _dry : false,
+    _stage : u64(0),
+    _at : u64(0),
+    _accepted : u64(0),
+    _rejected : u64(0),
+    _text : ArrayList(u8).new()
+  );
+  cond(
+    (what == RUN) => _run(call, k, &mut t, &job),
+    (what == SHRINK) => _shrink(call, k, &mut t, &job),
+    true => {
+      t.tape = Tape.replay(job.as_slice()(usize(2) .. job.len()).to_owned());
+      _try(call, k, &mut t);
+    }
+  );
+  // SAFETY: it takes nothing.
+  unsafe(__yo_props_end())
+});
+export(Trial, Call, run, draw, drawable, source_of, no_generator, unrun);
+export(DRAWS, ASKS, CALLS, DONE, STEPS, NO_GENERATOR, UNRUN, RUN, SHRINK, SHOW, WHOLE, SCOPE, RANDOM, STATE_HEAD, RUN_HEAD);
