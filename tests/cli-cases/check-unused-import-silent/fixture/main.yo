@@ -1,0 +1,33 @@
+{ println, Debug } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ Point, Show, ZERO, pure_one, inside_template, never_taken, only_in_a_test, re_exported, original : renamed, kept_on_purpose : _kept, only_in_a_drop } :: import("./lib.yo");
+import("./lib.yo");
+P :: struct(at : Point);
+// A read in a call that the definition-time evaluation does not enter.
+Holder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : usize));
+impl(generic(T : Type), Holder(T), take : (fn(self : &Self, x : i32) -> unit)(()));
+impl(generic(T : Type), Holder(T), Drop(drop : (fn(self : &mut Self) -> unit)({
+  self.take(only_in_a_drop);
+})));
+Q :: struct(a : i32);
+derive(Q, Debug);
+show_it :: (fn(generic(T : Type), x : &T, where(T <: Show)) -> i32)(x.show());
+checked :: (fn(x : i32, requires(pure_one(x) == i32(1))) -> i32)(x);
+main :: (fn() -> unit)({
+  n := checked(renamed);
+  println(`n is ${inside_template(n)}`);
+  cond(
+    false => never_taken(),
+    true => ()
+  );
+  r := match(
+    show_it(&n),
+    ZERO => i32(1),
+    _ => i32(2)
+  );
+  println(`r is ${r}`);
+});
+test("a test body", {
+  assert(only_in_a_test == i32(5), "five");
+});
+export(main, re_exported);
