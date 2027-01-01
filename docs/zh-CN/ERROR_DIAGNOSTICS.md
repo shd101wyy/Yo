@@ -58,12 +58,16 @@ YO_COLOR=always yo build         # 通过环境变量设置
 
 只有当恰好存在唯一一种修改能修复该诊断时，诊断才会携带 `repair`；编译器从不在多种候选之间猜测，因此一条列出两种可能修法的消息不带修复。JSON 渲染中该字段为 `{ "file", "row", "col", "end_col", "replacement", "description" }`（0 起始，按 rune 计列；`col == end_col` 表示插入）——`yo fix <path>` 应用的正是同一修改，它会格式化每个改写过的文件并反复运行直到某一轮没有改动。`yo fix --dry-run` 只打印修复，不写入。
 
-编译器会算出的修复：
+编译器会算出的部分修复：
 
 | 诊断 | 修复 |
 | --- | --- |
 | E0401 名字未找到，作用域内有一个接近的候选 | 重命名该标记（`countr` → `counter`） |
 | E0401 名字未找到，且恰好由一个 std 模块导出 | 在第一行非注释代码之上插入 `{ name } :: import("std/…");`（帮助文本会指出模块；若有两个导出模块，或同时存在重命名候选，则只给帮助） |
+| E0008 缺少 `;`，且下一行不可能属于该语句 | 在语句末尾插入它 |
+| E0917 写入没有 `mut` 的绑定 | 给声明名包上 `mut(...)`（见下文） |
+| E0645 `Iterator(Item : T)`，应用 trait 时用 `::` 以外的运算符固定关联类型 | 写成 `::` |
+| E0647 `(x : T) := v` 或 `(x : T) :: v` | `(x : T) = v`、`(comptime(x) : T) = v` |
 | E0007 把 `{ a, b }`、`{ k : v }` 用作值——裸表达式花括号是块 | 在 `{` 前插入 `.`（记录 `.{ … }`） |
 | E0007 `.{ a } := s`、模式中的 `.V(.{ x })`——绑定一侧带了点 | 删掉 `.` |
 | E0007 `.{ a; b }`——带点的块 | 删掉 `.` |
@@ -87,6 +91,8 @@ YO_COLOR=always yo build         # 通过环境变量设置
 模式同样会被改写，并在改写后被 `.V(..)` 接受；无法解析的文件会被报告并保持原样。
 改写过的文件会被格式化，第二次运行不再改写任何内容，`--dry-run` 只列出模式而
 不写入。
+
+`yo fix <path>... --unsafe-wraps` 给每个写在 `unsafe(...)` 之外的原始操作包上它（E1001），并去掉不含原始操作的包裹（E1002）：[内存安全](./MEMORY_SAFETY.md#unsafe哪些操作写在里面)。`yo fix <path>... --one-clause` 让 `requires`、`ensures`、`invariant`、`where` 或 `duck` 的每个条件各占一个子句，这是 E0957 所要求的。
 
 `yo fix <path> --spec-baseline` 写出 `<path>` 所在包的 `spec-baseline.tsv`，即开启书面规约检查 E0953 的文件（[书面规约](./FORMAL_VERIFICATION.md#书面规约)）。
 
@@ -155,13 +161,15 @@ warning: module file name `string_util.yo` is not kebab-case
 help: rename it `string-util.yo`: `yo fix . --module-names` renames every such file and directory under the project and rewrites the imports, `[modules]` entries and `build.yo` roots that reach them
 ```
 
-它是警告而绝不是错误，`yo fmt` 也不会重命名文件：文件名是仓库层面的事实，因此编译器只指出它，由 `yo fix <root> --module-names`（见上文）完成重命名。
+模块名警告绝不是错误，`yo fmt` 也不会重命名文件：文件名是仓库层面的事实，因此编译器只指出它，由 `yo fix <root> --module-names`（见上文）完成重命名。
+
+编译器还会警告两种情况：某个 `match` 分支被前面的几个分支共同覆盖；模式中的名称同时也是 `comptime` 参数或编译期变量的名称——这样的名称会绑定，而不是比较（[模式匹配](./PATTERN_MATCHING.md)）。
 
 ## 错误码与 `yo explain`
 
 属于已知家族的错误会在头部携带稳定的 `EXXXX` 错误码，并在 `help:` 尾行指向解释器。错误码属于错误本身，而不属于措辞：报告错误的位置会指明它的家族，因此同一个底层错误无论由哪个阶段报告都得到相同的错误码（类型不对的实参无论是函数实参还是变体载荷都是 E0601），改写消息也不会改变它的错误码。没有家族的错误不带错误码。
 
-错误码按波段分配：E00xx–E02xx 语法，E03xx–E05xx 名称/作用域/模块解析，E06xx–E08xx 类型与 trait，E09xx–E10xx 所有权与异步，E11xx–E12xx 编译期，E13xx 内部代码生成，E15xx CLI/构建/依赖工具链。其中两个波段命中的失败没有源码区间。`E1301` 是编译器内部错误（ICE）的包裹层 —— 那是编译器的缺陷，应当报告而不是在你的程序里找原因。E15xx 家族则来自 `yo install` / `yo add` / `yo update` —— 智能体在全新克隆上最先撞到的获取、清单与锁的失败：
+错误码按波段分配：E00xx–E02xx 语法，E03xx–E05xx 名称/作用域/模块解析，E06xx–E08xx 类型与 trait，E09xx–E10xx 所有权与异步，E11xx–E12xx 编译期，E13xx 内部代码生成，E15xx CLI/构建/依赖工具链。其中两个波段命中的失败没有源码区间。`E1301` 是编译器内部错误（ICE）的包裹层 —— 那是编译器的缺陷，应当报告而不是在你的程序里找原因。E15xx 家族大多来自 `yo install` / `yo add` / `yo update` —— 智能体在全新克隆上最先撞到的获取、清单与锁的失败；其余的与后端有关：
 
 | 错误码 | 失败 |
 | --- | --- |
@@ -171,6 +179,11 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 | E1504 | 依赖树（刚获取的，或存储中的）哈希与 `yo.lock` 记录不符 |
 | E1505 | 依赖没有任何标签能满足对它的全部要求 |
 | E1506 | 包名（`[package] name`、依赖键、`yo add --name`）不在 `[A-Za-z0-9_-]+` 之内 |
+| E1507 | 经由 LLVM 后端构建时，没有能读取 LLVM IR 的 C 编译器（[C 还是 LLVM IR](./INSTALL.md#c-还是-llvm-ir--backend)） |
+| E1508 | LLVM 后端不支持的目标 |
+| E1509 | 只有另一个后端才有的选项，例如 C 后端下的 `--emit-llvm` |
+| E1510 | LLVM 后端还不能编译的函数；`--backend c` 可以编译它 |
+| E1511 | 编译器给了同一个值两个类型：编译器的缺陷，请报告 |
 
 它们与其他错误一样带错误码和 `explain` 尾行渲染，`--error-format json` 也会携带错误码，因此错误路由可以按家族分支，而不必对散文做字符串匹配。
 
@@ -188,7 +201,7 @@ Example — this fails:
 
 - `yo explain --list` —— 列出所有已注册的错误码及其一行标题。
 - `yo explain E0401 --format json` —— 以 JSON 输出完整条目（供工具使用）。
-- `yo explain E0401 --lang zh` —— 该条目的中文版本；`YO_LANG` 环境变量可为 `explain` 及默认输出选择语言。
+- `yo explain E0401 --lang zh-CN` —— 该条目的中文版本；环境变量 `YO_LANG=zh-CN` 的作用相同。
 
 输错了码？`yo explain` 会给出最接近的已注册码 —— 与编译器为拼错的名称、枚举变体提供 "did you mean" 提示的是同一套编辑距离引擎。
 

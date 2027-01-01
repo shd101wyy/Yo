@@ -585,9 +585,9 @@ Available options:
 
 为另一个目标构建，需要该目标的 C 编译器和 C 库：
 
-- **WebAssembly** 可以在任意宿主机上构建，`wasm32-unknown-emscripten` 使用 `emcc`。
-- **Linux** 的 x86_64 和 aarch64（各有 `-gnu` 与 `-musl`）可以用 Yo 自己的工具链 `--cc bundled`
-  从任一架构的 Linux 机器上构建（[INSTALL.md](./INSTALL.md#yo-自己的-c-工具链)）。
+- **WebAssembly** 可以在任意宿主机上用 Emscripten 的 `emcc` 构建。
+- **Linux**（`-gnu` 与 `-musl`）和 **Windows**（`-pc-windows-gnullvm`）的 x86_64 与 aarch64 目标，
+  可以在 Yo 自己的工具链 `--cc bundled` 能运行的每台机器上构建（[INSTALL.md](./INSTALL.md#yo-自己的-c-工具链)）。
 - 其他目标请在目标自己的操作系统和架构上构建。不使用自带工具链时，`-musl` 目标需要 musl 系统，
   例如 Alpine Linux。
 

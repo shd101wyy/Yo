@@ -87,6 +87,20 @@ value nothing uses can go unreported above `0`.
 `--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend), with the
 address sanitizer as well.
 
+## What Fails a Test
+
+Each test runs in a process of its own. It fails when that process ends in any other way than by
+returning from the test's body, and the report says how: `Test failed: exit code 3`,
+`Test failed: killed by signal SIGABRT (6)` for a failed `assert`.
+
+- **AddressSanitizer** is linked in by default where the C compiler has it for the target, so a read of
+  freed memory fails the test. Yo's own C toolchain does not have it for Windows: the tests run without
+  it there, and `yo test` says so. `--disable-sanitize` leaves it out.
+- **A leak** fails the test on Linux: `Memory leak detected`. `--allocator debug` finds leaks and double
+  frees on every platform ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#yo-test---allocator-debug-leaks-and-heap-misuse-at-run-time)).
+- `yo check` reads the body of a `test` only up to its first mistake, and the mistake does not fail the
+  check. `yo test`, and `yo check --test-bodies`, report it.
+
 ## Time Limit
 
 `yo test` stops a test that runs longer than 60 seconds, reports it as failed,
@@ -109,7 +123,8 @@ and runs the tests after it:
   included: there the limit is on the `wasmtime` or `node` process.
 - Under `--verbose`, what the test printed before it was stopped follows the
   message. Output still buffered inside the stopped process is lost.
-- A `build.test` suite runs with the default limit.
+- A `build.test` suite has the same default, and a `timeout` field for another limit
+  ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#testsuite)).
 
 ## Assertions
 

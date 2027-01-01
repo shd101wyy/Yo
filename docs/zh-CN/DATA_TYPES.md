@@ -494,6 +494,8 @@ day := Week.Wednesday;
 println(`${i32(day)}`); // 2
 ```
 
+变体可以写明自己的编号，即判别值（discriminant）：在 `enum(Low = 1, Mid, High = 10)` 中，`Mid` 是 2，比前一个变体大一。两个变体编号相同是错误。
+
 ## 联合体
 
 ```yo
@@ -540,24 +542,24 @@ newtype(
 
 ```yo
 rune :: newtype(
-  c : u32
+  char : u32
 );
 impl(
   rune,
   // 带验证的构造函数
   from_u32 : (fn(value : u32) -> Option(Self))(
     cond(
-      ((value <= u32(0x10FFFF)) && ((value < 0xD800) || (value > 0xDFFF))) => .Some(Self(c : value)),
+      ((value <= u32(0x10FFFF)) && ((value < 0xD800) || (value > 0xDFFF))) => .Some(Self(char : value)),
       true => .None
     )
   ),
-  to_u32 : (fn(self : Self) -> u32)(self.c),
-  is_ascii : (fn(self : Self) -> bool)(self.c <= u32(0x7F)),
+  to_u32 : (fn(self : Self) -> u32)(self.char),
+  is_ascii : (fn(self : Self) -> bool)(self.char <= u32(0x7F)),
   // 常量
-  NUL : Self(c : 0x00),
-  TAB : Self(c : 0x09),
-  NEWLINE : Self(c : 0x0A),
-  SPACE : Self(c : 0x20)
+  NUL : Self(char : 0x00),
+  TAB : Self(char : 0x09),
+  NEWLINE : Self(char : 0x0A),
+  SPACE : Self(char : 0x20)
 );
 ```
 

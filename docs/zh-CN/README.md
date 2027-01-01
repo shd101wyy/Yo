@@ -6,9 +6,9 @@
 
 https://shd101wyy.github.io/Yo
 
-**模型来写，编译器来查，人可审计。**
+**模型来写，编译器来查，人来读。**
 
-Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全、正确、快速的程序，由工具链检查，并可供人审计。
+Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全、正确、快速的程序，并让人读得懂。
 它编译为 C11，由你的 C 编译器完成剩下的工作。编译器本身用 Yo 编写，并能自举。
 
 <img src="../assets/yo-mascot.svg" alt="Yo 熊猫柚柚" width=120 align="right" />
@@ -24,7 +24,7 @@ Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全
 - [显式分配器](./EXPLICIT_ALLOCATORS.md) —— 默认使用全局分配器，也可以在创建处传一个参数指定。
 - [形式化验证](./FORMAL_VERIFICATION.md) —— `requires`/`ensures` 契约在每次构建中都作为运行时断言检查；`--report` 显示哪些已被证明；无法运行的子句计为 `unchecked`。
 - [编译期求值](./CTFE.md) —— 类型是一等值，带 `comptime` 参数的函数在编译器中运行。
-- [显式能力](./CAPABILITIES.md) —— I/O、内存分配和失败都写在每个签名里（`io : Io`、一个分配器实参、一个 `Result`），`yo effects` 会报告它们。
+- [显式能力](./CAPABILITIES.md) —— 签名写明函数需要什么：I/O 是 `io : Io` 参数，指定的分配器是一个实参，失败是 `Result`；`yo effects` 会列出它们，而[每个函数都能做的事](./CAPABILITIES.md#每个函数都能做的事)是一张封闭的清单。
 - [async/await](./ASYNC_AWAIT.md) —— 编译器基于 `Io` 做的变换，运行在单线程事件循环上。
 - [并行](./PARALLELISM.md) —— 线程与自有工作线程的线程池，每个线程一个事件循环，与 async 相互独立。
 - [C 互操作](./FFI.md) —— `c_include(...)` 与 `extern(...)` 绑定 C 头文件和符号。

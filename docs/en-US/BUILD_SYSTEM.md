@@ -595,9 +595,9 @@ A `-D` name the build file does not declare is an **error**, not a silent no-op 
 
 A build for another target needs a C compiler and the C libraries of that target:
 
-- **WebAssembly** builds on any host, with `emcc` for `wasm32-unknown-emscripten`.
-- **Linux**, x86_64 and aarch64, each `-gnu` and `-musl`, builds from a Linux machine of
-  either architecture with Yo's own toolchain, `--cc bundled`
+- **WebAssembly** builds on any host, with Emscripten's `emcc`.
+- **Linux** (each `-gnu` and `-musl`) and **Windows** (`-pc-windows-gnullvm`), x86_64 and
+  aarch64, build from every machine that Yo's own toolchain runs on, `--cc bundled`
   ([INSTALL.md](./INSTALL.md#yos-own-c-toolchain)).
 - For everything else, build on the target's own OS and architecture. A `-musl` target
   without the bundled toolchain needs a musl system, such as Alpine Linux.

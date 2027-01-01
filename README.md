@@ -6,12 +6,11 @@
 
 https://shd101wyy.github.io/Yo
 
-**Written by models. Checked by the compiler. Auditable by people.**
+**Written by models. Checked by the compiler. Read by people.**
 
 Yo is a compiled systems language designed for LLMs to write safe, correct and
-fast programs, for its toolchain to check them, and for people to audit the
-result. It compiles to C11 and lets your C compiler finish the job. The
-compiler is written in Yo and builds itself.
+fast programs, and for people to read them. It compiles to C11 and lets your C
+compiler finish the job. The compiler is written in Yo and builds itself.
 
 <img src="./docs/assets/yo-mascot.svg" alt="Youyou, the Yo panda" width=120 align="right" />
 
@@ -27,7 +26,7 @@ mascot is Youyou (柚柚), a panda hugging a halved pomelo.
 - [Explicit allocators](./docs/en-US/EXPLICIT_ALLOCATORS.md) — a global allocator by default, or one argument at the creation site.
 - [Formal verification](./docs/en-US/FORMAL_VERIFICATION.md) — `requires`/`ensures` contracts, asserted at run time in every build; `--report` shows which are proved, and a clause that cannot run is counted `unchecked`.
 - [Compile-time evaluation](./docs/en-US/CTFE.md) — first-class types, and functions with `comptime` parameters run in the compiler.
-- [Explicit capabilities](./docs/en-US/CAPABILITIES.md) — I/O, allocation and failure are in every signature (`io : Io`, an allocator argument, a `Result`), and `yo effects` reports them.
+- [Explicit capabilities](./docs/en-US/CAPABILITIES.md) — a signature says what a function asks for: I/O is an `io : Io` parameter, a chosen allocator an argument, a failure a `Result`; `yo effects` lists them, and [what every function may do](./docs/en-US/CAPABILITIES.md#what-every-function-may-do) is a closed list.
 - [Async/await](./docs/en-US/ASYNC_AWAIT.md) — a compiler transform over `Io`, on a single-threaded event loop.
 - [Parallelism](./docs/en-US/PARALLELISM.md) — threads and an owned worker pool, each thread with its own event loop, separate from async.
 - [C interop](./docs/en-US/FFI.md) — `c_include(...)` and `extern(...)` bind C headers and symbols.

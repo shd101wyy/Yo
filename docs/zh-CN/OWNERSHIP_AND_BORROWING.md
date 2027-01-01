@@ -1168,8 +1168,8 @@ export(main);
   `cur = &mut n.*.*.next` 在 `cur` 存活期间也会冻结 `n.*.*.value`。请在重新指向之前使用该值。
 
 检查器也有已知的漏洞：它会接受一些误用内存的安全程序。这些是编译器 bug，作为最高严重度的未关闭 issue 跟踪
-（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。当改动依赖借用规则时，请在
-`--sanitize address` 下运行测试。
+（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。当改动依赖借用规则时，请运行它的
+测试：在平台支持的情况下，`yo test` 会在 AddressSanitizer 下运行它们。
 
 ## 诊断
 

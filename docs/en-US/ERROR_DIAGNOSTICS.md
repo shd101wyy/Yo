@@ -88,12 +88,16 @@ rune columns; `col == end_col` is an insertion) — the same edit `yo fix <path>
 applies, formatting each file it rewrites and re-running until a pass changes
 nothing. `yo fix --dry-run` prints the repairs without writing.
 
-The repairs the compiler computes:
+Some of the repairs the compiler computes:
 
 | diagnostic | repair |
 | --- | --- |
 | E0401 name not found, one close candidate in scope | rename the token (`countr` → `counter`) |
 | E0401 name not found, exported by exactly one std module | insert `{ name } :: import("std/…");` above the first non-comment line (the help names the module; two exporting modules, or a rename candidate as well, give help only) |
+| E0008 a missing `;`, when the next line cannot belong to the statement | insert it at the end of the statement |
+| E0917 a write to a binding without `mut` | wrap the declared name (below) |
+| E0645 `Iterator(Item : T)`, an applied trait that fixes an associated type with another operator than `::` | write `::` |
+| E0647 `(x : T) := v` or `(x : T) :: v` | `(x : T) = v`, `(comptime(x) : T) = v` |
 | E0007 `{ a, b }`, `{ k : v }` as a value — a bare expression brace is a block | insert `.` before the `{` (the record `.{ … }`) |
 | E0007 `.{ a } := s`, `.V(.{ x })` in a pattern — a dot on the binding side | delete the `.` |
 | E0007 `.{ a; b }` — a dotted block | delete the `.` |
@@ -160,6 +164,11 @@ that does not evaluate is rewritten too, and so is a pattern with the wrong
 number of `_`, which `.V(..)` then accepts; a file that does not parse is
 reported and left. Rewritten files are formatted, a second run rewrites
 nothing, and `--dry-run` lists the patterns and writes nothing.
+
+`yo fix <path>... --unsafe-wraps` writes `unsafe(...)` around each raw operation outside one (E1001) and takes
+away a wrap that holds none (E1002): [Memory Safety](./MEMORY_SAFETY.md#unsafe-what-goes-inside). `yo fix
+<path>... --one-clause` gives each condition of a `requires`, `ensures`, `invariant`, `where` or `duck` a clause of
+its own, which E0957 asks for.
 
 `yo fix <path> --spec-baseline` writes the `spec-baseline.tsv` of the package
 `<path>` is in: the file that turns on the written-spec rule, E0953
@@ -318,9 +327,14 @@ warning: module file name `string_util.yo` is not kebab-case
 help: rename it `string-util.yo`: `yo fix . --module-names` renames every such file and directory under the project and rewrites the imports, `[modules]` entries and `build.yo` roots that reach them
 ```
 
-It is a warning and never an error, and `yo fmt` does not rename files: a
+A module-name warning is never an error, and `yo fmt` does not rename files: a
 file name is a repository fact, so the compiler points at it and
 `yo fix <root> --module-names` (above) renames it.
+
+The compiler also warns of a `match` arm that several earlier arms cover
+together, and of a pattern name that is also a `comptime` parameter or a
+compile-time variable: such a name binds and does not compare
+([Pattern Matching](./PATTERN_MATCHING.md)).
 
 ## Error codes and `yo explain`
 
@@ -337,9 +351,9 @@ module resolution, E06xx–E08xx types and traits, E09xx–E10xx ownership and
 async, E11xx–E12xx comptime, E13xx internal codegen, E15xx the CLI/build/
 dependency toolchain. Two of those bands name failures that have no source
 span. `E1301` is the internal-compiler-error wrapper — a compiler bug, to
-report rather than chase in your program. The E15xx family is what
+report rather than chase in your program. Most of the E15xx family is what
 `yo install` / `yo add` / `yo update` raise — the fetch, manifest and lock
-failures an agent hits on a fresh clone:
+failures an agent hits on a fresh clone — and the rest is about the backend:
 
 | code | failure |
 | --- | --- |
@@ -349,6 +363,11 @@ failures an agent hits on a fresh clone:
 | E1504 | a dependency tree (just fetched, or in the store) does not hash to what `yo.lock` records |
 | E1505 | no tag of the dependency satisfies every requirement on it |
 | E1506 | a package name (`[package] name`, a dependency key, `yo add --name`) outside `[A-Za-z0-9_-]+` |
+| E1507 | no C compiler that reads LLVM IR, for a build through the LLVM backend ([C or LLVM IR](./INSTALL.md#c-or-llvm-ir---backend)) |
+| E1508 | a target that the LLVM backend does not build for |
+| E1509 | an option that only the other backend has, `--emit-llvm` with C for one |
+| E1510 | a function that the LLVM backend cannot compile yet; `--backend c` compiles it |
+| E1511 | the compiler gave one value two types: a compiler bug, to report |
 
 These render with their code and the `explain` tail like any other error, and
 `--error-format json` carries the code, so an error router can branch on the
@@ -368,9 +387,8 @@ Example — this fails:
 
 - `yo explain --list` — every registered code with its one-line title.
 - `yo explain E0401 --format json` — the full entry as JSON (for tooling).
-- `yo explain E0401 --lang zh` — the Chinese version of the entry; the
-  `YO_LANG` environment variable selects the language for both `explain` and
-  its defaults.
+- `yo explain E0401 --lang zh-CN` — the Chinese version of the entry; the
+  `YO_LANG=zh-CN` environment variable does the same.
 
 Unknown code? `yo explain` suggests the nearest registered one — the same
 edit-distance engine behind the compiler's own "did you mean" hints for

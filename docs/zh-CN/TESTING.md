@@ -82,6 +82,19 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
 
 `--backend llvm` 通过 [LLVM 后端](./INSTALL.md#c-还是-llvm-ir--backend)编译测试，同样带有地址清理器。
 
+## 测试何时失败
+
+每个测试在自己的进程中运行。只要该进程不是从测试体正常返回而结束，测试就失败，报告会写明结束方式：
+`Test failed: exit code 3`，或失败的 `assert` 对应的 `Test failed: killed by signal SIGABRT (6)`。
+
+- 在 C 编译器为目标平台提供 **AddressSanitizer** 的情况下，默认会链接它，因此读取已释放的内存会使测试失败。
+  Yo 自己的 C 工具链在 Windows 上没有它：在那里测试不带它运行，`yo test` 会说明这一点。
+  `--disable-sanitize` 可以去掉它。
+- 在 Linux 上，**内存泄漏**会使测试失败：`Memory leak detected`。`--allocator debug` 在每个平台上都能找出泄漏和
+  重复释放（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#yo-test---allocator-debug运行时的泄漏与堆误用)）。
+- `yo check` 读取 `test` 的函数体只到第一个错误为止，而且该错误不会使检查失败。`yo test` 和
+  `yo check --test-bodies` 会报告它。
+
 ## 时间限制
 
 `yo test` 会停止运行超过 60 秒的测试，把它记为失败，然后继续运行后面的测试：
@@ -101,7 +114,8 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
   此时时限作用于 `wasmtime` 或 `node` 进程。
 - 使用 `--verbose` 时，提示信息之后会附上测试在被停止前打印的内容。仍缓存在被停止
   进程内部、尚未写出的输出会丢失。
-- `build.test` 测试套件使用默认时限。
+- `build.test` 测试套件的默认时限相同，可以用 `timeout` 字段另行设置
+  （[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#testsuite)）。
 
 ## 断言
 

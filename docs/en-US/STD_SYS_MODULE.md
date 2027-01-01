@@ -115,6 +115,11 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
+A file descriptor that has to be closed on every path out, an abort at an
+`await` included, goes into an `OwnedFd` of `std/sys/file`: `OwnedFd.new(fd)`
+owns it, `o.fd()` reads it, `o.take()` gives it away, and the drop closes what
+was not taken.
+
 The synchronous helpers (`open_sync`, `fcntl`, `mmap`, the address and stat
 accessors) are blocking calls and take no `Io`.
 

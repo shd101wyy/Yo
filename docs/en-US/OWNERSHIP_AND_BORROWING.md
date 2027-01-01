@@ -1435,7 +1435,8 @@ are safe:
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest
 severity ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
-Run tests under `--sanitize address` when a change leans on the borrow rules.
+When a change leans on the borrow rules, run its tests: `yo test` runs them
+under AddressSanitizer where the platform has it.
 
 ## Diagnostics
 

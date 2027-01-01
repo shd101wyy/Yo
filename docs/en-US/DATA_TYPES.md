@@ -510,6 +510,8 @@ day := Week.Wednesday;
 println(`${i32(day)}`); // 2
 ```
 
+A variant can state its number, its discriminant: in `enum(Low = 1, Mid, High = 10)` `Mid` is 2, one more than the variant before it. Two variants with the same number are an error.
+
 ## Union
 
 ```yo

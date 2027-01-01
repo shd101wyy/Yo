@@ -111,6 +111,9 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
+在每条退出路径上都必须关闭的文件描述符（包括在 `await` 处被中止的情况）放进 `std/sys/file` 的
+`OwnedFd`：`OwnedFd.new(fd)` 拥有它，`o.fd()` 读取它，`o.take()` 把它交出去，丢弃时关闭没有被取走的描述符。
+
 同步辅助函数（`open_sync`、`fcntl`、`mmap`、地址与 stat 访问器）是阻塞调用，不接收 `Io`。
 
 ---
