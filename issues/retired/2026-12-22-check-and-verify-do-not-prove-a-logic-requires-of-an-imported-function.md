@@ -3,6 +3,8 @@
 **Severity:** S2 (a false precondition passes `yo check` and `yo verify` with rc 0, and such a clause has no run-time
 check either; `yo compile` refutes it).
 
+**Retired (2026-12-31):** no command proves a `requires` at a call site now: with yo-b1c (961fe83f18) `yo check --report` lists a `logic` clause as "cannot run", for a local function as for an imported one.
+
 **Found:** 2026-12-22, by lane v92-clause-scope, while its clause-scope fixtures were counted. Not a regression of that
 fix: a develop-built binary (`49793c7018`) reports the same rows.
 

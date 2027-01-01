@@ -2,7 +2,9 @@
 
 **Severity:** S3 — a definition that returns a borrowing method call (`_f :: (fn(s : TcpStream, buf : *u8, io : Io) -> Impl(Future(usize, IoExn)))(s.read(buf, usize(1), io))`) is accepted by `yo check` but makes its whole test FILE fail under `yo test` ("0 of N tests in this batch ran: the batch failed to compile"). #1602's callee lend re-roots the returned future's borrows only for the method-call form; the test-batch printer re-renders the call in fn-value form (`(s.read)(buf, usize(1), io)`), which the re-rooting does not handle, so the same expression is E0909 in the batch. Found 2026-10-25 on `feat/v3-std-cell-free-resources` (head `b9d544874`, tree binary) when the V3 review rows for `set_len`/`read`/`recv`/`write_str`/`accept` were unwrapped after #1602 legalized the value-parameter shape: `check` was green on all five files while `yo test` failed `tests/fs/file`, `tests/net/{tcp,udp,unix}` and `tests/process/command` with one E0909 each.
 
-**Status:** OPEN.
+**Fixed (2026-12-31):** the test batch compiles with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/io/async-traits.test.yo`.
+
+**Status:** open when filed.
 
 ## Reproducer
 

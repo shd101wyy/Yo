@@ -2,8 +2,10 @@
 
 **Severity:** S2: a right program passes `yo check` and its C does not compile.
 
+**Fixed (2026-12-31):** e1fdcf505d: an enum variant with a `never` payload has no field. Pinned in `tests/never-payload.test.yo`.
+
 Found 2026-12-27, beside
-[`a-future-whose-body-never-returns-is-invalid-c`](fixed/2026-12-27-a-future-whose-body-never-returns-is-invalid-c.md).
+[`a-future-whose-body-never-returns-is-invalid-c`](../2026-12-27-a-future-whose-body-never-returns-is-invalid-c.md).
 
 ## Reproducer
 

@@ -730,3 +730,23 @@ test("Box.new of a payload that holds a reference", {
   );
   assert(n == usize(3), "the box reads its referent");
 });
+
+// A reference payload copied to a local in its arm
+// (issues/fixed/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md).
+_copied_in_the_arm :: (fn(o : Option(&i32), d : &i32) -> i32)({
+  (v : &i32) = match(
+    o,
+    .Some(s) => {
+      t := s;
+      t
+    },
+    .None => d
+  );
+  v.*
+});
+test("a reference payload copied to a local in its arm", {
+  x := i32(1);
+  y := i32(2);
+  assert(_copied_in_the_arm(.Some(&x), &y) == i32(1), "the payload");
+  assert(_copied_in_the_arm(.None, &y) == i32(2), "the default");
+});
