@@ -119,8 +119,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-A `with_mut` body cannot await, so no other task ever sees the data in the middle
-of a change. For a section that does await, use the
+A `with_mut` body is a plain closure, in which a task is never suspended, so no other
+task sees the data in the middle of a change. For a section that does await, use the
 [async `Mutex`](#a-lock-across-awaits).
 
 ### Errors
