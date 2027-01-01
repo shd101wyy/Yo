@@ -77,9 +77,9 @@ rune 边界。
 - `rfind("", i)` 无视 `i`，一律返回 `len()`（与 Rust 的
   `rfind("")` 相同），因此这是结果可能超过调用方所给上限的唯一情形。
 
-超出末尾的偏移在下游是无害的，因为 `substring` 会钳制；但 rune 中间的偏移会
-让 `substring` panic。既把搜索结果直接回喂给切片、又可能拿到空 needle 的调用
-者，就应该改用 `try_substring`，或先用 `floor_char_boundary` 移到边界上。
+超出末尾的偏移在后续使用中无害，因为 `substring` 会截断；但 rune 中间的偏移会
+让 `substring` panic。调用方如果既把搜索结果直接传回切片、又可能拿到空模式串，
+就应该改用 `try_substring`，或先用 `floor_char_boundary` 移到边界上。
 
 ## rune 操作：用迭代器，而不是字符索引
 
@@ -420,9 +420,9 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
 
 - 字节循环用 `len()` 做上界、用 `byte_at(i)` 读取：两者都以字节计。
 - `find` 返回什么就直接传回 `substring`（空模式串除外 —— 见上文）。
-- 永远不要在字节上做"索引 + 1 个 rune"这类算术；用 `char_indices()` 或
+- 永远不要在字节上做“索引 + 1 个 rune”这类算术；用 `char_indices()` 或
   `ceil_char_boundary`。
-- 想表达"有多少个字符"时，写 `s.chars().count()`；想表达"缓冲区多大"时，写
+- 想表达“有多少个字符”时，写 `s.chars().count()`；想表达“缓冲区多大”时，写
   `s.len()`。
 - `Content-Length` 这类协议字段数的是字节，这正是 `len()` 返回的值。
 
