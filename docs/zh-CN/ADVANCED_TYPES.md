@@ -1,11 +1,11 @@
 # 高级类型
 
-超越结构体与枚举的类型层技巧：高阶类型、广义代数数据类型（GADTs）与类型状态。
+超越结构体与枚举的类型层技巧：高阶类型、广义代数数据类型（GADT）与类型状态。
 基本数据类型见 [DATA_TYPES.md](./DATA_TYPES.md)；trait 见 [TRAITS.md](./TRAITS.md)。
 
 ## 高阶类型（Higher-Kinded Types，HKT）
 
-Yo 通过**编译期函数类型作为 Kind**来支持高阶类型。像 `Option` 和 `Result` 这样的类型构造器已经是一等的编译期函数值——HKT 让你可以对它们进行抽象。
+Yo 用**编译期函数类型作为种类（kind）**来支持高阶类型。像 `Option` 和 `Result` 这样的类型构造器已经是一等的编译期函数值——HKT 让你可以在它们之上做抽象。
 
 | Haskell Kind  | Yo 等价形式                                                    |
 | ------------- | -------------------------------------------------------------- |
@@ -13,9 +13,9 @@ Yo 通过**编译期函数类型作为 Kind**来支持高阶类型。像 `Option
 | `* -> *`      | `fn(comptime(T) : Type) -> comptime(Type)`                     |
 | `* -> * -> *` | `fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type)` |
 
-### HKT generic 参数
+### HKT 泛型参数
 
-声明一个具有函数类型 Kind 的 generic 参数来接受类型构造器：
+声明一个种类为函数类型的 `generic` 参数，即可接受类型构造器：
 
 ```yo
 // F 是一个类型构造器（kind: Type → Type）
@@ -34,9 +34,9 @@ inferred := identity(x); // 由实参得到 F = Option，A = i32
 
 带种类标注的参数可以从实参的实例化推断：`x : F(A)` 接收 `Option(i32)` 时，`F` 绑定到构造器 `Option`，`A` 绑定到 `i32`，结果 `F(A)` 就是直接调用所构造的同一个 `Option(i32)`。
 
-### HKT Trait
+### HKT trait
 
-定义以类型构造器为参数的 Trait：
+定义以类型构造器为参数的 trait：
 
 ```yo
 // Functor trait —— F 是一个类型构造器
@@ -86,17 +86,17 @@ result := do_map(generic(Option, i32, i32), x, (fn(a : i32) -> i32)(a * i32(2)))
 // result = .Some(i32(20))
 ```
 
-## 广义代数数据类型（GADTs）
+## 广义代数数据类型（GADT）
 
 ### 概述
 
-GADTs 扩展了 Yo 的枚举类型，允许每个构造器指定其返回的类型参数的精确实例化。这使得类型系统能够在**模式匹配时细化类型变量**，为每个匹配分支提供更精确的类型信息。
+GADT 扩展了 Yo 的枚举类型，允许每个构造器写明它返回的类型取哪些类型实参。这样，类型系统就能在**模式匹配时细化类型变量**，让每个分支得到更精确的类型信息。
 
 ### 语法
 
 #### 箭头语法：`-> recur(具体类型)`
 
-每个 GADT 构造器使用 `-> recur(Type1, Type2, ...)` 在字段列表之后指定其返回类型：
+每个 GADT 构造器在字段列表之后用 `-> recur(Type1, Type2, ...)` 写明返回类型：
 
 ```yo
 Value :: (fn(comptime(T) : Type) -> comptime(Type))(
@@ -112,7 +112,7 @@ Value :: (fn(comptime(T) : Type) -> comptime(Type))(
 - `-> recur(bool)` 表示 `BoolVal` 构造一个 `Value(bool)`
 - 省略 `-> recur(...)` 时，默认为无约束情况（与普通枚举行为相同）
 
-#### 多参数 GADTs
+#### 多参数 GADT
 
 ```yo
 MyPair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
@@ -123,7 +123,7 @@ MyPair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
 );
 ```
 
-#### 带自定义判别值的 GADTs
+#### 带自定义判别值的 GADT
 
 自定义判别值和 GADT 返回类型可以共存：
 
@@ -190,7 +190,7 @@ eval_int_only :: (fn(v : Value(i32)) -> i32)(
 );
 ```
 
-为被排除的变体编写分支是错误（E0608）：没有任何 `Value(i32)` 持有 `.BoolVal`。针对 `Value(T)` 的泛型函数按每个被调用的 `T` 检查：只有当没有任何调用的 `T` 能持有某个变体时，才可以省略它的分支（否则是 E0607，并在调用处附注）。
+为被排除的变体编写分支是错误（E0608）：没有任何 `Value(i32)` 持有 `.BoolVal`。针对 `Value(T)` 的泛型函数按调用时用到的每个 `T` 检查：只有当没有任何调用的 `T` 能持有某个变体时，才可以省略它的分支（否则是 E0607，并在调用处附注）。
 
 ### 类型标识与构造
 
@@ -215,18 +215,18 @@ Value(i32).BoolVal(true); // error[E0601]: GADT variant "BoolVal" is declared
 
 ### 运行时表示
 
-GADTs 具有**与普通枚举相同的 C 表示**。所有类型细化都纯粹是编译期的 — 在运行时，GADT 只是一个标签联合体。不需要特殊的代码生成。
+GADT 具有**与普通枚举相同的 C 表示**。所有类型细化都只发生在编译期：在运行时，GADT 只是一个带标签的联合体，不需要特殊的代码生成。
 
 ### 设计理由
 
 - `->` 模仿函数返回类型语法 — 每个构造器在概念上是一个产生特定类型实例化的函数
 - `recur` 复用现有的自引用关键字 — 正如 `recur(args)` 调用外层函数，`recur(i32)` 应用外层类型构造器
-- 消费 GADTs 的函数需要显式的 `generic` 类型注解（这在 Yo 中已是标准做法）
+- 使用 GADT 的函数需要显式的 `generic` 类型注解（这在 Yo 中已是标准做法）
 
 ### 与其他特性的交互
 
 - **HKT**：正交关系。GADT 可以用作 HKT 类型构造器。
-- **部分应用**：使用 `_` 占位符正常工作。
+- **偏应用**：照常使用 `_` 占位符。
 
 ### 限制
 
