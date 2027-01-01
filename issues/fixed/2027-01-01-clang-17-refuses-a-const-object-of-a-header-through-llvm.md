@@ -14,6 +14,7 @@ static const char *text = "abc";
 ```
 
 ```yo
+{ assert } :: import("std/assert");
 c_include("\"text.h\"", text : *u8);
 main :: (fn() -> unit)({
   first := unsafe(text.*);
