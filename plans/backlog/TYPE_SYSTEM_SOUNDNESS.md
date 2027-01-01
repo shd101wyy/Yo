@@ -1,13 +1,13 @@
 # Type system soundness: make `yo check` a gate, not a filter
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** This is a backlog doc with an open tail; the "ACTIVE" in the lines below is old. Open: Phase 3 step 9 (ArrayLen is not built: `Array` still carries `length_var : String`, `src/types/definitions.yo`); Phase 6 step 4 and 4.2, in part (a live FTT stub aborts at run time, and is a build error only where the `error` attribute fires; no branch `tss/phase6-step4` exists); and trial fidelity (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The exit criteria of Phases 4 and 6 (the swallow census at zero, `codegen_fatal` falling) were not re-run: unverified. Phase 7's `DESIGN.md` and `inout(x)` wording is old; Phase 7 has nothing open.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Open: Phase 3 step 9 (ArrayLen is not built: `Array` still carries `length_var : String`, `src/types/definitions.yo`); Phase 6 step 4 and 4.2, in part (a live FTT stub aborts at run time, and is a build error only where the `error` attribute fires; no branch `tss/phase6-step4` exists); and trial fidelity as a whole (one case of it was `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The exit criteria of Phases 4 and 6 (the swallow census at zero, `codegen_fatal` falling) were not re-run: unverified. Phase 7's `DESIGN.md` and `inout(x)` wording is old; Phase 7 has nothing open.
 >
 > **Trued 2026-12-16:** no longer paused for VBD, which closed in v0.2.82. Phase 6's kept `dg`/`dgc` deferrals moved to [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md) (GCM-1 to GCM-3 landed in v0.2.85–v0.2.87; see Phase 6 below). The other open items of the 2026-11-07 note were not re-verified; no commit since then names this plan.
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE, paused since 2026-10-04 for VBD (updated 2026-11-07). Phases 0–2, 3 (through step 8), 4 (except 4.2), 5, 6 (steps 1–3) and 7 have landed. Open: Phase 6 step 4/4.2 (branch `tss/phase6-step4` is a month stale: redo it on develop), Phase 3 step 9 (ArrayLen; re-check against decisions 43/49) and the kept-swallow kinds. Read `inout(x)` as `x : &mut T`.
 
-**Status:** ACTIVE, proposed 2026-09-23. **Handover (updated 2026-09-28):** [`TYPE_SYSTEM_SOUNDNESS_HANDOVER.md`](../handover/TYPE_SYSTEM_SOUNDNESS_HANDOVER.md) says where each phase stands and what is on which branch. Phases 0, 1 and 2 LANDED 2026-09-24/25 (the per-phase
-"Landed" notes below); 3–7 open. Source: a six-part audit of the type system on
+**Status:** BACKLOG with an open tail (the first note above), proposed 2026-09-23. **Handover (updated 2026-09-28):** [`TYPE_SYSTEM_SOUNDNESS_HANDOVER.md`](../handover/TYPE_SYSTEM_SOUNDNESS_HANDOVER.md) says where each phase stands and what is on which branch. Phases 0, 1 and 2 LANDED 2026-09-24/25 (the per-phase
+"Landed" notes below); for 3–7 see the first note. Source: a six-part audit of the type system on
 develop `7e0187d59` with the v0.2.39 seed, re-verified on a develop-built compiler (see §7).
 Every finding is filed under `issues/`. This doc is the roadmap for fixing them.
 

@@ -1,5 +1,8 @@
 # Regex Engine Implementation Plan (`std/regex`)
 
+**Status: LANDED.** The engine is `std/regex`; its module comments (`yo doc ./std/regex`) are its manual. The text below is the plan
+as it was written.
+
 ## Goal
 
 Implement a regular expression engine **in pure Yo** with JavaScript-like APIs that work natively with Yo's UTF-8 `String` type. This serves two purposes: providing a production-quality regex library and stress-testing the Yo language itself.

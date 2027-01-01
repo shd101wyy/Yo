@@ -1,5 +1,9 @@
 # Step API & Global Cache Design
 
+**Status: LANDED, and part 2 is superseded.** Part 1, the `Step` API, is `std/build.yo`. Dependencies are in `yo.toml` and the store is
+content-addressed ([`BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN`](../archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md)); finished builds are shared through
+`src/shared-cache.yo`. The manual is `docs/en-US/BUILD_SYSTEM.md`.
+
 ## 1. Step API Redesign
 
 ### Problem

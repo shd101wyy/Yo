@@ -1,8 +1,8 @@
 # Linux async I/O: the 2026-09-28 audit and performance pass
 
 **Status:** LANDED (2026-09-28) — authoritative for how the Linux runtime
-(`src/codegen/async/runtime_io_linux.yo`, the Linux sections of
-`runtime_io_common.yo`, and the loop step in `runtime_core.yo`) decides where
+(`src/codegen/async/runtime-io-linux.yo`, the Linux sections of
+`runtime-io-common.yo`, and the loop step in `runtime-core.yo`) decides where
 an operation runs. It supersedes the timer and per-park-registration details
 of `plans/reference/DROP_LIBURING.md`; that doc's ring layer, backend ladder
 and budgets stand.

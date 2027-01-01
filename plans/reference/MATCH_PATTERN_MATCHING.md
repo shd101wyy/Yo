@@ -4,9 +4,9 @@
 landed design, authoritative from here on: **a pattern is an ordinary
 expression, compiled once per arm into the `Pattern` IR** (`src/pattern.yo`)
 and consumed by the evaluator (typing, CTFE, usefulness exhaustiveness),
-both C emitters (the switch fast path and the ordered test-chain general
-path, sync and async) and the verifier's match subset. User-facing rules
-live in `docs/{en-US,zh-CN}/DESIGN.md` "Pattern Matching"; agent-facing
+the lowering to YIR (`src/evaluator/yir-build/match.yo`), which the C and the LLVM
+printer read, and the verifier's match subset. User-facing rules
+live in `docs/{en-US,zh-CN}/PATTERN_MATCHING.md`; agent-facing
 rules in `.github/instructions/yo-syntax.instructions.md`. The 2026-09-30
 closeout audit re-verified every phase against the tree and corrected this
 record's ledger (the corrections are inline below): the adoption counts,

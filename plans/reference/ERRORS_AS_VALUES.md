@@ -7,14 +7,10 @@ for algebraic effect." The plan is VERDICTS-94's E-0a to E-5 with VERDICTS-96
 §6's five amendments. It supersedes
 [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md)
 (VERDICTS-95's "keep and make correct", adopted and superseded on the same
-day). E-0a, the adoption PR that wrote this plan, E-0b and E-0c (v0.2.82) and E-1
-and E-1v (v0.2.83) are done; E-2's tool and evals landed in v0.2.83; its pilot and measurement are on parked branches. E-3
-landed in v0.2.84; E-4c, E-4c-2 and E-4d (`src/` takes no handler) land in v0.2.85. E-5
-(`ctl` and `unwind` deleted) lands in v0.2.86 in two PRs, E-5a (tests and std stop using
-handlers) and E-5b (the feature, its docs and its issues). E-6c is split
-across the seed: E-6c-1 (v0.2.86) reads a future's `io_offset` from the body's
-parameter slot (landed, #2364), and E-6c-2 (v0.2.87, branch `v0287/e6c2`)
-deletes the row. The
+day). Every step is done: E-0a to E-0c (v0.2.82), E-1, E-1v and E-2's tool and evals
+(v0.2.83), E-3 (v0.2.84), E-4 (`src/` takes no handler, v0.2.85), E-5 (`ctl` and
+`unwind` deleted) and E-6c-1 (v0.2.86), and E-6c-2 (the effect row of a future
+deleted, v0.2.87). The
 verdicts and their probes are in the coordinator's directory
 (`VERDICTS-94.md`, `VERDICTS-95.md`, `VERDICTS-96.md`; `v94-probes/`,
 `v95-probes/`, `v96-probes/`); the fact base is `origin/develop` `06c6306f3`

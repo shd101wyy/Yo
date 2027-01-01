@@ -9,7 +9,7 @@ parenthesized operator atoms (`(!)`) stay values; the no-whitespace `(`
 form stays the operator-call path (`-(a)`, multi-arg `-(a, b)`); nested
 bare prefixes chain (`**i32` = `*(*(i32))`, `- -1`). Verified by a
 whole-corpus AST diff (20,757 statements — only parser.yo's own edit
-differs) plus `tests/prefix_operators.test.yo`. NOTE the doc's `--`
+differs) plus `tests/prefix-operators.test.yo`. NOTE the doc's `--`
 paragraph is superseded: under the closed operator set `--` is not a
 token, so even tight `3--3` splits and parses. **Rule 2 (whitespace-
 insensitive dot) and the formatter spacing canonicalization remain

@@ -6,8 +6,8 @@
 [`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) §11; [the manual](../../docs/en-US/FORMAL_VERIFICATION.md#what-is-proved)). A
 proved check still runs, like every other. The prover and its kernel are written in Yo and weaker than Z3, which Yo's own
 CI runs over the same fixtures, so this page has a column for each. A clause that cannot run is counted
-`unchecked`, and no build proves it. From step KE the builds remove a proved check when asked to. That is a
-target, not a promise.
+`unchecked`, and no build proves it. A build leaves the
+proved checks out when it is asked to (`--proved-checks erase`, step KE).
 
 **90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 30 proved.
 

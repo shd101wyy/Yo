@@ -1,5 +1,8 @@
 # ComptimeIndex, ComptimeRangeOp, ComptimeRangeInclusiveOp
 
+**Status: LANDED.** `ComptimeIndex` and the two comptime range traits are in `std/prelude.yo`. A receiver is `comptime(self) : &mut Self`
+there; the pointer receivers below are the spelling of the time of writing. The run-time half is [`INDEX_TRAIT`](INDEX_TRAIT.md).
+
 ## Problem
 
 The runtime `Index`, `RangeOp`, and `RangeInclusiveOp` traits exist but have no compile-time counterparts. Other operator traits already have Comptime variants (e.g., `Add`/`ComptimeAdd`, `Eq`/`ComptimeEq`). We need to add `ComptimeIndex`, `ComptimeRangeOp`, and `ComptimeRangeInclusiveOp` following the same pattern.

@@ -1,5 +1,8 @@
 # Doc Comments & IDE Integration
 
+**Status: LANDED.** Parameters, fields and variants take their own `///`, and `yo lsp` shows them on hover and in completions. The text
+below is the plan as it was written.
+
 ## Problem
 
 Yo's doc generation pipeline (Phases 1-6) extracts and renders doc comments, but:

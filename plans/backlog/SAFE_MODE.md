@@ -4,7 +4,7 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE, paused during VBD (2026-11-07). Phases 0–4, 5a, 5b Phases 0–2 and the 5b container hook (#1131) landed. Remaining: 5b Phase 3 (imported verified modules) and Phase 6 (strict mode), which is gated on it. The collector OOM site in Phase 4 no longer exists (decision 48 W6b).
 
-**Status: ACTIVE — designed 2026-09-21 from a measured codegen survey; amended
+**Status: LANDED except 5b Phase 3 and Phase 6 — designed 2026-09-21 from a measured codegen survey; amended
 2026-09-22 (D7 adopted: the class-1 panic ban, Phase 0c); audited 2026-09-23
 (§14, which is the authoritative open-work list).** Landed: 0a (#828; the
 post-`main` belt re-landed with the install-frame classification fix, #858),
