@@ -26,9 +26,12 @@ two other tests, `llvm-text-clang` and `llvm-values-clang`, pass on x64 and fail
   `-pc-windows-msvc`, where `long double` has 8 bytes. So a function wrote 16 bytes into a variable of 8. `yo --cc clang` says which
   compiler it has before anything is printed (`name_host_compiler`); the test did not.
 - On arm64 the clang of the runner is an x64 program and makes x64 programs unless it is told, so the tests did not try arm64 at
-  all. Why the program cannot be removed right after it ran is not known. It may be held by the emulation of x64.
+  all. An x64 program under emulation is still held when it has ended; a program for arm64 is removed without an error.
+- With the right target one answer was left: an array of no element takes 4 bytes on the MSVC ABI, in C as in Yo, and the test
+  expected none.
+- The handwritten program of `llvm-text-clang` said `signext` of a small integer on every system. On arm64 C widens one on macOS alone,
+  and a real program is printed so (`src/codegen/llvm/abi-aarch64.yo`).
 
-## To do
+## Fix
 
-Say in the three tests which clang compiles, and give it the target they print for. That is done on `v0299/windows-llvm-tests`, and
-not run on Windows yet.
+The tests say that clang compiles (`for_clang` in `tests/llvm/clangs.yo`), and give it the target they print for (`compile_with`).
