@@ -59,12 +59,12 @@
 { t_usize } :: import("../../types/creators.yo");
 { is_unsafe_cell_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ is_thread_local } :: import("../../expr-info.yo");
 { get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { needed } :: import("./needed.yo");
 { Lends, no_lends, stored_place } :: import("./lends.yo");
+{ runtime_is_quiet, is_built_in_place, is_c_name, is_foreign_type, runs_unseen } :: import("../../yir/unseen.yo");
 { step_base, place_type, operand_type, has_drop_glue, rvalue_type, sig_params, step_type } :: import("../../yir/place-type.yo");
-{ Access, AggregateKind, Body, BodyKind, Callee, CastKind, CheckKind, ClauseKind, ConstId, DataId, FnRefId, LocalId, Linkage, LocalKind, Operand, OwnKind, PlaceId, PrimOp, RegionId, RegionKind, RuntimeFn, Rvalue, StaticId, Step, StmtId, SuspendKind, c_object_of, call_operands, linkage_is_extern, rvalue_operands, stmt_accesses, token_position } :: import("../../yir/body.yo");
+{ AggregateKind, Body, BodyKind, Callee, CastKind, CheckKind, ClauseKind, ConstId, DataId, FnRefId, LocalId, LocalKind, Operand, OwnKind, PlaceId, PrimOp, RegionId, RegionKind, Rvalue, StaticId, Step, StmtId, SuspendKind, call_operands, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { VcDecl, VcSort, VcOp, VcTerm, VcTermNode, VcQuery, new_vc_query, vc_eq, vc_imp, vc_or } :: import("../terms.yo");
 { Scalar, app2, bv_term, cast_term, const_term, eq_term, not_term, pointer_bits, prim_term, scalar_of_type, sort_of_scalar, truth_of } :: import("./ops.yo");
 {
@@ -87,7 +87,6 @@
   same_val,
   variant_payloads,
   nullable_variant,
-  is_foreign_type
 } :: import("./value.yo");
 { Moving, Side, claim_term, claims_of } :: import("./guess.yo");
 { Contract, contract_of } :: import("./contract.yo");
@@ -668,7 +667,7 @@ impl(
     (mut(loc) : Loc) = _whole(Root.Local(self.base + l));
     (mut(ty) : TypeValue) = Rc.clone(body.locals(l).ty);
     // Each reading of a macro is a value of its own.
-    (mut(exact) : bool) = ((body.locals(l).kind != LocalKind.GlobalMut) && !_is_c_name(body, pl.local));
+    (mut(exact) : bool) = ((body.locals(l).kind != LocalKind.GlobalMut) && !is_c_name(body, pl.local));
     (mut(raw) : bool) = false;
     (mut(i) : u32) = u32(0);
     while(i < count, i = (i + u32(1)), {
@@ -1480,79 +1479,6 @@ _body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) <
 _is_user_assert :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(!is || (body.fns(usize(f)).name == "assert"))) -> (is : bool))(
   (body.fns(usize(f)).name == "assert") && match(_body_of(bodies, body, f), .Some(at) => token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_some(), .None => false)
 );
-/// The compiler's own function `f` runs no code of the program and writes no
-/// place. What each emits, and what that calls, is in PROOF_KERNEL section
-/// 11.3, "The run time". A creation of a counted cell calls an allocator, which may be
-/// the program's, and a release calls the destructor of what the cell holds.
-_runtime_is_quiet :: (fn(f : RuntimeFn, ensures(!quiet || ((f != RuntimeFn.CoroResume) && (f != RuntimeFn.CellNew) && (f != RuntimeFn.RcDecr)))) -> (quiet : bool))(
-  match(
-    f,
-    // The first ends the process.
-    (.Panic | .Errno) => true,
-    // A signal handler may run in it.
-    .MsSleep => false,
-    (.CellNew | .AtomicCellNew | .RcDecr | .RcDecrAtomic | .RcIncr | .RcIncrAtomic | .RcForgetPayload) => false,
-    (.GenNext | .GenDrop | .CoroResume | .FutureStart) => false,
-    (.GetRandom | .Arc4RandomBuf | .BcryptGenRandom | .GetEntropy | .VaStart) => false
-  )
-);
-/// The aggregate `kind` of type `ty` is a value where it stands and no block of
-/// an allocator, which may be the program's code.
-_is_built_in_place :: (fn(kind : AggregateKind, ty : &TypeValue, ensures(!is || (kind != AggregateKind.FutureOf))) -> (is : bool))(
-  (kind != AggregateKind.FutureOf) &&
-    match(step_base(ty), Rc(.Struct({ is_reference_semantics : counted })) => !counted, Rc(.EnumT({ is_reference_semantics : counted })) => !counted, _ => true)
-);
-/// The linkage of a name of C's: it may be a macro. An `extern` name is one
-/// too, when some header that the program includes defines it.
-_may_be_macro :: (fn(linkage : &Linkage, ensures(!may || linkage_is_extern(linkage))) -> (may : bool))(match(linkage, (.CHeader(..) | .CSymbol(_)) => true, (.Yo | .Runtime(_)) => false));
-/// Local `l` stands for an object of C's.
-_is_c_name :: (fn(body : &Body, l : LocalId, ensures(!is || (body.c_objects.len() > usize(0)))) -> (is : bool))(match(c_object_of(body, l), .Some(linkage) => _may_be_macro(&linkage), .None => false));
-/// Naming local `l` runs code that may write any place: it is a
-/// `thread_local`, whose initializer runs when a thread first uses it, or a name of C's,
-/// which may be a macro.
-_name_runs_code :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!runs || match(body.locals(usize(l)).kind, (.Global | .GlobalMut) => true, _ => false))) -> (runs : bool))({
-  one := body.locals.index(usize(l));
-  match(
-    one.kind,
-    (.Global | .GlobalMut) => (
-      _is_c_name(body, l) || match(&one.name, .Some(name) => is_thread_local(&one.decl.*.module_path.*, name), .None => true)
-    ),
-    (.Param | .Named | .Temp | .Hidden | .Old | .Captures | .Result | .Frame) => false
-  )
-});
-/// `place` is a value of a struct or an enum that a C header defines
-/// (`is_foreign_type`), or a part of one.
-_reaches_into_c :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(into || !is_foreign_type(&body.locals(usize(body.places(usize(place)).local)).ty))) -> (into : bool))({
-  pl := body.places(usize(place));
-  (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
-  mut(into) := is_foreign_type(&ty);
-  for(usize(0) .. usize(pl.step_count), i => {
-    ty = match(step_type(body, &ty, body.steps(usize(pl.first_step) + i)), .Ok(next) => next, .Err(_) => return(true));
-    into = (into || is_foreign_type(&ty));
-  });
-  into
-});
-/// Statement `s` does what YIR does not show: it names such a local, in whatever
-/// way, or a part of a struct of C's, whose fields may be macros and atomics, or a function of C's as a value; or it loads or stores a value of a type that only C knows. That
-/// type may be an atomic, and then C makes the load an acquire: what other
-/// threads wrote before is seen from there on.
-_runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!unseen || (body.stmts.len() > usize(0)))) -> (unseen : bool))({
-  mut(touched) := ArrayList(Access).new();
-  stmt_accesses(body, u32(s), &mut touched);
-  mut(unseen) := false;
-  for(&touched, a => {
-    by_value := match(a.*.kind, (.Copy | .Move | .Read | .Assign) => true, (.Index | .Ref(_) | .AddrOf | .Drop(_) | .StorageDead) => false);
-    of_c := (by_value && match(place_type(body, a.*.place), .Ok(t) => match(step_base(&t), Rc(.ExternOpaqueT(..)) => true, _ => false), .Err(_) => true));
-    used := match(a.*.kind, .StorageDead => false, _ => true);
-    unseen = (unseen || of_c || (used && _reaches_into_c(body, a.*.place)) || _name_runs_code(body, body.places(usize(a.*.place)).local));
-  });
-  mut(operands) := ArrayList(Operand).new();
-  match(&body.stmts(s), .Assign(_, rv) => rvalue_operands(body, rv, &mut operands), _ => ());
-  for(&operands, o => {
-    unseen = (unseen || match(o.*, .Func(f) => _may_be_macro(&body.fns(usize(f)).linkage), _ => false));
-  });
-  unseen
-});
 /// The path of `place` goes through a raw pointer.
 _through_raw :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
   pl := body.places(usize(place));
@@ -1619,7 +1545,7 @@ _lends :: (fn(body : &Body, o : Operand, ensures(lends || operand_type(body, o).
 /// anything. For a call of a function it speaks of the arguments alone: the
 /// caller asks the same of the callee's body.
 _writes_only_lent :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!only || match(&body.stmts(s), .Suspend(..) => false, .Asm(..) => false, _ => true))) -> (only : bool))(
-  !_runs_unseen(body, s) && match(
+  !runs_unseen(body, s) && match(
     &body.stmts(s),
     .Assign(dest, rv) => {
       mut(only) := match(dest, .Some(d) => _is_lent_place(body, d.*, false), .None => true);
@@ -1633,11 +1559,11 @@ _writes_only_lent :: (fn(body : &Body, s : usize, requires(s < body.stmts.len())
         // Every write through the pointer is seen where it stands.
         .AddrOf(_) => (),
         .Aggregate(kind, ty, list) => {
-          only = (only && _is_built_in_place(kind.*, ty));
+          only = (only && is_built_in_place(kind.*, ty));
           for(usize(0) .. usize(list.count), i => operands.push(body.operands(usize(list.first) + i)));
         },
         .Call(callee, args) => {
-          only = (only && match(callee, .Direct(_) => true, .Runtime(f, _) => _runtime_is_quiet(f.*), _ => false));
+          only = (only && match(callee, .Direct(_) => true, .Runtime(f, _) => runtime_is_quiet(f.*), _ => false));
           call_operands(body, callee, args.*, &mut operands);
         },
         .Discriminant(_) => (),
@@ -2147,7 +2073,7 @@ impl(
     root := match(
       callee,
       .Direct(f) => match(_body_of(bodies, body, f.*), .Some(n) => n, .None => return(true)),
-      .Runtime(f, _) => return(!_runtime_is_quiet(f.*)),
+      .Runtime(f, _) => return(!runtime_is_quiet(f.*)),
       _ => return(true)
     );
     match(
