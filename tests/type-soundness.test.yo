@@ -1692,3 +1692,25 @@ test("soundness: a bound over a number is judged at the number", {
   r := _WhBuf(Rc(i32), usize(5))(g : Rc.new(i32(1)), a : [u8(1), u8(2), u8(3), u8(4), u8(5)]);
   assert(r.go() == i32(5), "a generic impl at one number");
 });
+// A generic impl owes what its trait asks of `Self`, as a concrete one does
+// (issues/fixed/2026-12-23-a-generic-impl-is-not-checked-against-its-traits-bound-on-self.md).
+_SbA :: trait(sb_a : (fn(self : &Self) -> i32));
+_SbB :: trait(sb_b : (fn(self : &Self) -> i32), where(Self <: _SbA));
+_SbNone :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbSome :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbUnder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbOpen :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbSized :: (fn(comptime(N) : usize) -> comptime(Type))(struct(a : Array(u8, N)));
+impl(generic(T : Type), _SbSome(T), _SbB(sb_b : (self -> (self.sb_a() + i32(1)))));
+impl(generic(T : Type), _SbSome(T), _SbA(sb_a : (self -> i32(1))));
+impl(generic(T : Type), where(T <: _SbA), _SbUnder(T), _SbB(sb_b : (self -> self.sb_a())), _SbA(sb_a : (self -> (self.v.sb_a() + i32(10)))));
+impl(generic(T : Type), where(T <: _SbA), _SbOpen(T), _SbA(sb_a : (self -> i32(1))));
+test("soundness: a generic impl is judged against its trait's bound on Self", {
+  comptime_expect_error(impl(generic(T : Type), _SbNone(T), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  comptime_expect_error(impl(generic(N : usize), _SbSized(N), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  comptime_expect_error(impl(generic(T : Type), _SbOpen(T), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  s := _SbSome(bool)(v : true);
+  assert(s.sb_b() == i32(2), "the impl that answers it stands below");
+  u := _SbUnder(_SbSome(bool))(v : _SbSome(bool)(v : true));
+  assert(u.sb_b() == i32(11), "both under one where");
+});
