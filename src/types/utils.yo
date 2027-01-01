@@ -4411,6 +4411,71 @@ _walk_some_types :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || (r.len() <
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, false);
   acc
 });
+/// Does the instance `id` have a value argument that is not known (`H(N)`)?
+_has_open_value_argument :: (fn(id : &String, ensures(!r || (nominal_value_args(id).len() > usize(0)))) -> (r : bool))(
+  nominal_value_args(id).*.items.iter().any(v => is_open_value_argument(v))
+);
+/// TRUE when the type (shallowly recursively) contains an Array with an
+/// UNRESOLVED length variable (`Array(i32, n)` — a value-generic length).
+/// Such a type is generic for codegen even though it carries NO SomeT, so
+/// the return-type re-evaluation fallback must fire for it too (the
+/// comptime-value-param family: `fn(comptime(n) : usize) -> Array(i32, n)`
+/// specs otherwise kept the unresolved return and emitted
+/// `// Unknown type:` into the C prototype).
+/// Depth-bounded core of `_type_has_array_len_var`: struct/enum stamps can
+/// wrap the len-var-bearing Array field (`_ArrayIter(T, N)._arr : Array(T,
+/// N)`), and struct graphs can be recursive — bound the descent instead of
+/// tracking visited ids.
+_type_has_array_len_var_d :: (fn(t : &TypeValue, d : usize, ensures(!r || (d <= usize(6)))) -> (r : bool))(
+  cond(
+    (d > usize(6)) => false,
+    true => match(
+      t,
+      Rc(.Array(alv_elem, _, alv_var)) => cond(
+        (alv_var.len() > usize(0)) => true,
+        true => recur(&alv_elem.*, d + usize(1))
+      ),
+      Rc(.Pointer(alv_p)) => recur(&alv_p.*, d + usize(1)),
+      Rc(.Struct({ id : alv_id, field_types : alv_fts })) => {
+        (alv_found : bool) = _has_open_value_argument(alv_id);
+        (alv_i2 : usize) = usize(0);
+        while((alv_i2 < alv_fts.len()) && !alv_found, {
+          match(
+            alv_fts.get(alv_i2),
+            .Some(alv_ft) => if(recur(&alv_ft, d + usize(1)), {
+              alv_found = true;
+            }),
+            .None => ()
+          );
+          alv_i2 = (alv_i2 + usize(1));
+        });
+        alv_found
+      },
+      Rc(.EnumT({ id : alv_eid, variant_fields : alv_vfs })) => {
+        (alv_found2 : bool) = _has_open_value_argument(alv_eid);
+        (alv_vi : usize) = usize(0);
+        while((alv_vi < alv_vfs.len()) && !alv_found2, {
+          alv_vf := match(alv_vfs.get(alv_vi), .Some(f) => f, .None => no_types());
+          (alv_vj : usize) = usize(0);
+          while((alv_vj < alv_vf.len()) && !alv_found2, {
+            match(
+              alv_vf.get(alv_vj),
+              .Some(alv_vt) => if(recur(&alv_vt, d + usize(1)), {
+                alv_found2 = true;
+              }),
+              .None => ()
+            );
+            alv_vj = (alv_vj + usize(1));
+          });
+          alv_vi = (alv_vi + usize(1));
+        });
+        alv_found2
+      },
+      _ => false
+    )
+  )
+);
+_type_has_array_len_var :: (fn(t : &TypeValue) -> bool)(_type_has_array_len_var_d(t, usize(0)));
 /// What was found of one type object: its `get_all_some_types`, its
 /// `get_free_some_types` and its `type_mentions_some_type`, each once it was
 /// asked for.
@@ -6280,6 +6345,7 @@ export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
 export(may_be_a_bit_field);
+export(_type_has_array_len_var);
 export(get_target_pointer_size_bytes);
 export(get_integer_type_bits);
 export(IntRange);

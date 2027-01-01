@@ -62,7 +62,7 @@
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, Span, E_COMPTIME_ARGUMENT, E_AMBIGUOUS_METHOD } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
-{ is_constant_of_instance, constant_in_instance } :: import("../values/impl-constant.yo");
+{ is_constant_of_instance, constant_in_instance, known_instance } :: import("../values/impl-constant.yo");
 { is_valid_variable_name, generic_bounds_check_on, gbc_member_site, is_run_time_constant_address } :: import("../utils.yo");
 { object_must_be_built } :: import("../literal-read.yo");
 { unsafe_gate, raw_operation_error, union_member_read_why, is_std_module_path } :: import("../memory-safety.yo");
@@ -1019,7 +1019,7 @@ _two_bounds_declare_function :: (fn(bounds : &ArrayList(TypeValue), label : &Str
   );
   false
 });
-/// What is known of the function `receiver.label` before the lookups by name.
+/// What is known of the member `receiver.label` before the lookups by name.
 MemberAtHand :: enum(
   /// The type's own member, which hides every trait's.
   Own(member : MethodEntry),
@@ -1071,9 +1071,14 @@ _member_at_hand :: (
     .Some(m) => m,
     .None => return(.Registered)
   );
-  if(!is_function_type(&at_hand.ty) || at_hand.value.is_none(), {
-    return(.Registered);
-  });
+  // A constant or a type of the type's own is taken too. One whose value depends on
+  // the parameters has none yet for an instance whose parameters are known.
+  settled := match(
+    &at_hand.value,
+    .Some(v) => (is_function_type(&at_hand.ty) || (at_hand.source_trait_id.is_empty() && (!is_constant_of_instance(v) || known_instance(receiver).is_none()))),
+    .None => false
+  );
+  if(!settled, return(.Registered));
   cond(
     at_hand.source_trait_id.is_empty() => MemberAtHand.Own(member : at_hand),
     (!known.is_empty() || !find_methods_from_generic_impls(receiver, label, env).is_empty()) => .OneOfSeveral,
@@ -1090,7 +1095,7 @@ _read_constant_of_instance :: (fn(expr : &AstExpr, ctx : &mut EvalContext, ensur
   object := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(o) => o, .None => return(.Ok(()))), Rc(.Atom(..)) => return(.Ok(())));
   receiver := match(
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object)), .Some(i) => i.value(), .None => Option(EvalValue).None),
-    .Some(Rc(.TypeVal(t))) => if(get_all_some_types(&t).is_empty(), Option(TypeValue).Some(Rc.clone(t)), Option(TypeValue).None),
+    .Some(Rc(.TypeVal(t))) => known_instance(&t),
     _ => Option(TypeValue).None
   );
   value := match(&receiver, .Some(t) => try(constant_in_instance(&stands_for, t, ctx)), .None => Option(EvalValue).None);
@@ -2055,13 +2060,14 @@ _evaluate_property_access_node :: (
       at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &ast_expr_token(&property_expr).*.module_path.*, !trait_of_default_in_progress(ctx).is_empty(), &env);
       match(
         &at_hand,
-        .Own({ member }) => {
+        // A constant that the body's check read from a bound is the bound's, below.
+        (.Own({ member }) && (is_function_type(&member.ty) || trait_of_member_site(&ast_expr_token(&property_expr), &trait_of_default_in_progress(ctx), &env).is_none())) => {
           try(_reject_private_static_member(&member.owner, &type_id_or_empty(&type_val_inner), &ast_expr_text(&property_expr).*, &type_val_inner, &property_expr));
           _answer_with_member(expr, &property_expr, member, &env, ctx);
           return(.Ok(Rc.clone(expr.*)));
         },
         .OneOfSeveral => return(.Ok(Rc.clone(expr.*))),
-        .Registered => ()
+        _ => ()
       );
       match(
         try(_member_by_trait(&type_val_inner, ast_expr_is_atom(&object_expr) && (ast_expr_token(&object_expr).*.value.* == "Self"), &property_expr, &env, ctx)),
