@@ -357,7 +357,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
   rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
   `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
-  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  (the same for generated programs, with `--shape nested` for values inside values and `--shape integers` for the ends of the ten integer types;
+  run it after a change to the obligations or the prover; 100 of them every night, and on a branch
   with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
   must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
   kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
