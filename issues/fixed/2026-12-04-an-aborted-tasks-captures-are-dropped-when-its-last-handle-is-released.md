@@ -2,8 +2,10 @@
 
 **Severity:** S2 — `JoinHandle.abort()` drops an aborted task's locals at the abort (VERDICTS-83), but the values its `io.async` body captured stay alive until the task's last handle is released: a captured value's `Drop` runs late, on every backend.
 
+**Fixed (2026-12-31):** a captured value is dropped at the abort with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/sys/pipe.test.yo`.
+
 - Filed: 2026-12-04 (lane v84-afa4d, the AFA-4c ruling §4 and §6: the probe `p3` with a captured `Drop` value).
-- Status: open. The general question the ruling separates from AFA-4d. AFA-4d walks only the captures that hold a scoped task's handle (`ScopedJoinHandle`), whose drop must abort the child and wait for it; every other capture keeps today's timing.
+- Status: open when filed. The general question the ruling separates from AFA-4d. AFA-4d walks only the captures that hold a scoped task's handle (`ScopedJoinHandle`), whose drop must abort the child and wait for it; every other capture keeps today's timing.
 
 ## Reproducer
 

@@ -2,6 +2,8 @@
 
 **Severity:** S3 — `yo verify` cannot walk a generic body that calls a trait member returning `&mut(T, self)` through its bound; it reports a subset error that calls itself a compiler defect, so such a body is never proved (no false verdict).
 
+**Fixed (2026-12-31):** `yo check --report` proves the generic bodies with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned by the CLI case `check-report-proves-through-a-bound-projection`.
+
 Found 2026-12-15 by lane `v90-s1-vpin` (Claude Opus 5.5) while probing the bound-member side of
 `issues/fixed/2026-12-14-the-verifier-pins-a-mut-argument-whose-borrow-a-non-generator-result-carries-past-the-call.md`.
 Reproduced on the stage 1 of develop `239c917dc` built by the v0.2.88 seed. `yo check` accepts the program.

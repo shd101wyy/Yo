@@ -2,7 +2,9 @@
 
 **Severity:** S3 — the program is rightly rejected, but by the wrong rule: the prelude impl whose `where(T <: Clone)` fails is selected anyway, so the diagnostic is the impl body's error (with a note into `std/prelude.yo`), and a user impl for the same receiver loses to it.
 
-**Status:** OPEN — found 2026-10-20 while building `SharedList` for
+**Fixed (2026-12-31):** with yo-b1c (961fe83f18) the impl whose `where` fails is not selected: the call is refused where it stands, and another impl for the receiver wins; the repairing commit was not identified. Pinned in `tests/type-soundness.test.yo`.
+
+**Status:** open when filed — found 2026-10-20 while building `SharedList` for
 `perf/share-typevalue-lists` (the generic `impl(generic(T), Rc(Cell(T)), Clone(...))`
 the branch first tried lost to the prelude's impl the same way). Not fixed
 there; the branch declares `Clone` per concrete instantiation instead.

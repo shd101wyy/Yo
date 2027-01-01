@@ -2,6 +2,8 @@
 
 **Severity:** S2: an implementation that demands more than its trait is accepted. A caller through the bound keeps every promise the trait asks for and meets a failing assert.
 
+**Retired (2026-12-31):** no command proves a variance task now: with yo-b1c (961fe83f18) `yo check --report` lists it as "cannot run".
+
 Found 2026-12-22 by lane v93-inherited-yields, with a tree compiler at `2b66e1e3ec`.
 
 ## Reproducer

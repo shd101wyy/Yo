@@ -4,7 +4,9 @@
 followed by digits: `sub(x_temp_1, bump(&mut x_temp_1))` computes with the value `bump` wrote (9)
 instead of the value `x_temp_1` had when the argument was evaluated (2).
 
-**Status:** open (codegen). Found 2026-10-25 in adversarial review of the operand-sequencing fix.
+**Fixed (2026-12-31):** the value is right with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/basic.test.yo`.
+
+**Status:** open when filed (codegen). Found 2026-10-25 in adversarial review of the operand-sequencing fix.
 Pre-existing on develop: the same wrong value was computed by the develop binary of b97be9b48,
 which has no spill at all. The fix (`sequence_operand`,
 `src/codegen/exprs/other_fn_call.yo`) intended to settle this operand but skips it.

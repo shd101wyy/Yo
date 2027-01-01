@@ -2,7 +2,9 @@
 
 **Severity:** S3: the `.*` rejection (E0920) on a binding of a projection that returns `&T` says the binding "is a `&mut` borrow", while it is a `&` borrow (an assignment through it is rejected as read-only, E0908); the error itself is right, only the mode it names is wrong.
 
-**Status:** open. Found 2026-10-29 by decision 43 step 2 N1c's origins-corpus re-record (`dyn-call-spelled-result` moved from E0911 to E0920). The develop-built binary at `086b01a7e` prints the same message.
+**Fixed (2026-12-31):** the dereference is refused as the value a reference points to (E0901) with yo-b1c (961fe83f18); no message calls it a `&mut` borrow. The repairing commit was not identified. Pinned in `tests/deref-explicit.test.yo`.
+
+**Status:** open when filed. Found 2026-10-29 by decision 43 step 2 N1c's origins-corpus re-record (`dyn-call-spelled-result` moved from E0911 to E0920). The develop-built binary at `086b01a7e` prints the same message.
 
 ## Reproducer
 

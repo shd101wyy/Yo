@@ -2,6 +2,8 @@
 
 **Severity:** S2 — `--help` is `.Err(String)` indistinguishable from usage errors — callers cannot pick exit codes and must string-match help
 
+**Fixed (2026-12-31):** e5bfb3e10a (#2834) gave `parse` a typed `ArgError` with `HelpRequested`. Pinned in `tests/cli/arg-parser.test.yo`.
+
 Found during the `std/` `///` doc sweep while documenting
 `std/cli/arg_parser.yo`. **Not fixed** — it changes `parse`'s signature.
 
