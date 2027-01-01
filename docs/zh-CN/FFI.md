@@ -69,7 +69,7 @@ Yo 在它生成的 C 中 `#include` 这个头文件。头文件和库在哪里�
 | 你有 | `yo compile` | `build.yo` |
 | --- | --- | --- |
 | `c/` 中的头文件 | `-I c` | `exe.add_c_flags("-Ic")` |
-| 一个 C 源文件 | `--cflags c/vec.c` | `exe.add_c_flags("c/vec.c")` |
+| 一个 C 源文件 | `--cflags c/vec.c` | `build.c_library` 和 `exe.link`（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#c-与-objective-c-源文件)） |
 | `lib/` 中的库 `libvec.a` 或 `.so` | `-L lib -l vec` | `exe.add_c_flags("-Llib -lvec")` |
 | `pkg-config` 认识的库 | `--cflags "$(pkg-config --cflags --libs openssl)"` | `build.system_library` 与 `exe.link`（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#系统库pkg-config)） |
 
@@ -195,12 +195,15 @@ greet :: (fn(name : &String) -> unit)({
 `Point : c_type("struct point")`。布局以 C 为准：
 
 - 列出你需要的字段，使用 C 的名字。在 Yo 构造的值中，没有列出的字段为零。
-- `size_of(Point)` 和 `align_of(Point)` 是 C 的数值，只有 C 编译器知道，所以不能用它们作为数组长度。请把 `c_include` 写在第一个
-  需要该大小的函数上面；写在下面是 E0638。
+- `size_of(Point)` 和 `align_of(Point)` 是 C 的数值，只有 C 编译器知道，所以不能用它们作为数组长度。
+- `c_include` 可以写在结构体、它的派生和它的使用之前或之后。请写在定义该结构体的模块里：如果另一个模块在该大小已被使用之后才采用
+  这个类型，那次采用就是 E0638。
+- 派生的 `Clone` 复制 C 的整个值，包括你没有列出的字段。`Eq`、`Ord`、`Hash` 和 `Debug` 只读取列出的字段，`Default` 把其余字段设为零。
 
 有些字段要留意：
 
 - **位域**按名字读写：`f.high` 和 `f.high = v`。它没有地址，所以 `&mut f.high` 是 E0968：请修改你自己的变量，再写回去。
+- **数组字段**（C 中的 `T a[N]`）是 `Array(T, N)`。元素类型和大小都必须与 C 一致。
 - **对应 C 的 `int` 的 `bool` 字段**读到的是该整数的真假。它没有作为 `bool` 的地址。
 - **对应 C 的 `_Bool` 的整数字段**不会被检查发现，0 和 1 以外的数会在传递中改变。请声明为 `bool`。
 
@@ -301,9 +304,6 @@ LLVM 后端不能编译某样东西时，构建以 E1510 停止并指出它，�
 | packed 结构体，按值使用 | E1510 | 可用 |
 | `__m128i` 这样的向量类型，按值使用 | E1510 | 可用 |
 | 写入对应 C 的 `int` 的 `bool` 字段 | E1510；请改为构造新的结构体值 | 可用 |
-| C 结构体的数组字段 | 可用 | C 编译器拒绝 |
-
-如果程序既需要数组字段，又需要其他几项之一，请为所用后端不支持的那部分写一个小的 C 函数。
 
 ## 裸指针
 

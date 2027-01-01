@@ -31,7 +31,9 @@ _(env : warm_dbg_env) :: import("std/env");
 { env_reads } :: import("./input-record.yo");
 { create_dir_all } :: import("std/fs/dir");
 { Command } :: import("std/process/command");
-{ error_format, emit_rendered_text } :: import("./diagnostics.yo");
+{ E_FRAMEWORK_TARGET, E_MODULE_LINKS_A_YO_LIBRARY, error_format, emit_rendered_text } :: import("./diagnostics.yo");
+{ format_coded_error_with_help } :: import("./error.yo");
+{ source_display_path } :: import("./source-display.yo");
 { join_all } :: import("std/async");
 { starts_with_std, note_read, fits_a_copy, make_copies, compile_in_a_copy } :: import("./build-copies.yo");
 { mm_files_imported_from, mm_load_yo_file, mm_reset, mm_put_modules_to_sleep, mm_awake_modules, mm_set_project_root, mm_is_of_this_project, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
@@ -44,7 +46,9 @@ _(env : warm_dbg_env) :: import("std/env");
   BuildDocConfig,
   BuildRegistry,
   BuildSystemLibrary,
-  attach_system_library,
+  LINK_THE_PROGRAM,
+  links_a_yo_library,
+  own_artifact_name,
   take_build_registry,
   seed_build_registry,
   clear_build_registry,
@@ -271,6 +275,9 @@ get_artifact_output_file_name :: (
   match(
     kind,
     .StaticLibrary => {
+      return(`lib${name}`);
+    },
+    .CLibrary => {
       return(`lib${name}`);
     },
     .SharedLibrary => {
@@ -612,6 +619,10 @@ _namespaced_defines :: (fn(dep_name : &String, defines : &HashMap(String, String
   });
   out
 });
+/// The build files of dependencies that this build has evaluated, by path, and
+/// what each registered. A module is evaluated once, and a second import of it
+/// registers nothing.
+_DependencyBuilds :: Rc(RefCell(HashMap(String, BuildRegistry)));
 /// Evaluate ONE dependency's `build.yo` in a scratch registry and return it.
 /// `swap_build_registry` keeps the project's registry untouched — the
 /// dependency's `build.executable(...)` calls must not become our artifacts.
@@ -623,6 +634,7 @@ _evaluate_dependency_build_file :: (
     dep_dir : &String,
     build_file : &String,
     defines : &HashMap(String, String),
+    evaluated_before : _DependencyBuilds,
     io : Io
   ) -> Impl(Future(Result(BuildRegistry, AnyError)))
 )({
@@ -631,6 +643,7 @@ _evaluate_dependency_build_file :: (
   owned_dep_name := dep_name.clone();
   owned_defines := defines.clone();
   io.async((e : Io) => {
+    match(evaluated_before.*.with({ &owned_build_file }(all) => all.get(owned_build_file).cloned()), .Some(same) => return(.Ok(same)), .None => ());
     mut(scratch) := BuildRegistry.new();
     scratch.cli_options = _namespaced_defines(owned_dep_name.clone(), &owned_defines);
     dep_manifest_opt := try(project_manifest(owned_dep_dir.clone()));
@@ -646,6 +659,10 @@ _evaluate_dependency_build_file :: (
         .None => eprintln(`build: error in: ${owned_build_file} (no diagnostic recorded)`)
       );
       return(.Err(dyn(Box.new(`Error: dependency "${owned_dep_name}": failed to evaluate ${owned_build_file}`))));
+    });
+    (path, of_this) := (owned_build_file.clone(), evaluated.clone());
+    evaluated_before.*.with_mut({ path, of_this }(all) => {
+      _new := all.insert(path, of_this);
     });
     .Ok(evaluated)
   })
@@ -674,6 +691,74 @@ _take_system_libraries :: (fn(registry : &mut BuildRegistry, dep_registry : &Bui
     })
   )
 );
+/// Put the directory of its package before each path that the build file wrote
+/// for a C library.
+_anchor_c_library :: (fn(library : &mut BuildArtifact, package_dir : &String, ensures(library.c_sources.len() == old(library.c_sources.len()))) -> unit)({
+  library.c_sources = library.c_sources.iter().map({ dir : package_dir.clone() }(source) => abs_under(&dir, source)).collect(ArrayList(String));
+  library.include_paths = library.include_paths.iter().map({ dir : package_dir.clone() }(path) => abs_under(&dir, path)).collect(ArrayList(String));
+});
+/// Make the library `name` of the dependency `package`, whose build file in `dir`
+/// filled `dep_registry`, an artifact of this project, and with it the libraries
+/// of that build file that it links. It is registered as `taken_as`, unless it is
+/// here already. The name it has here.
+_take_artifact :: (
+  fn(
+    registry : &mut BuildRegistry,
+    dep_registry : &BuildRegistry,
+    package : &String,
+    dir : &String,
+    name : &String,
+    taken_as : &String,
+    lock_text : &Option(String),
+    ensures(match(&r, .Ok(here) => registry.has_artifact(here), .Err(_) => true))
+  ) -> (r : Result(String, AnyError))
+)({
+  for(&registry.artifacts, known => {
+    if((known.package_dir == dir.*) && (own_artifact_name(known) == name.*), return(.Ok(known.name.clone())));
+  });
+  build_file := `${dir}/build.yo`;
+  art := match(
+    dep_registry.find_artifact(name),
+    .Some(a) => a,
+    .None => return(.Err(dyn(Box.new(`Error: dependency "${package}" defines no artifact "${name}" in ${build_file}.`))))
+  );
+  if((art.kind != ArtifactKind.StaticLibrary) && (art.kind != ArtifactKind.CLibrary), {
+    return(.Err(dyn(Box.new(`Error: dependency "${package}": "${name}" is not a static library, and only a static library can be linked into this project.`))));
+  });
+  // Only the artifact itself is taken over, so nothing would run the step.
+  match(
+    dep_registry.orders.iter().find({ name }(order) => (order.step_name == name.*)),
+    .Some(order) => return(
+      .Err(
+        dyn(
+          Box.new(`Error: dependency "${package}": "${name}" depends on the step "${order.dependency_name}" of ${build_file}, and a project does not run the steps of its dependencies. Link the library without the step, or make what the step makes a part of the package.`)
+        )
+      )
+    ),
+    .None => ()
+  );
+  if(art.kind == ArtifactKind.StaticLibrary, _record_package_import_lines(dir, try(_dependency_import_lines(dir, lock_text))));
+  mut(taken) := art.clone();
+  taken.name = taken_as.clone();
+  taken.package_dir = dir.clone();
+  taken.package_name = package.clone();
+  taken.linked_artifacts = ArrayList(String).new();
+  _anchor_c_library(&mut taken, dir);
+  match(
+    if(art.kind == ArtifactKind.CLibrary, registry.register_c_library(&taken), registry.register_static_library(&taken)),
+    .Some(m) => return(.Err(dyn(Box.new(m)))),
+    .None => ()
+  );
+  // After it is registered: two libraries may name each other.
+  for(&art.linked_artifacts, linked => {
+    here := try(recur(registry, dep_registry, package, dir, linked, &`${package}/${linked}`, lock_text));
+    registry.register_link(taken_as, &here);
+  });
+  // The system libraries the dependency's build file declared, so the
+  // consumer's link line can resolve what its archive needs.
+  _take_system_libraries(registry, dep_registry, dir);
+  .Ok(taken_as.clone())
+});
 /// §4.5.2: every `dep.artifact("name")` this build file named becomes a REAL
 /// artifact. The dependency's own `build.yo` is evaluated in isolation and the
 /// named artifact is merged into this registry, stamped with the package it
@@ -686,11 +771,12 @@ _evaluate_dependency_builds :: (
     manifest : &Manifest,
     registry : BuildRegistry,
     defines : &HashMap(String, String),
+    builds : _DependencyBuilds,
     io : Io
   ) -> Impl(Future(Result(BuildRegistry, AnyError)))
 )({
   owned_defines := defines.clone();
-  io.async({ registry, manifest : &manifest.*, owned_defines }(e : Io) => {
+  io.async({ registry, manifest : &manifest.*, owned_defines, builds }(e : Io) => {
     if(registry.dependency_artifacts.len() == usize(0), {
       return(.Ok(registry));
     });
@@ -728,77 +814,19 @@ _evaluate_dependency_builds :: (
       if(!merged, {
         dep_reg := try(
           e.await(
-            _evaluate_dependency_build_file(r.dependency_name.clone(), dir.clone(), build_file.clone(), &owned_defines, e)
+            _evaluate_dependency_build_file(r.dependency_name.clone(), dir.clone(), build_file.clone(), &owned_defines, Rc.clone(builds), e)
           )
         );
-        art := match(
-          dep_reg.find_artifact(r.artifact_name.clone()),
-          .Some(a) => a,
-          .None => return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`))))
-        );
-        is_lib := match(art.kind, .StaticLibrary => true, _ => false);
-        if(!is_lib, {
-          return(
-            .Err(
-              dyn(
-                Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" is not a static library, and only a static library can be linked into this project.`)
-              )
-            )
-          );
-        });
-        // Only the artifact itself is taken over, so nothing would run the step.
-        art_name := art.name.clone();
-        match(
-          dep_reg.orders.iter().find({ &art_name }(order) => (order.step_name == art_name.*)),
-          .Some(order) => return(
-            .Err(
-              dyn(
-                Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" depends on the step "${order.dependency_name}" of ${build_file}, and a project does not run the steps of its dependencies. Link the library without the step, or make what the step makes a part of the package.`)
-              )
-            )
-          ),
-          .None => ()
-        );
-        _record_package_import_lines(dir.clone(), try(_dependency_import_lines(dir.clone(), lock_text.clone())));
-        link_err := registry.register_static_library(
-          BuildArtifact(
-            kind : ArtifactKind.StaticLibrary,
-            name : art.name.clone(),
-            root : art.root.clone(),
-            target : art.target.clone(),
-            optimize : art.optimize.clone(),
-            sanitize : art.sanitize.clone(),
-            emit_c_to : art.emit_c_to.clone(),
-            emit_chunks : art.emit_chunks,
-            backend : art.backend.clone(),
-            erase_proved_checks : art.erase_proved_checks,
-            link_libraries : art.link_libraries.clone(),
-            include_paths : art.include_paths.clone(),
-            library_paths : art.library_paths.clone(),
-            c_sources : art.c_sources.clone(),
-            c_flags : art.c_flags.clone(),
-            defines : art.defines.clone(),
-            strip : art.strip,
-            static_link : art.static_link,
-            linked_artifacts : ArrayList(String).new(),
-            linked_system_libs : art.linked_system_libs.clone(),
-            package_dir : dir.clone(),
-            package_name : r.dependency_name.clone()
-          )
-        );
-        match(link_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
+        _here := try(_take_artifact(&mut registry, &dep_reg, &r.dependency_name, &dir, &r.artifact_name, &r.artifact_name, &lock_text));
         try(_reject_undeclared_dependency_options(&r.dependency_name, &dep_reg, &build_file));
-        // The system libraries the dependency's build file declared, so the
-        // consumer's link line can resolve what its archive needs.
-        _take_system_libraries(&mut registry, &dep_reg, &dir);
       });
     });
     .Ok(registry)
   })
 });
-/// A system library that a build file attached to a module (`mod.link(sys)`):
-/// what imports the root file `root` links `system_library`.
-_ModuleLibrary :: struct(root : String, system_library : String);
+/// A library that a build file attached to a module (`mod.link(lib)`): what
+/// imports the root file `root` links `library`.
+_ModuleLibrary :: struct(root : String, library : String);
 derive(_ModuleLibrary, Clone);
 /// A package whose modules the project imports by name: `name`, the name it goes
 /// by, and the build file that says what its modules link.
@@ -826,7 +854,7 @@ _module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, imp
     &registry.modules,
     m => match(
       _module_root_file(manifest, &m.name),
-      .Some(root) => for(&m.linked_system_libraries, library => found.push(_ModuleLibrary(root : root.clone(), system_library : library.clone()))),
+      .Some(root) => for(&m.linked_libraries, library => found.push(_ModuleLibrary(root : root.clone(), library : library.clone()))),
       .None => ()
     )
   );
@@ -836,7 +864,7 @@ _module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, imp
       import_lines,
       line => match(
         _import_line_parts(line),
-        .Some(named) => if(named.name == wanted, found.push(_ModuleLibrary(root : _module_file(&named.root), system_library : l.system_library_name.clone()))),
+        .Some(named) => if(named.name == wanted, found.push(_ModuleLibrary(root : _module_file(&named.root), library : l.library_name.clone()))),
         .None => ()
       )
     );
@@ -882,18 +910,17 @@ _imports_a_module_of :: (fn(files : &ArrayList(ArrayList(String)), manifest : &M
   });
   false
 });
-/// The indices in `registry.artifacts` of the artifact `name` and of the static
-/// libraries that it links, directly or through one of them.
-_with_linked_static_libraries :: (fn(registry : &BuildRegistry, name : &String, ensures(reached.len() <= registry.artifacts.len())) -> (reached : ArrayList(usize)))({
+/// The indices in `registry.artifacts` of the static libraries among `linked`,
+/// the C libraries included, and of those that they link in turn.
+_linked_static_libraries :: (fn(registry : &BuildRegistry, linked : &ArrayList(String), ensures(reached.len() <= registry.artifacts.len())) -> (reached : ArrayList(usize)))({
   reached := ArrayList(usize).new();
-  pending := ArrayList(String).new();
-  pending.push(name.clone());
+  pending := linked.clone();
   while(!pending.is_empty(), {
     next := pending.pop().unwrap();
     (i : usize) = usize(0);
     while(i < registry.artifacts.len(), i = (i + usize(1)), {
-      is_static := match(registry.artifacts(i).kind, .StaticLibrary => true, _ => false);
-      if((registry.artifacts(i).name == next) && (is_static || (next == name.*)) && !reached.contains(&i), {
+      kind := registry.artifacts(i).kind;
+      if((registry.artifacts(i).name == next) && ((kind == ArtifactKind.StaticLibrary) || (kind == ArtifactKind.CLibrary)) && !reached.contains(&i), {
         reached.push(i);
         pending.extend(registry.artifacts(i).linked_artifacts.clone());
       });
@@ -901,24 +928,46 @@ _with_linked_static_libraries :: (fn(registry : &BuildRegistry, name : &String, 
   });
   reached
 });
-/// `mod.link(sys)`: each artifact links the system libraries that are attached to
-/// the modules it imports, directly or through other modules. They are the
-/// project's own modules and those of its dependencies, whose build files say it:
-/// one is evaluated when an artifact imports a module of its package. A static
-/// library's are linked by what links the library.
+/// Every `.yo` file of a test suite: of its root, a file or a directory, without
+/// what it excludes.
+_suite_files :: (fn(suite : &BuildTestSuite, project_dir : &String, io : Io) -> Impl(Future(ArrayList(String))))({
+  root := abs_under(project_dir, &suite.root);
+  excluded := suite.exclude.iter().map({ dir : project_dir.clone() }(path) => abs_under(&dir, path)).collect(ArrayList(String));
+  io.async({ root, excluded }(e : Io) => {
+    found := if(root.ends_with(".yo"), ArrayList(String).from([root.clone(),]), e.await(_cache_collect_yo_files(&root, e)));
+    found.into_iter().filter({ excluded }(file) => !excluded.iter().any({ file }(path) => ((file.* == path.*) || file.starts_with(&`${path}/`)))).collect(ArrayList(String))
+  })
+});
+/// What the libraries `module_libraries` are to a program whose files, and those
+/// of the static libraries it links, are `files`: it links each whose module is
+/// among them.
+_link_module_libraries :: (fn(program : &mut BuildArtifact, files : &ArrayList(String), module_libraries : &ArrayList(_ModuleLibrary), registry : &BuildRegistry, ensures(program.linked_artifacts.len() >= old(program.linked_artifacts.len()))) -> unit)(
+  for(
+    module_libraries,
+    l => if(files.contains(&l.root), {
+      if(registry.has_artifact(&l.library), _push_unique_string(&mut program.linked_artifacts, &l.library), _push_unique_string(&mut program.linked_system_libs, &l.library));
+    })
+  )
+);
+/// `mod.link(lib)`: each artifact and each test suite links the libraries that are
+/// attached to the modules it imports, directly or through other modules. They
+/// are the project's own modules and those of its dependencies, whose build files
+/// say it: one is evaluated when an artifact imports a module of its package. A
+/// static library's are linked by what links the library.
 _link_libraries_of_imported_modules :: (
   fn(
     manifest : &Manifest,
     registry : BuildRegistry,
     project_dir : &String,
     defines : &HashMap(String, String),
+    builds : _DependencyBuilds,
     io : Io
   ) -> Impl(Future(Result(BuildRegistry, AnyError)))
 )({
   owned_defines := defines.clone();
   owned_dir := project_dir.clone();
   owned_manifest := manifest.clone();
-  io.async({ registry, owned_manifest, owned_defines, owned_dir }(e : Io) => {
+  io.async({ registry, owned_manifest, owned_defines, owned_dir, builds }(e : Io) => {
     std_path := resolve_std_path();
     import_lines := _import_lines();
     module_libraries := _module_libraries_of(&registry, &owned_manifest, &import_lines);
@@ -928,25 +977,107 @@ _link_libraries_of_imported_modules :: (
     packages := ArrayList(_ImportedPackage).new();
     for(imported, p => if(_names_a_module(&p.build_file, &std_path), packages.push(p)));
     if(module_libraries.is_empty() && packages.is_empty(), return(.Ok(registry)));
-    // The files of each artifact, in the order of `registry.artifacts`.
+    // The files of each artifact, in the order of `registry.artifacts`, and then of each suite.
     files := ArrayList(ArrayList(String)).new();
     for(&registry.artifacts, art => {
       package_dir := if(art.package_dir.is_empty(), owned_dir.clone(), art.package_dir.clone());
-      files.push(mm_files_imported_from(&abs_under(&package_dir, &art.root), &_package_import_lines(&art.package_dir), &std_path));
+      // A C library imports nothing.
+      files.push(if(art.kind == ArtifactKind.CLibrary, ArrayList(String).new(), mm_files_imported_from(&abs_under(&package_dir, &art.root), &_package_import_lines(&art.package_dir), &std_path)));
     });
+    suite_files := ArrayList(ArrayList(String)).new();
+    (si : usize) = usize(0);
+    while(si < registry.test_suites.len(), si = (si + usize(1)), {
+      mut(reached) := ArrayList(String).new();
+      for(e.await(_suite_files(&registry.test_suites(si), &owned_dir, e)), file => {
+        if(!reached.contains(&file), for(mm_files_imported_from(&file, &import_lines, &std_path), found => _push_unique_string(&mut reached, &found)));
+      });
+      suite_files.push(reached);
+    });
+    lock_text := try(read_lock_text(&owned_manifest));
     (pi : usize) = usize(0);
     while(pi < packages.len(), pi = (pi + usize(1)), {
       package := packages(pi).clone();
-      if(_imports_a_module_of(&files, &package.manifest), {
-        dep_registry := try(e.await(_evaluate_dependency_build_file(&package.name, &package.manifest.dir, &package.build_file, &owned_defines, e)));
+      if(_imports_a_module_of(&files, &package.manifest) || _imports_a_module_of(&suite_files, &package.manifest), {
+        dep_registry := try(e.await(_evaluate_dependency_build_file(&package.name, &package.manifest.dir, &package.build_file, &owned_defines, Rc.clone(builds), e)));
         try(_reject_undeclared_dependency_options(&package.name, &dep_registry, &package.build_file));
-        module_libraries.extend(_module_libraries_of(&dep_registry, &package.manifest, &import_lines));
+        for(_module_libraries_of(&dep_registry, &package.manifest, &import_lines), l => {
+          here := if(
+            dep_registry.find_system_library(&l.library).is_some(),
+            l.library.clone(),
+            try(_take_artifact(&mut registry, &dep_registry, &package.name, &package.manifest.dir, &l.library, &`${package.name}/${l.library}`, &lock_text))
+          );
+          module_libraries.push(_ModuleLibrary(root : l.root.clone(), library : here));
+        });
         _take_system_libraries(&mut registry, &dep_registry, &package.manifest.dir);
       });
     });
-    names := registry.artifacts.iter().map(a => a.name.clone()).collect(ArrayList(String));
-    for(&names, name => for(_with_linked_static_libraries(&registry, name), i => for(&module_libraries, l => if(files(i).contains(&l.root), attach_system_library(&mut registry, name, &l.system_library)))));
+    for(
+      &module_libraries,
+      l => match(
+        registry.find_artifact(&l.library),
+        .Some(found) => if(found.kind != ArtifactKind.CLibrary, {
+          return(.Err(dyn(Box.new(format_coded_error_with_help(E_MODULE_LINKS_A_YO_LIBRARY, links_a_yo_library(&source_display_path(&l.root, &std_path), &l.library), String.from(LINK_THE_PROGRAM))))));
+        }),
+        .None => ()
+      )
+    );
+    // The artifacts that were taken over above are C libraries.
+    (ai : usize) = usize(0);
+    while(ai < files.len(), ai = (ai + usize(1)), {
+      mut(all) := files(ai).clone();
+      for(_linked_static_libraries(&registry, &registry.artifacts(ai).linked_artifacts), i => if(i < files.len(), all.extend(files(i).clone())));
+      mut(art) := registry.artifacts(ai).clone();
+      _link_module_libraries(&mut art, &all, &module_libraries, &registry);
+      registry.artifacts(ai) = art;
+    });
+    si = usize(0);
+    while(si < registry.test_suites.len(), si = (si + usize(1)), {
+      mut(program) := registry.test_suites(si).program.clone();
+      _link_module_libraries(&mut program, &suite_files(si), &module_libraries, &registry);
+      registry.test_suites(si).program = program;
+    });
     .Ok(registry)
+  })
+});
+/// What a static library needs reaches the program that links it: the system
+/// libraries and frameworks that it links, and the include directories of a C
+/// library, whose headers the program's own C includes.
+_with_needs_of_libraries :: (fn(registry : &BuildRegistry, program : &BuildArtifact, ensures(r.linked_artifacts == program.linked_artifacts)) -> (r : BuildArtifact))({
+  mut(out) := program.clone();
+  for(_linked_static_libraries(registry, &program.linked_artifacts), i => {
+    linked := registry.artifacts(i).clone();
+    for(&linked.linked_system_libs, library => _push_unique_string(&mut out.linked_system_libs, library));
+    if(linked.kind == ArtifactKind.CLibrary, for(&linked.include_paths, dir => _push_unique_string(&mut out.include_paths, dir)));
+  });
+  out
+});
+/// `program` with the flags of the system libraries it links, as `pkg-config` or the
+/// build file gives them. A wasm target takes none of the host's directories, only the names.
+_with_system_libraries :: (
+  fn(program : BuildArtifact, libraries : &ArrayList(BuildSystemLibrary), target : &String, verbose : bool, io : Io) -> Impl(Future(Result(BuildArtifact, AnyError)))
+)({
+  linked := libraries.iter().filter({ names : program.linked_system_libs.clone() }(library) => names.contains(&library.name)).cloned().collect(ArrayList(BuildSystemLibrary));
+  wasm := is_target_wasm(&parse_target(target).unwrap_or(host_target()));
+  io.async({ program, linked, wasm, verbose }(e : Io) => {
+    mut(out) := program;
+    for(
+      &linked,
+      library => cond(
+        library.framework => _push_unique_string(&mut out.frameworks, &library.name),
+        wasm => _push_unique_string(&mut out.link_libraries, &library.name),
+        true => ()
+      )
+    );
+    found := linked.into_iter().filter({ wasm }(library) => (!library.framework && !wasm)).collect(ArrayList(BuildSystemLibrary));
+    if(!found.is_empty(), {
+      sys_flags := try(e.await(resolve_all_system_libraries(&found, verbose, e)));
+      _push_all_strings(&mut out.include_paths, &sys_flags.include_paths);
+      _push_all_strings(&mut out.library_paths, &sys_flags.library_paths);
+      _push_all_strings(&mut out.link_libraries, &sys_flags.link_libraries);
+      _push_all_strings(&mut out.defines, &sys_flags.defines);
+      _push_all_strings(&mut out.c_flags, &sys_flags.c_flags);
+    });
+    .Ok(out)
   })
 });
 /// A dependency package's own import closure, as `name=<root file>` lines. Its
@@ -1016,27 +1147,23 @@ _collect_linked_static_libs :: (
       match(
         registry.find_artifact(name.clone()),
         .Some(lib) => {
-          match(
-            lib.kind,
-            .StaticLibrary => {
-              file_name := get_artifact_output_file_name(
-                lib.kind,
-                lib.name.clone(),
-                lib.target.clone(),
-                &lib.c_flags,
-                target_triple_opt
-              );
-              out.push(
-                `${_artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib")}/${file_name}.a`
-              );
-              k := usize(0);
-              while(k < lib.linked_artifacts.len(), {
-                pending.push(lib.linked_artifacts(k).clone());
-                k = (k + usize(1));
-              });
-            },
-            _ => ()
-          );
+          if((lib.kind == ArtifactKind.StaticLibrary) || (lib.kind == ArtifactKind.CLibrary), {
+            file_name := get_artifact_output_file_name(
+              lib.kind,
+              own_artifact_name(&lib),
+              lib.target.clone(),
+              &lib.c_flags,
+              target_triple_opt
+            );
+            out.push(
+              `${_artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib")}/${file_name}.a`
+            );
+            k := usize(0);
+            while(k < lib.linked_artifacts.len(), {
+              pending.push(lib.linked_artifacts(k).clone());
+              k = (k + usize(1));
+            });
+          });
         },
         .None => ()
       );
@@ -1062,8 +1189,9 @@ _collect_linked_yo_library_names :: (fn(registry : &BuildRegistry, artifact : &B
         registry.find_artifact(name.clone()),
         .Some(lib) => {
           is_lib := match(lib.kind, .StaticLibrary => true, .SharedLibrary => true, _ => false);
-          if(is_lib, {
-            out.push(name.clone());
+          // A C library is on the C library's heap as well, and may link a Yo one.
+          if(is_lib || (lib.kind == ArtifactKind.CLibrary), {
+            if(is_lib, out.push(name.clone()));
             for(&lib.linked_artifacts, a => {
               pending.push(a.clone());
             });
@@ -1123,24 +1251,24 @@ _collect_linked_shared_libs :: (
             lib.kind,
             .SharedLibrary => {
               lib_dir := _artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib");
-              file_name := get_artifact_output_file_name(lib.kind, lib.name.clone(), lib.target.clone(), &lib.c_flags, target_triple_opt);
+              file_name := get_artifact_output_file_name(lib.kind, own_artifact_name(&lib), lib.target.clone(), &lib.c_flags, target_triple_opt);
               files_out.push(`${lib_dir}/${file_name}${shared_ext}`);
               dirs_out.push(lib_dir);
-              names_out.push(lib.name.clone());
+              names_out.push(own_artifact_name(&lib));
               (k : usize) = usize(0);
               while(k < lib.linked_artifacts.len(), {
                 pending.push(lib.linked_artifacts(k).clone());
                 k = (k + usize(1));
               });
             },
-            .StaticLibrary => {
+            .Executable => (),
+            _ => {
               (k2 : usize) = usize(0);
               while(k2 < lib.linked_artifacts.len(), {
                 pending.push(lib.linked_artifacts(k2).clone());
                 k2 = (k2 + usize(1));
               });
-            },
-            _ => ()
+            }
           );
         },
         .None => ()
@@ -1198,7 +1326,10 @@ _walk_dag :: (
           deps = artifact.linked_artifacts.clone();
           DAGNodeKind.Artifact
         },
-        .Test(_) => DAGNodeKind.Test,
+        .Test(suite) => {
+          deps = suite.program.linked_artifacts.clone();
+          DAGNodeKind.Test
+        },
         .Run(run_step) => {
           deps.push(run_step.artifact_name.clone());
           DAGNodeKind.Run
@@ -2081,6 +2212,112 @@ export(optimize_level_for);
 /// stay lean.
 level_wants_debug_symbols :: (fn(level : &String) -> bool)(level.* == "debug");
 export(level_wants_debug_symbols);
+/// The "Building …" line of an artifact. It is UNCONDITIONAL (not behind
+/// --verbose): the PROJECT name (the manifest's, else the first registered
+/// module's) rather than the
+/// artifact's, a `git describe` suffix when the project dir is a repo, a
+/// U+2192 arrow, and the output path RELATIVE to the project dir.
+/// `tests/cli-cases/build-run` compares this
+/// line.
+/// A dependency's artifact announces ITS package, not ours (§4.5.2), and
+/// its version line describes the dependency's checkout.
+_say_building :: (fn(artifact : &BuildArtifact, ctx : Rc(ExecutionContext), output : &String, io : Io) -> Impl(Future(unit)))({
+  project_name := cond(
+    (artifact.package_name.len() > usize(0)) => artifact.package_name.clone(),
+    (ctx.*.project_name.len() > usize(0)) => ctx.*.project_name.clone(),
+    (ctx.*.registry.modules.len() > usize(0)) => ctx.*.registry.modules(usize(0)).name.clone(),
+    true => artifact.name.clone()
+  );
+  package_dir := _package_dir(artifact, &ctx.*);
+  shown := output.clone();
+  io.async({ project_name, package_dir, shown }(e : Io) => {
+    version_suffix := match(
+      e.await(_git_version(&package_dir, e)),
+      .Some(v) => ` ${v}`,
+      .None => String.new()
+    );
+    println(`Building ${project_name}${version_suffix} → ${shown}`);
+  })
+});
+/// A dependency's artifact (§4.5.2) has its own package root: its `root` is
+/// relative to the DEPENDENCY's directory, not to this project's.
+_package_dir :: (fn(artifact : &BuildArtifact, ctx : &ExecutionContext, ensures((r == artifact.package_dir) || (r == ctx.project_dir))) -> (r : String))(
+  if(artifact.package_dir.len() > usize(0), artifact.package_dir.clone(), ctx.project_dir.clone())
+);
+/// What the command of a child, `yo compile` or `yo test`, says about the
+/// libraries of a program.
+_LibraryArgs :: struct(
+  args : ArrayList(String),
+  /// The words of `--cflags`.
+  cflags : ArrayList(String),
+  /// The shared libraries among them, as files.
+  shared_files : ArrayList(String)
+);
+/// The libraries of `program`, built for `target`: the static ones it links,
+/// built earlier in the DAG, by file; the shared ones by name out of their
+/// directory, which travels as an rpath so that the loader still finds them
+/// (§4.5.3); the include directories, defines and flags of them all.
+_library_args :: (fn(program : &BuildArtifact, ctx : &ExecutionContext, target : &String, ensures(r.cflags.len() >= program.c_flags.len())) -> (r : _LibraryArgs))({
+  info := parse_target(target).unwrap_or(host_target());
+  shared_ext := cond(
+    is_target_windows(&info) => String.from(".dll"),
+    is_target_macos(&info) => String.from(".dylib"),
+    true => String.from(".so")
+  );
+  args := ArrayList(String).new();
+  cflags := program.c_flags.clone();
+  for(&_collect_linked_static_libs(&ctx.registry, program, &ctx.project_dir, target, &ctx.target_triple), file => {
+    args.push(String.from("--extern"));
+    args.push(file.clone());
+  });
+  shared_dirs := ArrayList(String).new();
+  shared_names := ArrayList(String).new();
+  shared_files := ArrayList(String).new();
+  _collect_linked_shared_libs(&ctx.registry, program, &ctx.project_dir, target, &ctx.target_triple, &shared_ext, &mut shared_dirs, &mut shared_names, &mut shared_files);
+  (i : usize) = usize(0);
+  while(i < shared_dirs.len(), i = (i + usize(1)), {
+    args.push(`-L${shared_dirs(i)}`);
+    args.push(`-l${shared_names(i)}`);
+    if(!is_target_windows(&info), {
+      // ABSOLUTE: the loader resolves an rpath at run time, from whatever
+      // directory the program is started in, so a `./yo-out/...` rpath would
+      // only work from the project root.
+      cwd := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+      cflags.push(`-Wl,-rpath,${abs_under(&cwd, &shared_dirs(i))}`);
+    });
+  });
+  for(&program.include_paths, dir => args.push(`-I${dir}`));
+  for(&program.defines, define => args.push(`-D${define}`));
+  for(&program.library_paths, dir => args.push(`-L${dir}`));
+  for(&program.link_libraries, name => args.push(`-l${name}`));
+  // A static library is no link: what links it links the framework.
+  if(
+    program.kind != ArtifactKind.StaticLibrary,
+    for(&program.frameworks, name => {
+      cflags.push(String.from("-framework"));
+      cflags.push(name.clone());
+    })
+  );
+  _LibraryArgs(args : args, cflags : cflags, shared_files : shared_files)
+});
+/// E1514 when `program` links a framework and is not built for macOS.
+_refuse_framework :: (fn(program : &BuildArtifact, target : &String, ensures(r.is_ok() || !program.frameworks.is_empty())) -> (r : Result(unit, AnyError)))(
+  if(
+    program.frameworks.is_empty() || is_target_macos(&parse_target(target).unwrap_or(host_target())),
+    .Ok(()),
+    .Err(
+      dyn(
+        Box.new(
+          format_coded_error_with_help(
+            E_FRAMEWORK_TARGET,
+            `"${program.name}" links the framework ${program.frameworks(usize(0))}, and its target is ${target}`,
+            String.from("link it where the build is for macOS alone: cond((build.platform_of(build.target) == Platform.Macos) => app.link(...), true => ())")
+          )
+        )
+      )
+    )
+  )
+);
 compile_artifact :: (
   fn(
     artifact : BuildArtifact,
@@ -2094,12 +2331,8 @@ compile_artifact :: (
       .Some(t) => t.clone(),
       .None => artifact.target.clone()
     );
-    is_lib := match(
-      artifact.kind,
-      .StaticLibrary => true,
-      .SharedLibrary => true,
-      .Executable => false
-    );
+    try(_refuse_framework(&artifact, &effective_target));
+    is_lib := (artifact.kind != ArtifactKind.Executable);
     kind_dir := if(is_lib, "lib", "bin");
     output_dir := _artifact_output_dir(&artifact, ctx.*.project_dir.clone(), effective_target.clone(), kind_dir);
     // Create the output directory before compiling into it.
@@ -2109,37 +2342,13 @@ compile_artifact :: (
     try(e.await(create_dir_all(Path.new(output_dir.as_str()), e)));
     output_name := get_artifact_output_file_name(
       artifact.kind,
-      artifact.name.clone(),
+      own_artifact_name(&artifact),
       artifact.target.clone(),
       &artifact.c_flags,
       &ctx.*.target_triple
     );
     output_path := Path.new(output_dir.as_str()).join(Path.new(output_name.as_str()));
-    // A dependency's artifact (§4.5.2) has its own package root: its `root` is
-    // relative to the DEPENDENCY's directory, not to this project's.
-    package_dir := if(artifact.package_dir.len() > usize(0), artifact.package_dir.clone(), ctx.*.project_dir.clone());
-    source_path := Path.new(package_dir.as_str()).join(Path.new(artifact.root.as_str()));
-    // The Building line is UNCONDITIONAL (not behind
-    // --verbose): the PROJECT name (the manifest's, else the first registered
-    // module's) rather than the
-    // artifact's, a `git describe` suffix when the project dir is a repo, a
-    // U+2192 arrow, the output path RELATIVE to the project dir, and a `.a`
-    // suffix for static libraries. `tests/cli-cases/build-run` compares this
-    // line.
-    // A dependency's artifact announces ITS package, not ours (§4.5.2), and
-    // its version line describes the dependency's checkout.
-    project_name := cond(
-      (artifact.package_name.len() > usize(0)) => artifact.package_name.clone(),
-      (ctx.*.project_name.len() > usize(0)) => ctx.*.project_name.clone(),
-      (ctx.*.registry.modules.len() > usize(0)) => ctx.*.registry.modules(usize(0)).name.clone(),
-      true => artifact.name.clone()
-    );
-    git_v := e.await(_git_version(package_dir.clone(), e));
-    version_suffix := match(
-      git_v,
-      .Some(v) => ` ${v}`,
-      .None => String.new()
-    );
+    source_path := Path.new(_package_dir(&artifact, &ctx.*).as_str()).join(Path.new(artifact.root.as_str()));
     rel_output := Path.new(output_path.to_string().as_str()).relative_to(Path.new(ctx.*.project_dir.as_str()));
     // The child appends these itself; the Building line and the cache's
     // existence probe have to agree with it.
@@ -2150,7 +2359,7 @@ compile_artifact :: (
       true => String.from(".so")
     );
     lib_suffix := match(artifact.kind, .StaticLibrary => String.from(".a"), .SharedLibrary => shared_ext.clone(), _ => String.new());
-    println(`Building ${project_name}${version_suffix} → ${rel_output}${lib_suffix}`);
+    e.await(_say_building(&artifact, Rc.clone(&ctx), &`${rel_output}${lib_suffix}`, e));
     // The manifest's import roots → the child's `--imports` mapping file,
     // written beside the output. Top-level awaits (see the cache block below).
     import_lines := _package_import_lines(artifact.package_dir.clone());
@@ -2271,76 +2480,14 @@ compile_artifact :: (
       },
       .None => ()
     );
-    i := usize(0);
-    n := artifact.c_sources.len();
-    while(i < n, {
-      cmd = cmd.arg("--extern");
-      cmd = cmd.arg(artifact.c_sources(i).as_str());
-      i = (i + usize(1));
+    libraries := _library_args(&artifact, &ctx.*, &effective_target);
+    for(&libraries.args, word => {
+      cmd = cmd.arg(word.as_str());
     });
-    // Static libraries this artifact links (`Step.link`), built earlier in the
-    // DAG, reach the child's link line the same way C sources do.
-    linked_libs := _collect_linked_static_libs(
-      &ctx.*.registry,
-      &artifact,
-      ctx.*.project_dir.clone(),
-      effective_target.clone(),
-      &ctx.*.target_triple
-    );
-    i = usize(0);
-    n = linked_libs.len();
-    while(i < n, {
-      cmd = cmd.arg("--extern");
-      cmd = cmd.arg(linked_libs(i).as_str());
-      i = (i + usize(1));
-    });
-    // Shared libraries are linked by name out of their directory, and that
-    // directory travels as an rpath so the loader still finds them (§4.5.3).
-    shared_dirs := ArrayList(String).new();
-    shared_names := ArrayList(String).new();
-    shared_files := ArrayList(String).new();
-    _collect_linked_shared_libs(
-      &ctx.*.registry,
-      &artifact,
-      ctx.*.project_dir.clone(),
-      effective_target.clone(),
-      &ctx.*.target_triple,
-      &shared_ext,
-      &mut shared_dirs,
-      &mut shared_names,
-      &mut shared_files
-    );
     yo_lib_names := _collect_linked_yo_library_names(&ctx.*.registry, &artifact);
     for(&yo_lib_names, lib_name => {
       cmd = cmd.arg("--linked-yo-library");
       cmd = cmd.arg(lib_name.as_str());
-    });
-    rpath_flags := ArrayList(String).new();
-    i = usize(0);
-    while(i < shared_dirs.len(), {
-      cmd = cmd.arg("-L");
-      cmd = cmd.arg(shared_dirs(i).as_str());
-      cmd = cmd.arg("-l");
-      cmd = cmd.arg(shared_names(i).as_str());
-      if(!is_target_windows(&eff_ti_lib), {
-        // ABSOLUTE: the loader resolves an rpath at run time, from whatever
-        // directory the program is started in, so a `./yo-out/...` rpath would
-        // only work from the project root.
-        d := shared_dirs(i).clone();
-        abs_d := if(Path.new(d.as_str()).is_absolute(), d.clone(), {
-          base := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
-          Path.new(base.as_str()).join(Path.new(d.as_str())).normalize().to_string()
-        });
-        rpath_flags.push(`-Wl,-rpath,${abs_d}`);
-      });
-      i = (i + usize(1));
-    });
-    i = usize(0);
-    n = artifact.include_paths.len();
-    while(i < n, {
-      cmd = cmd.arg("-I");
-      cmd = cmd.arg(artifact.include_paths(i).as_str());
-      i = (i + usize(1));
     });
     // Forward the artifact's compile options — the §9 debt in
     // plans/archive/P1_CLI_PARITY.md. The option mapping: optimize sends
@@ -2398,27 +2545,6 @@ compile_artifact :: (
       cmd = cmd.arg("--sanitize");
       cmd = cmd.arg(artifact.sanitize.as_str());
     });
-    i = usize(0);
-    n = artifact.defines.len();
-    while(i < n, {
-      cmd = cmd.arg("-D");
-      cmd = cmd.arg(artifact.defines(i).as_str());
-      i = (i + usize(1));
-    });
-    i = usize(0);
-    n = artifact.library_paths.len();
-    while(i < n, {
-      cmd = cmd.arg("-L");
-      cmd = cmd.arg(artifact.library_paths(i).as_str());
-      i = (i + usize(1));
-    });
-    i = usize(0);
-    n = artifact.link_libraries.len();
-    while(i < n, {
-      cmd = cmd.arg("-l");
-      cmd = cmd.arg(artifact.link_libraries(i).as_str());
-      i = (i + usize(1));
-    });
     if(artifact.strip, {
       cmd = cmd.arg("--strip");
     });
@@ -2439,23 +2565,11 @@ compile_artifact :: (
       cmd = cmd.arg("--error-format");
       cmd = cmd.arg(error_format().as_str());
     });
-    // The artifact's own cflags plus the rpaths its shared libraries need —
-    // `--cflags` is the only channel to the C driver's link line.
-    all_cflags := ArrayList(String).new();
-    i = usize(0);
-    while(i < artifact.c_flags.len(), {
-      all_cflags.push(artifact.c_flags(i).clone());
-      i = (i + usize(1));
-    });
-    i = usize(0);
-    while(i < rpath_flags.len(), {
-      all_cflags.push(rpath_flags(i).clone());
-      i = (i + usize(1));
-    });
-    if(all_cflags.len() > usize(0), {
-      joined := all_cflags.join(" ");
+    // The artifact's own cflags plus what its libraries need: `--cflags` is the
+    // only channel to the C driver's link line.
+    if(libraries.cflags.len() > usize(0), {
       cmd = cmd.arg("--cflags");
-      cmd = cmd.arg(joined.as_str());
+      cmd = cmd.arg(libraries.cflags.join(" ").as_str());
     });
     // STREAM the child's output rather than capturing it: its "Generated C code
     // written to …" / "Compiling with: …" lines and every clang diagnostic must
@@ -2513,11 +2627,11 @@ compile_artifact :: (
       });
       li = (li + usize(1));
     });
-    link_inputs.extend(shared_files.clone());
+    link_inputs.extend(libraries.shared_files.clone());
     link_entries := e.await(_file_stamp_entries(&link_inputs, e));
     manifest_entries.extend(link_entries);
     if(is_target_windows(&eff_ti_lib) && !is_lib, {
-      try(e.await(_bring_dlls(&shared_files, &output_dir, e)));
+      try(e.await(_bring_dlls(&libraries.shared_files, &output_dir, e)));
     });
     stamp_raw := try(
       e.await(
@@ -2647,6 +2761,85 @@ compile_artifact :: (
     )
   })
 );
+/// Build a C library (`build.c_library`) in a process of its own
+/// (`yo __c-library`, `run_c_library_cmd`), which compiles each source behind
+/// the object cache and writes the archive. Nothing is started when no file that
+/// the last build read has changed.
+compile_c_library :: (
+  fn(library : &BuildArtifact, ctx : Rc(ExecutionContext), io : Io) -> Impl(Future(Result(Result(unit, String), AnyError)))
+)({
+  library_own := library.clone();
+  io.async({ library_own, ctx }(e : Io) => {
+    target := ctx.*.target_triple.clone().unwrap_or(library_own.target.clone());
+    info := parse_target(&target).unwrap_or(host_target());
+    dir := _artifact_output_dir(&library_own, &ctx.*.project_dir, &target, "lib");
+    try(e.await(create_dir_all(Path.new(dir.as_str()), e)));
+    output := Path.new(dir.as_str()).join(Path.new(`lib${own_artifact_name(&library_own)}`.as_str())).to_string();
+    archive := `${output}.a`;
+    e.await(_say_building(&library_own, Rc.clone(&ctx), &Path.new(archive.as_str()).relative_to(Path.new(ctx.*.project_dir.as_str())).to_string(), e));
+    depfile := `${output}.deps`;
+    mut(cmd) := Command.new(_self_exe().as_str()).arg("__c-library").arg("-o").arg(archive.as_str()).arg("--emit-deps").arg(depfile.as_str());
+    cmd = cmd.arg("--cc").arg(if(is_target_wasm(&info), String.from("emcc"), ctx.*.c_compiler.clone()).as_str());
+    if(target != host_target().triple, {
+      cmd = cmd.arg("--target").arg(target.as_str());
+    });
+    match(
+      &ctx.*.sysroot,
+      .Some(sysroot) => {
+        cmd = cmd.arg("--sysroot").arg(sysroot.as_str());
+      },
+      .None => ()
+    );
+    optimize := optimize_level_for(&library_own.optimize);
+    cmd = cmd.arg("--optimize").arg(if(optimize.is_empty(), String.from("0"), optimize).as_str());
+    if(level_wants_debug_symbols(&library_own.optimize), {
+      cmd = cmd.arg("--debug-symbols");
+    });
+    if(ctx.*.verbose, {
+      cmd = cmd.arg("--verbose");
+    });
+    if(!(error_format() == "human"), {
+      cmd = cmd.arg("--error-format").arg(error_format().as_str());
+    });
+    for(&library_own.include_paths, path => {
+      cmd = cmd.arg("-I").arg(path.as_str());
+    });
+    for(&library_own.defines, define => {
+      cmd = cmd.arg("-D").arg(define.as_str());
+    });
+    for(&library_own.c_flags, flag => {
+      cmd = cmd.arg("--cflag").arg(flag.as_str());
+    });
+    for(&library_own.c_sources, source => {
+      cmd = cmd.arg(source.as_str());
+    });
+    e.await(note_read(&library_own.c_sources, e));
+    // The list of the last build: without one there is nothing to compare.
+    listed := e.await(_read_depfile(&depfile, e));
+    e.await(note_read(&_listed_files(&listed), e));
+    cached := (!listed.is_empty() && match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v != "1"), .Err(_) => true));
+    // `yo.toml` and `yo.lock` say nothing about the C.
+    own_inputs := ArrayList(String).from([String.from("c-library"),]);
+    words := cmd.get_args();
+    stamp := try(e.await(artifact_input_stamp(&words, &ctx.*.project_dir, &depfile, cached, false, &own_inputs, e)));
+    stamp_path := `${output}.inputs-sha256`;
+    before := e.await(_read_stamp(&stamp_path, e));
+    there := e.await(exists(Path.new(archive.as_str()), e));
+    if(there && !stamp.is_empty() && (before.unwrap_or(String.new()) == stamp), {
+      println(`  (cached: inputs unchanged, skipping compile)`);
+      return(.Ok(Result(unit, String).Ok(())));
+    });
+    // A build that fails leaves neither an archive nor a stamp of an earlier one.
+    e.await(_write_stamp(&stamp_path, &String.new(), e));
+    if(there, try(e.await(remove_file(Path.new(archive.as_str()), e))));
+    done := try(e.await(cmd.status(e)));
+    if(!done.success(), return(.Ok(Result(unit, String).Err(`Compilation failed (exit ${done.code().unwrap_or(i32(-1)).to_string()})`))));
+    after := try(e.await(artifact_input_stamp(&words, &ctx.*.project_dir, &depfile, true, true, &own_inputs, e)));
+    e.await(_write_stamp(&stamp_path, &after, e));
+    e.await(note_read(&_listed_files(&e.await(_read_depfile(&depfile, e))), e));
+    .Ok(Result(unit, String).Ok(()))
+  })
+});
 // ---------------------------------------------------------------------------
 // Run executable
 // ---------------------------------------------------------------------------
@@ -2740,9 +2933,41 @@ run_test_suite :: (
       cmd = cmd.arg("--backend");
       cmd = cmd.arg(step_backend.as_str());
     });
-    if(!_finds_its_own_compiler(&ctx.*, &step_backend, &host_target()), {
-      cmd = cmd.arg("--c-compiler");
-      cmd = cmd.arg(ctx.*.c_compiler.as_str());
+    // As for an artifact: the target travels when it is another machine's, and
+    // the libraries below are built for it.
+    suite_target := ctx.*.target_triple.clone().unwrap_or(suite.target.clone());
+    suite_info := parse_target(&suite_target).unwrap_or(host_target());
+    if(suite_target != host_target().triple, {
+      cmd = cmd.arg("--target");
+      cmd = cmd.arg(suite_target.as_str());
+    });
+    cond(
+      is_target_wasm(&suite_info) => {
+        cmd = cmd.arg("--c-compiler");
+        cmd = cmd.arg("emcc");
+      },
+      !_finds_its_own_compiler(&ctx.*, &step_backend, &suite_info) => {
+        cmd = cmd.arg("--c-compiler");
+        cmd = cmd.arg(ctx.*.c_compiler.as_str());
+      },
+      true => ()
+    );
+    try(_refuse_framework(&suite.program, &suite_target));
+    libraries := _library_args(&suite.program, &ctx.*, &suite_target);
+    for(&libraries.args, word => {
+      cmd = cmd.arg(word.as_str());
+    });
+    if(!libraries.cflags.is_empty(), {
+      cmd = cmd.arg("--cflags");
+      cmd = cmd.arg(libraries.cflags.join(" ").as_str());
+    });
+    // Windows looks for a library beside the program, which is made beside the test file here, and then in `PATH`.
+    if(is_target_windows(&suite_info) && !libraries.shared_files.is_empty(), {
+      cwd := match(current_dir(), .Ok(dir) => dir.to_string(), .Err(_) => String.from("."));
+      mut(dirs) := ArrayList(String).new();
+      for(&libraries.shared_files, file => match(Path.new(file.as_str()).parent(), .Some(dir) => _push_unique_string(&mut dirs, &abs_under(&cwd, &dir.to_string())), .None => ()));
+      dirs.push(proc_env.var("PATH").unwrap_or(String.new()));
+      cmd = cmd.env("PATH", dirs.join(";").as_str());
     });
     // Forward the parent's `--std-path` override to the child test run (same
     // rationale as the compile_artifact forwarding above).
@@ -2879,10 +3104,15 @@ execute_node :: (
               artifact.kind,
               .StaticLibrary => "lib",
               .SharedLibrary => "shared lib",
+              .CLibrary => "C lib",
               .Executable => "exe"
             );
             description = `compile ${kind_label} ${artifact.name}`;
-            result := try(e.await(compile_artifact(artifact.clone(), Rc.clone(ctx), e)));
+            result := if(
+              artifact.kind == ArtifactKind.CLibrary,
+              try(e.await(compile_c_library(&artifact, Rc.clone(ctx), e))),
+              try(e.await(compile_artifact(artifact.clone(), Rc.clone(ctx), e)))
+            );
             match(
               result,
               .Ok(_) => (),
@@ -3705,14 +3935,21 @@ run_build :: (
     // Every `dep.artifact(...)` this build file named becomes a real artifact
     // of ours, built from the dependency's own build.yo (§4.5.2). Runs after
     // the fetch above, so a git dependency's sources are on disk.
+    (oi : usize) = usize(0);
+    while(oi < registry.artifacts.len(), oi = (oi + usize(1)), {
+      mut(own) := registry.artifacts(oi).clone();
+      if(own.kind == ArtifactKind.CLibrary, _anchor_c_library(&mut own, &project_dir));
+      registry.artifacts(oi) = own;
+    });
+    dependency_builds := Rc.new(RefCell(HashMap(String, BuildRegistry)).new(HashMap(String, BuildRegistry).new()));
     registry = match(
       &manifest_opt,
-      .Some(m) => try(e.await(_evaluate_dependency_builds(&m.*, registry, &owned_options.defines, e))),
+      .Some(m) => try(e.await(_evaluate_dependency_builds(&m.*, registry, &owned_options.defines, Rc.clone(dependency_builds), e))),
       .None => registry
     );
     registry = match(
       &manifest_opt,
-      .Some(m) => try(e.await(_link_libraries_of_imported_modules(&m.*, registry, &project_dir, &owned_options.defines, e))),
+      .Some(m) => try(e.await(_link_libraries_of_imported_modules(&m.*, registry, &project_dir, &owned_options.defines, Rc.clone(dependency_builds), e))),
       .None => registry
     );
     project_name := match(manifest_opt, .Some(m) => m.name.clone(), .None => String.new());
@@ -3720,56 +3957,21 @@ run_build :: (
     // Once per build: the build files' evaluation leaves nothing behind. In a round of the watch
     // the compiles start from it, and import what they need of it.
     if(starts_with_std(), mm_put_modules_to_sleep(), mm_reset());
-    // Resolve system libraries per-artifact via pkg-config
-    //. Each artifact only gets flags for libraries
-    // it explicitly linked; wasm targets skip host pkg-config/vcpkg (paths
-    // are incompatible) but still add `-l<name>` for the emscripten linker.
-    if(registry.system_libraries.len() > usize(0), {
-      (sa_i : usize) = usize(0);
-      while(sa_i < registry.artifacts.len(), {
-        art_i := sa_i;
-        sa_i = (sa_i + usize(1));
-        mut(art) := registry.artifacts(art_i).clone();
-        if(art.linked_system_libs.len() > usize(0), {
-          linked := ArrayList(BuildSystemLibrary).new();
-          for(&registry.system_libraries, slib => {
-            (is_linked : bool) = false;
-            for(&art.linked_system_libs, ln => {
-              if(ln.* == slib.name, {
-                is_linked = true;
-              });
-            });
-            if(is_linked, {
-              linked.push(slib.clone());
-            });
-          });
-          if(linked.len() > usize(0), {
-            eff_target := match(&owned_options.target_triple, .Some(t) => t.clone(), .None => art.target.clone());
-            eff_ti := match(parse_target(eff_target.clone()), .Ok(t) => t, .Err(_) => host_target());
-            if(is_target_wasm(&eff_ti), {
-              for(&linked, wlib => {
-                (already : bool) = false;
-                for(&art.link_libraries, aln => {
-                  if(aln.* == wlib.name, {
-                    already = true;
-                  });
-                });
-                if(!already, {
-                  art.link_libraries.push(wlib.name.clone());
-                });
-              });
-            }, {
-              sys_flags := try(e.await(resolve_all_system_libraries(&linked, owned_options.verbose, e)));
-              _push_all_strings(&mut art.include_paths, &sys_flags.include_paths);
-              _push_all_strings(&mut art.library_paths, &sys_flags.library_paths);
-              _push_all_strings(&mut art.link_libraries, &sys_flags.link_libraries);
-              _push_all_strings(&mut art.defines, &sys_flags.defines);
-              _push_all_strings(&mut art.c_flags, &sys_flags.c_flags);
-            });
-            registry.artifacts(art_i) = art;
-          });
-        });
-      });
+    // Each program only gets the flags of the libraries that it links, by itself or through a library.
+    (pi : usize) = usize(0);
+    while(pi < registry.artifacts.len(), pi = (pi + usize(1)), {
+      registry.artifacts(pi) = _with_needs_of_libraries(&registry, &registry.artifacts(pi));
+    });
+    pi = usize(0);
+    while(pi < registry.artifacts.len(), pi = (pi + usize(1)), {
+      for_target := owned_options.target_triple.clone().unwrap_or(registry.artifacts(pi).target.clone());
+      registry.artifacts(pi) = try(e.await(_with_system_libraries(registry.artifacts(pi).clone(), &registry.system_libraries, &for_target, owned_options.verbose, e)));
+    });
+    pi = usize(0);
+    while(pi < registry.test_suites.len(), pi = (pi + usize(1)), {
+      program := _with_needs_of_libraries(&registry, &registry.test_suites(pi).program);
+      for_target := owned_options.target_triple.clone().unwrap_or(program.target.clone());
+      registry.test_suites(pi).program = try(e.await(_with_system_libraries(program, &registry.system_libraries, &for_target, owned_options.verbose, e)));
     });
     // Shared, read-only, by every node future of the build (spawned ones
     // too), so one counted handle rather than a copy per task.

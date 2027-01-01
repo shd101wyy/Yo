@@ -74,7 +74,7 @@ say as for any C program:
 | You have | `yo compile` | `build.yo` |
 | --- | --- | --- |
 | headers in `c/` | `-I c` | `exe.add_c_flags("-Ic")` |
-| a C source file | `--cflags c/vec.c` | `exe.add_c_flags("c/vec.c")` |
+| a C source file | `--cflags c/vec.c` | `build.c_library` and `exe.link` ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#c-and-objective-c-sources)) |
 | a library `libvec.a` or `.so` in `lib/` | `-L lib -l vec` | `exe.add_c_flags("-Llib -lvec")` |
 | a library that `pkg-config` knows | `--cflags "$(pkg-config --cflags --libs openssl)"` | `build.system_library` and `exe.link` ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#system-libraries-pkg-config)) |
 
@@ -213,12 +213,17 @@ When `Name` is a Yo struct, as `vec2` was above, `Name : Type` says that it is C
 
 - List the fields you need, under C's names. In a value that Yo builds, the others are zero.
 - `size_of(Point)` and `align_of(Point)` are C's numbers, which only the C compiler knows. An array length
-  cannot be made from one. Write the `c_include` above the first function that needs the size; below it is E0638.
+  cannot be made from one.
+- The `c_include` may stand above or below the struct, its derives and its uses. Write it in the module that defines
+  the struct: an adoption in another module is E0638 when the size was used before it.
+- A derived `Clone` copies C's whole value, with the fields that you did not list. `Eq`, `Ord`, `Hash` and `Debug` read
+  the listed fields alone, and `Default` makes the others zero.
 
 Some fields need care:
 
 - **A bit-field** is read and written by name, `f.high` and `f.high = v`. It has no address, so `&mut f.high` is
   E0968: change a variable of your own and write it back.
+- **An array field**, `T a[N]` in C, is an `Array(T, N)`. Its element type and its size must be C's.
 - **A `bool` field over a C `int`** reads as the truth of the integer. It has no address as a `bool`.
 - **An integer field over a C `_Bool`** is not noticed by the check, and a number other than 0 and 1 changes on its way.
   Declare a `bool`.
@@ -330,10 +335,6 @@ in one and not in the other. Where the LLVM backend cannot compile something, th
 | a packed struct, by value | E1510 | works |
 | a vector type such as `__m128i`, by value | E1510 | works |
 | a write to a `bool` field over a C `int` | E1510; build a new struct value instead | works |
-| an array field of a C struct | works | the C compiler refuses it |
-
-A program that needs both an array field and one of the others wants a small C function for the part that its backend
-does not take.
 
 ## Raw pointers
 

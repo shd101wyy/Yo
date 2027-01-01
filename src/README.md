@@ -68,6 +68,7 @@ alone (`backend.yo` says which); the bundled toolchain or a C compiler of the sy
 | Path | Role |
 | --- | --- |
 | `build-runner.yo`, `input-record.yo` | `yo build`: the build DAG, its scheduler, and what a compile read |
+| `c-library.yo` | What a `build.c_library` is made from, and which words of `--cflags` name files; `run_c_library_cmd` in `cli.yo` compiles it (`yo __c-library`) |
 | `manifest.yo`, `resolver.yo`, `fetch.yo`, `lock-file.yo`, `cache.yo`, `install-command.yo`, `toml-edit.yo`, `rewrite-file.yo` | `yo.toml`, `yo.lock` v3, the content-addressed store; `yo add`, `remove`, `install`, `update`, `cache`; replacing a file of the user's without losing it |
 | `check-watch.yo` | `yo check --watch` |
 | `build-copies.yo`, `shared-cache.yo` | The rounds of `yo build --watch`; the objects and finished builds that all checkouts of a machine share |

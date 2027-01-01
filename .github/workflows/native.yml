@@ -38,7 +38,7 @@ env:
   # Kept in lockstep with test.yml, release.yml, fixpoint-arm64.yml, ubsan.yml
   # and leak-verdict.yml: test.yml's `changes` job guards the six pins, and
   # release.yml's seed-bump rewrites all six.
-  SEED_VERSION: v0.2.98
+  SEED_VERSION: v0.2.99
   # See test.yml's APT_OPTS: every apt-get call needs these.
   APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
 
@@ -426,6 +426,18 @@ jobs:
         if: ${{ runner.os == 'macOS' && (!matrix.shards || matrix.shard == 0) }}
         shell: bash
         run: ./yo-suite check ./std --std-path ./std
+
+      # On every other system the project is made from C (the CLI cases of
+      # test.yml): Objective-C and frameworks are built here alone, with the SDK
+      # of the runner.
+      - name: An Objective-C library that links AppKit (macOS)
+        if: ${{ runner.os == 'macOS' && (!matrix.shards || matrix.shard == 0) }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p tmp && cp -R tests/cli-cases/build-objective-c-on-macos/fixture tmp/viewer && cd tmp/viewer
+          "$GITHUB_WORKSPACE/yo-suite" build run test --std-path "$GITHUB_WORKSPACE/std" --offline | tee out.txt
+          grep -qx 'answer 6' out.txt
 
       # The full language corpus, natively, under the TREE-BUILT compiler —
       # the same invocation as the Linux "Run tests" step.

@@ -107,6 +107,19 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
 - `yo check` 读取 `test` 的函数体只到第一个错误为止，而且该错误不会使检查失败。`yo test` 和
   `yo check --test-bodies` 会报告它。
 
+## 需要 C 库的测试
+
+`yo build test` 会链接被测模块所链接的一切：构建文件用 `mod.link(...)` 附加的
+[C 库](./BUILD_SYSTEM.md#c-与-objective-c-源文件)、系统库或 framework。
+
+单独的 `yo test` 不读取构建文件。它接受 `yo compile` 中用于程序的 C 的那些选项，并用它们编译每个测试程序：
+`-I <dir>`、`-D <name[=value]>`、`-L <dir>`、`-l <library>`、`--extern <file>` 与 `--cflags "<flags>"`。
+每个选项取一个值；除 `--cflags` 外都可以多次给出。
+
+```bash
+$ yo test ./tests -I native --extern yo-out/x86_64-unknown-linux-gnu/lib/libshell.a
+```
+
 ## 时间限制
 
 `yo test` 会停止运行超过 60 秒的测试，把它记为失败，然后继续运行后面的测试：

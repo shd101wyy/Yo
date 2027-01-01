@@ -57,6 +57,9 @@
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { raise_pass_errors } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ token_position } :: import("../../yir/body.yo");
 // ---------------------------------------------------------------------------
 // _trial_eval_test_body
 // ---------------------------------------------------------------------------
@@ -71,8 +74,9 @@
 /// locally-defined `cond`-with-`throw` function) fail in the trial even
 /// though they compile fine in the real `main` wrapper.
 ///
-/// The guarded evaluation swallows any error from the trial, so trial-eval
-/// errors are non-fatal and test extraction proceeds.
+/// The guarded evaluation keeps any error of the trial, so trial-eval errors are
+/// non-fatal and test extraction proceeds; `yo check` says how many bodies it
+/// stopped in (`unjudged_test_bodies_report`).
 /// STRICT TEST BODIES (`yo check --test-bodies`,
 /// plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §1.3). Off by default: the
 /// swallow above exists because this trial takes a different
@@ -88,6 +92,29 @@
 (mut(g_strict_test_bodies) : bool) = false;
 set_strict_test_bodies :: (fn(on : bool) -> unit)({
   g_strict_test_bodies = on;
+});
+/// Where the test bodies stand whose trial an error stopped, in this run: what comes
+/// after the error is not evaluated, and what was found before it is dropped.
+(g_unjudged_bodies : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// How many of them the report names.
+_UNJUDGED_NAMED :: usize(5);
+/// What `yo check` says of the test bodies it did not judge, then forgets them. `.None`
+/// when it judged them all.
+unjudged_test_bodies_report :: (fn(ensures(report.is_none() || g_unjudged_bodies.with(xs => xs.is_empty()))) -> (report : Option(String)))({
+  places := g_unjudged_bodies.with_mut(xs => replace(xs, ArrayList(String).new()));
+  n := places.len();
+  if(n == usize(0), {
+    return(.None);
+  });
+  mut(out) := `tests: ${n.to_string()} test ${if(n == usize(1), "body", "bodies")} not judged past an error that \`check\` met. \`yo test\` compiles the whole body, and \`yo check --test-bodies\` shows the error`;
+  (mut(i) : usize) = usize(0);
+  while((i < n) && (i < _UNJUDGED_NAMED), i = (i + usize(1)), {
+    out.push_str(`\n  ${places(i)}`.as_str());
+  });
+  if(n > _UNJUDGED_NAMED, {
+    out.push_str(`\n  and ${(n - _UNJUDGED_NAMED).to_string()} more`.as_str());
+  });
+  .Some(out)
 });
 _trial_eval_test_body :: (
   fn(
@@ -111,6 +138,8 @@ _trial_eval_test_body :: (
         out.get(usize(0)).cloned(),
         .Some(ev) => ev,
         .None => {
+          at := token_position(&ast_expr_token(original_body));
+          g_unjudged_bodies.with_mut({ at }(xs) => xs.push(at));
           // `yo fix` repairs the body of a test as it does the rest of the file.
           match(
             trial_err,
@@ -363,5 +392,5 @@ evaluate_test :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &result_info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_test);
+export(evaluate_test, unjudged_test_bodies_report);
 export(set_strict_test_bodies);

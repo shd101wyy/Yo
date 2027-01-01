@@ -28,7 +28,7 @@
 //! are added.
 //!
 //! The declarative face — `Executable`, `StaticLibrary`, `SharedLibrary`,
-//! `TestSuite`, `BuildModule`, `target_host`, the `Optimize` and `Sanitize`
+//! `CLibrary`, `TestSuite`, `BuildModule`, `target`, `target_host`, the `Optimize` and `Sanitize`
 //! enums — is what `yo init` scaffolds and what is expected to keep its
 //! names and meanings. Write build files against that.
 // ── Optimization levels ──────────────────────────────────────────────
@@ -100,6 +100,30 @@ export(CompilationTarget);
 /// Host compilation target string.
 target_host :: __yo_build_target_host();
 export(target_host);
+/// What this build is for: the triple that `yo build --target` names, or the
+/// host's without one. A build file that builds something else for macOS or
+/// Windows asks this. The `platform` of `std/process` is the host's in a build
+/// file, as in everything else that runs at compile time.
+// Another builtin with an empty triple, so that a `yo` that is older than this
+// std still reads this file. It answers "".
+target :: __yo_build_target_parse("");
+export(target);
+/// The platform of a triple, as `std/process` spells it in `Platform`.
+///
+/// ## Examples
+///
+/// ```yo
+/// build :: import("std/build");
+/// { Platform } :: import("std/process");
+///
+/// macos :: (build.platform_of(build.target) == Platform.Macos);
+/// ```
+// The same builtin with a second argument, for the same reason.
+platform_of :: (fn(comptime(triple) : comptime_str) -> comptime(comptime_str))({
+  comptime_assert(target != "", "build.platform_of needs the yo that belongs to this std, and the one that runs is older: install it with `yo upgrade`");
+  __yo_build_target_parse(triple, "platform")
+});
+export(platform_of);
 // ── Config struct types ──────────────────────────────────────────────
 /// Configuration for building an executable. Its heap is not a setting here:
 /// the root module declares it (`global_allocator`, `std/heap`), and without a
@@ -146,6 +170,28 @@ StaticLibrary :: struct(
   (backend : Backend) ?= Backend.Default
 );
 export(StaticLibrary);
+_none :: comptime_list("").cdr();
+/// Configuration for building a static library from C, and for macOS from
+/// Objective-C. Its paths are relative to the directory of the build file.
+CLibrary :: struct(
+  /// Artifact name.
+  name : comptime_str,
+  /// The `.c` and `.m` files, each a path inside the package:
+  /// `comptime_list("native/shell.c")`.
+  sources : ComptimeList(comptime_str),
+  /// Directories of its headers, for its own sources and for the C of whatever
+  /// links it.
+  (include_dirs : ComptimeList(comptime_str)) ?= _none,
+  /// Macros, `"NAME"` or `"NAME=value"`, for its own sources alone.
+  (defines : ComptimeList(comptime_str)) ?= _none,
+  /// More options of the C compiler for its own sources, separated by spaces.
+  (c_flags : comptime_str) ?= "",
+  /// Compilation target triple (defaults to host).
+  (target : comptime_str) ?= __yo_build_target_host(),
+  /// Optimization level.
+  (optimize : Optimize) ?= Optimize.Debug
+);
+export(CLibrary);
 /// Configuration for building a shared/dynamic library.
 SharedLibrary :: struct(
   /// Artifact name.
@@ -190,7 +236,7 @@ TestSuite :: struct(
 export(TestSuite);
 // ── Build module type ────────────────────────────────────────────────
 /// A named module of this package or of a dependency, as a handle for
-/// linking system libraries (`mod.link(sys)`). Which FILE the module is —
+/// linking libraries (`mod.link(shell)`). Which FILE the module is —
 /// and what `import("name")` resolves to — is the manifest's business
 /// (`yo.toml` `[modules]`, plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.1).
 BuildModule :: struct(
@@ -217,11 +263,15 @@ impl(
   depend_on : (fn(comptime(self) : Self, comptime(dep) : Step) -> comptime(unit))({
     __yo_build_step_depend_on(self.name, dep.name, dep.kind, self.kind);
   }),
-  /// Link a library step into this step.
+  /// Link a library step into this step: what `static_library`,
+  /// `shared_library`, `c_library`, `system_library`, `framework` or a
+  /// dependency's `artifact` returned.
   link : (fn(comptime(self) : Self, comptime(library) : Step) -> comptime(unit))({
     __yo_build_link(self.name, library.name);
   }),
-  /// Add extra C compiler flags to this step.
+  /// Add flags of the C compiler to this step, separated by spaces, for its
+  /// own C and for its link. C sources of the package belong into a
+  /// `c_library`.
   add_c_flags : (fn(comptime(self) : Self, comptime(flags) : comptime_str) -> comptime(unit))({
     __yo_build_add_cflags(self.name, flags);
   })
@@ -229,7 +279,10 @@ impl(
 // ── Build module methods ─────────────────────────────────────────────
 impl(
   BuildModule,
-  /// Link a system library into this module.
+  /// Link a C library, a system library or a framework into this module:
+  /// every program and every test that imports it links the library, in this
+  /// package and in one that depends on it. A library made from Yo is linked to
+  /// a program, not to a module (E1515).
   link : (fn(comptime(self) : Self, comptime(library) : Step) -> comptime(unit))({
     __yo_build_module_link(self.name, library.name, self._dep);
   })
@@ -331,6 +384,46 @@ static_library :: (fn(comptime(config) : StaticLibrary) -> comptime(Step))({
   Step(name : config.name, kind : StepKind.StaticLibrary)
 });
 export(static_library);
+/// Register a static library of C and Objective-C sources. Returns a `Step`
+/// for dependency wiring and for `link`.
+///
+/// Each source is compiled by itself, and again only when it, a header that it
+/// includes or its flags change.
+///
+/// ## Examples
+///
+/// ```yo
+/// build :: import("std/build");
+/// { Platform } :: import("std/process");
+///
+/// macos :: (build.platform_of(build.target) == Platform.Macos);
+///
+/// shell :: build.c_library(.{
+///   name : "shell",
+///   sources : cond(macos => comptime_list("native/shell_mac.m"), true => comptime_list("native/shell_linux.c")),
+///   include_dirs : comptime_list("native"),
+///   c_flags : cond(macos => "-fobjc-arc", true => "")
+/// });
+/// cond(macos => shell.link(build.framework("AppKit")), true => ());
+///
+/// mod :: build.module(.{ name : "default" });
+/// mod.link(shell);
+/// ```
+c_library :: (fn(comptime(config) : CLibrary) -> comptime(Step))({
+  opt_str :: match(
+    config.optimize,
+    .Debug => "debug",
+    .ReleaseSafe => "release-safe",
+    .ReleaseFast => "release-fast",
+    .ReleaseSmall => "release-small"
+  );
+  // The builtin of `static_library` with four more arguments: an older `yo`
+  // reads this file, where a builtin it does not know would fail all of it.
+  comptime_assert(target != "", "build.c_library needs the yo that belongs to this std, and the one that runs is older: install it with `yo upgrade`");
+  __yo_build_static_library(config.name, "", config.target, opt_str, "keep", config.sources, config.include_dirs, config.defines, config.c_flags);
+  Step(name : config.name, kind : StepKind.StaticLibrary)
+});
+export(c_library);
 /// Register a shared/dynamic library artifact. Returns a `Step` for dependency wiring.
 shared_library :: (fn(comptime(config) : SharedLibrary) -> comptime(Step))({
   opt_str :: match(
@@ -384,16 +477,27 @@ system_library :: (fn(comptime(config) : SystemLibrary) -> comptime(Step))({
   Step(name : config.name, kind : StepKind.SystemLibrary)
 });
 export(system_library);
+/// Register a framework of macOS, `build.framework("AppKit")`, which is linked
+/// with `-framework AppKit`. Returns a `Step` for linking. Linking one in a
+/// build for another system is an error (E1514).
+framework :: (fn(comptime(name) : comptime_str) -> comptime(Step))({
+  comptime_assert(target != "", "build.framework needs the yo that belongs to this std, and the one that runs is older: install it with `yo upgrade`");
+  // The builtin of `system_library` with a sixth argument, for the reason at
+  // `c_library`. An older `yo` would leave it out and link a library.
+  __yo_build_system_library(name, "", "", "", "", true);
+  Step(name : name, kind : StepKind.SystemLibrary)
+});
+export(framework);
 /// Module configuration. The module's root file is declared in `yo.toml`'s
 /// `[modules]` table (`default = "src/lib.yo"`, `board = "src/board.yo"`);
-/// `build.module` names one of those to attach system libraries to it.
+/// `build.module` names one of those to attach libraries to it.
 ModuleConfig :: struct(
   /// Module name (`"default"` for the package's root module).
   name : comptime_str
 );
 export(ModuleConfig);
 /// Name a module of this package (see `yo.toml` `[modules]`). Returns a
-/// `BuildModule` for linking system libraries.
+/// `BuildModule` for linking libraries.
 _module :: (fn(comptime(config) : ModuleConfig) -> comptime(BuildModule))({
   __yo_build_module(config.name);
   BuildModule(name : config.name, _dep : "")

@@ -18,7 +18,7 @@ legal advice.
 
 | Item | Ruling | Release |
 | --- | --- | --- |
-| A1 native sources, frameworks | **Adopted in another shape**: a library of its own, `build.c_library(.{ … })`, that is linked like any other; `build.framework(name)`. C and Objective-C, no C++ | builtins v0.3.1, the API v0.3.2 |
+| A1 native sources, frameworks | **Adopted in another shape**: a library of its own, `build.c_library(.{ … })`, that is linked like any other; `build.framework(name)`. C and Objective-C, no C++ | built, in one piece: [Carried out](#a1-carried-out) |
 | A2 `main` on the main thread | **Adopted, and not as an option**: every program's `main` runs there, with 64 MiB. A root that declares `main_stack_size` runs on a thread of that stack; only the compiler does | v0.3.1 |
 | A3 `const` in callbacks | **No change to the rule: it has a spelling today**, `c_type("const void")`. The manual was wrong and is corrected | done |
 | B1 compression | **Adopted, smaller**: `inflate` and `gunzip`, each with a limit on the output. Deflate when a caller needs it; no zstd | filler |
@@ -35,10 +35,10 @@ Read on develop `8be9d38cb1` by its author; checked here on the release tree.
 
 | The issue says | In the tree |
 | --- | --- |
-| `yo build` cannot take a C source | **Half wrong (M).** `app.add_c_flags("native/shell.c -Inative")` compiles and links it, through C and through LLVM IR. What is missing is that it works well: an edit of the file leaves the old program ([S2](../../issues/2027-01-01-an-edited-c-source-named-in-add-c-flags-leaves-a-stale-binary.md)), and a `.m` file breaks a Debug build ([S3](../../issues/2027-01-01-an-objective-c-source-in-add-c-flags-breaks-a-debug-build.md)). `BuildArtifact` has a list `c_sources` that nothing fills (R) |
+| `yo build` cannot take a C source | **Half wrong (M).** `app.add_c_flags("native/shell.c -Inative")` compiles and links it, through C and through LLVM IR. What is missing is that it works well: an edit of the file leaves the old program ([S2](../../issues/fixed/2027-01-01-an-edited-c-source-named-in-add-c-flags-leaves-a-stale-binary.md)), and a `.m` file breaks a Debug build ([S3](../../issues/fixed/2027-01-01-an-objective-c-source-in-add-c-flags-breaks-a-debug-build.md)). `BuildArtifact` has a list `c_sources` that nothing fills (R) |
 | nothing links `-framework` | **Wrong (M).** `--cflags "-framework AppKit"` links it on macOS, and `add_c_flags` passes the same words |
-| per-platform sources need no new syntax, `std/process` has the target | **Wrong for `yo build --target` (M).** The build file sees the host ([S2](../../issues/2027-01-01-a-build-file-sees-the-hosts-platform-under-target.md)) |
-| (not in the issue) tests | A test suite does not link the libraries of the modules it imports ([S2](../../issues/2027-01-01-a-test-suite-does-not-link-the-library-of-a-module-it-imports.md), M) |
+| per-platform sources need no new syntax, `std/process` has the target | **Wrong for `yo build --target` (M).** The build file sees the host ([S2](../../issues/fixed/2027-01-01-a-build-file-sees-the-hosts-platform-under-target.md)) |
+| (not in the issue) tests | A test suite does not link the libraries of the modules it imports ([S2](../../issues/fixed/2027-01-01-a-test-suite-does-not-link-the-library-of-a-module-it-imports.md), M) |
 | the 1 GiB stack is for comptime recursion | **Wrong as a reason.** Comptime recursion runs in `yo`, never in the program. The stack was made for the compiler and every program inherited it (R: `issues/fixed/yo-self-evaluator-stack-overflow.md`) |
 | `main` is not on the main thread | **Right (M):** `pthread_main_np()` is 0. The lines are now `src/codegen/functions/generation.yo:903` (POSIX) and `:992` (Windows) |
 | a callback with `const` parameters has no spelling | **Wrong (M)**, and so was the manual |
@@ -101,6 +101,23 @@ at build time (K). A dependency's flags are then a list of allowed forms. `yo.to
 **Gate:** one project with a C library, built, edited (the source and a header), tested and cross-built from Linux x64 to arm64; one with a `.m` file and AppKit on a macOS runner; both
 through C and through LLVM IR.
 
+### A1, carried out
+
+Built on 2027-01-01, as ruled but for the following.
+
+- **One generation, not two.** The seed has to read `std/build.yo`, and a builtin that it does not know would fail the whole module. So no builtin is new:
+  `c_library` is `__yo_build_static_library` with nine arguments, `framework` is `__yo_build_system_library` with a sixth, and `target` and `platform_of`
+  are `__yo_build_target_parse`. The seed v0.2.98 evaluates the file, builds a project that calls the old API, and builds this repository. A call of the new
+  API under it ends at the line of the build file with "build.c_library needs the yo that belongs to this std, and the one that runs is older".
+- **The `include_dirs` of a C library reach what links it.** The program's own C has the `c_include` of the library's header; without this each program
+  would name the directory again. `defines` and `c_flags` stay with the library.
+- **`yo test` takes `-I` and `-D` too**, spelled as in `yo compile`: a test that includes the library's header needs the first.
+- **A library made from Yo that is linked to a module is an error (E1515).** It was ignored without a word. A Yo module is imported, and a library is
+  linked to the program that calls it.
+- The object of a source has in its key the text of each file that it opened, beside the preprocessed text: debug information names their lines. One
+  process, `yo __c-library`, makes a whole library, its sources side by side.
+- **Not built:** the C sources of `wasm32-wasip1` wait for W0, and `yo audit` is v0.3.1's.
+
 ## A2. The main thread
 
 **Does a program need 1 GiB? No.** It was made for `yo`, whose evaluator recurses over the program it compiles.
@@ -125,7 +142,7 @@ No other language moves `main` away. **Measured in Yo:**
 | The main thread's stack on Linux | grows to what `setrlimit` says at start: 60 MB used of 64, 124 of 128. The kernel keeps at least 128 MiB below it (K) |
 
 **The ruling.** *(The maintainer changed the sizes on 2027-01-01, "rust's size": the main thread's own stack, usually 8 MiB, with no `setrlimit` and no linker
-option but 8 MiB on Windows, and 2 MiB for another thread. It is built in that form for Linux and macOS; Windows follows after a green run there, and the registry row has it. The points below are as ruled first.)*
+option but 8 MiB on Windows, and 2 MiB for another thread. It is built for v0.3.0 in that form, and the registry row has it. The points below are as ruled first.)*
 
 1. **`main` runs on the process's main thread, in every program, on Linux, macOS and Windows**, with a stack of 64 MiB: `-stack_size` on macOS, the image's stack reserve on Windows, and
    `setrlimit` up to the hard limit before the body on Linux, as Zig does. It is address space and not memory. 64 MiB is what Linux grants without a second `exec`, and eight times a Rust program's.
@@ -252,8 +269,8 @@ keep every result it ever had. "A view that closes cancels the work its frame st
 | Id | What | Needs | Size | Release |
 | --- | --- | --- | --- | --- |
 | **MT** | A2: the main thread, `main_stack_size`, 8 MiB for other threads, the message of an exhausted stack | | M | v0.3.1 |
-| **NA** | A1's builtins, `build.target`, the options of `yo test`; the two faults of `add_c_flags` | | M | v0.3.1 |
-| **NB** | A1's API in `std/build`, both manuals | NA in the seed | S | v0.3.2 |
+| **NA** (built) | A1's builtins, `build.target`, the options of `yo test`; the two faults of `add_c_flags` | | M | v0.3.1 |
+| **NB** (built, with NA) | A1's API in `std/build`, both manuals | NA in the seed | S | v0.3.2 |
 | **CE-1** | B4 | | M | v0.3.2 |
 | filler | `display_width`, then `graphemes`; `inflate` and `gunzip`; `Instant.now_on` | | S to M each | any |
 | themes | EX-3 (4), SIMD (5), the flags of a dependency (7) | | | none |

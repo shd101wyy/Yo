@@ -120,6 +120,20 @@ test_step.depend_on(tests);
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
 | `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
+### `CLibrary`
+
+`build.c_library` 的参数（见 [C 与 Objective-C 源文件](#c-与-objective-c-源文件)）。路径相对于 `build.yo` 所在的目录。
+
+| 字段           | 类型                         | 默认值           | 说明                        |
+| -------------- | ---------------------------- | ---------------- | --------------------------- |
+| `name`         | `comptime_str`               | _（必填）_       | 产物名称                    |
+| `sources`      | `ComptimeList(comptime_str)` | _（必填）_       | `.c` 与 `.m` 文件，都在本包之内 |
+| `include_dirs` | `ComptimeList(comptime_str)` | 无               | 头文件所在的目录，用于它自己的源文件，也用于链接它的一切 |
+| `defines`      | `ComptimeList(comptime_str)` | 无               | 它自己源文件的宏，`"NAME"` 或 `"NAME=value"` |
+| `c_flags`      | `comptime_str`               | `""`             | 它自己源文件的其他 C 编译器选项，以空格分隔 |
+| `target`       | `comptime_str`               | `target_host`    | 目标三元组                  |
+| `optimize`     | `Optimize`                   | `Optimize.Debug` | 优化级别                    |
+
 ### `SharedLibrary`
 
 | 字段       | 类型           | 默认值           | 描述         |
@@ -241,7 +255,7 @@ WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许�
 | `CompilationTarget.Wasm32_Unknown_Emscripten`    | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `CompilationTarget.Wasm32_Wasip1`          | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 
-宿主目标也可通过 `build.target_host` 获取。
+宿主目标也可通过 `build.target_host` 获取。`build.target` 是本次构建所面向的三元组：即 `--target` 给出的那个，没有它时是宿主的。`build.platform_of(triple)` 是三元组的平台（见[代码中的平台检测](#代码中的平台检测)）。
 
 ## 构建步骤
 
@@ -293,7 +307,7 @@ yo build -j 4
 | 方法                            | 描述                                                |
 | ------------------------------- | --------------------------------------------------- |
 | `step.depend_on(other)`         | 添加依赖——`other` 会在 `step` 之前构建（或运行），任何种类的步骤都可以 |
-| `step.link(library)`            | 将库链接到产物（静态库、共享库或系统库）            |
+| `step.link(library)`            | 将库链接到产物：静态库、共享库、C 库、系统库或 framework |
 | `step.add_c_flags(flags)`       | 添加自定义 C 编译器/链接器标志（空格分隔的字符串）  |
 
 ### `StepKind`
@@ -301,9 +315,9 @@ yo build -j 4
 | 值              | 描述                             |
 | --------------- | -------------------------------- |
 | `Executable`    | 由 `build.executable()` 返回     |
-| `StaticLibrary` | 由 `build.static_library()` 返回 |
+| `StaticLibrary` | 由 `build.static_library()` 与 `build.c_library()` 返回 |
 | `SharedLibrary` | 由 `build.shared_library()` 返回 |
-| `SystemLibrary` | 由 `build.system_library()` 返回 |
+| `SystemLibrary` | 由 `build.system_library()` 与 `build.framework()` 返回 |
 | `TestSuite`     | 由 `build.test()` 返回           |
 | `Run`           | 由 `build.run()` 返回            |
 | `Custom`        | 由 `build.step()` 返回           |
@@ -353,7 +367,7 @@ default = "src/lib.yo"
 shapes  = "src/shapes.yo"
 ```
 
-`build.yo` 在需要给模块附加系统库时才引用它。每个直接或通过其他模块导入该模块的产物都会用这些库来编译和链接：既包括本包的产物，也包括依赖本包的其他包的产物，后者的构建文件无需提到它们：
+`build.yo` 在需要给模块附加库时才引用它：[C 库](#c-与-objective-c-源文件)、系统库与 framework。每个直接或通过其他模块导入该模块的程序和测试套件都会用这些库来编译和链接：既包括本包的，也包括依赖本包的其他包的，后者的构建文件无需提到它们：
 
 ```yo
 build :: import("std/build");
@@ -380,7 +394,9 @@ install.depend_on(exe);
 
 | 方法            | 说明                       |
 | --------------- | -------------------------- |
-| `mod.link(lib)` | 声明此模块依赖某个系统库   |
+| `mod.link(lib)` | 声明此模块需要某个 C 库、系统库或 framework |
+
+由 Yo 制成的库（`build.static_library`、`build.shared_library`）链接到程序，而不链接到模块（E1515）：另一个 Yo 模块应当用 import 导入。
 
 ### `ModuleConfig`
 
@@ -401,7 +417,7 @@ raylib :: import("raylib-yo"); // 依赖的 [modules] default
 
 ## 链接库
 
-`step.link(library)` 把静态库、共享库或系统库链接到产物：
+`step.link(library)` 把静态库、共享库、C 库或系统库链接到产物：
 
 ```yo
 build :: import("std/build");
@@ -431,8 +447,42 @@ install.depend_on(exe);
 install.depend_on(lib);
 ```
 
-- **静态库或共享库**先被编译，它的文件交给链接器。
+- **静态库、共享库或 C 库**先被编译，它的文件交给链接器。
 - **系统库**在构建时用 `pkg-config` 查找，得到的标志用于该产物（[系统库](#系统库pkg-config)）。
+
+### C 与 Objective-C 源文件
+
+`build.c_library` 把包内的 C 文件制成静态库，在 macOS 上还可以包含 Objective-C 文件。程序、模块或另一个 C 库可以像链接其他库那样链接它：
+
+```yo
+build :: import("std/build");
+{ Platform } :: import("std/process");
+
+macos :: (build.platform_of(build.target) == Platform.Macos);
+
+shell :: build.c_library(.{
+  name : "shell",
+  sources : cond(macos => comptime_list("native/shell_mac.m"), true => comptime_list("native/shell_linux.c")),
+  include_dirs : comptime_list("native"),
+  c_flags : cond(macos => "-fobjc-arc", true => "")
+});
+cond(macos => shell.link(build.framework("AppKit")), true => ());
+
+// 导入该模块的一切都会链接这个库：程序、它的测试，以及依赖它的包。
+mod :: build.module(.{ name : "default" });
+mod.link(shell);
+```
+
+模块用 `c_include` 声明这些函数（[FFI.md](./FFI.md)），并通过该库的 `include_dirs` 找到头文件；链接该库的程序的每个 C 单元也是如此。`defines` 与 `c_flags` 只用于该库自己的源文件。
+
+- **每个源文件单独编译**，使用该库自己的 `optimize`；只有当该文件、它包含的某个头文件或它的选项发生变化时才会重新编译。结果是 `yo-out/<target>/lib/lib<name>.a`。
+- **源文件是包内的 `.c` 与 `.m` 文件**；绝对路径或 `..` 是错误（E1512）。C++ 也是错误：请用它自己的构建系统构建，为它提供 C 接口，再用 `build.system_library` 链接归档。
+- **Objective-C 要求目标是 macOS，并且需要 Apple 的 SDK**，它随 Xcode 以及 Apple 的 Command Line Tools 提供。缺少其中之一时，构建以 E1513 停止。
+- **C 像程序一样交叉编译**，使用目标的 C 编译器和 C 库（见[交叉编译](#交叉编译)）。
+- 程序的 sanitizer 不会作用于该库；在它的 `c_flags` 中写 `-fsanitize=address` 则会。
+- **本机的 OpenSSL 可供调用它的 C 代码使用**（前提是 `pkg-config` 或 Homebrew 能找到它），只有确实有代码使用时，程序才会记录对这些库的依赖。在 macOS 上使用 `--cc zig` 时，程序总会记录它们。
+
+`build.framework("AppKit")` 是 macOS 的 framework。把它链接到 C 库或模块时，它会随它们一起到达链接它们的一切。目标不是 macOS 的程序链接 framework 是错误（E1514），因此构建文件要像上面那样先询问平台。
 
 ### 使用 `extern "Yo"` 进行跨模块链接
 
@@ -691,7 +741,17 @@ cond(
 );
 ```
 
-交叉编译时，`platform` 和 `arch` 返回的是**目标**平台而非宿主平台。在 `build.yo` 自身中，它们是宿主平台的：构建文件在宿主上运行，与 `--target` 无关。
+交叉编译时，`platform` 和 `arch` 返回的是**目标**平台而非宿主平台。在 `build.yo` 自身中，它们是宿主平台的：构建文件在宿主上运行，与 `--target` 无关。构建文件应当询问 `build.target`（本次构建所面向的三元组）以及 `build.platform_of(triple)`（三元组的 `Platform`）：
+
+```yo
+build :: import("std/build");
+{ Platform } :: import("std/process");
+
+windows :: (build.platform_of(build.target) == Platform.Windows);
+app :: build.executable(.{ name : cond(windows => "viewer-windows", true => "viewer"), root : "./src/main.yo" });
+```
+
+自身带有 `target` 的产物面向它自己的目标，除非给出了 `--target`：`build.target` 是命令行的目标。
 
 ## `yo build` 参考
 
@@ -731,7 +791,7 @@ Options:
 只有当某个**输入**发生变化时，产物才会重新编译。输入就是上一次编译真正打开过的
 文件——它到达的每一个 `.yo` 模块和项目的每一个 C 头文件，仅此而已——再加上该次编译自身的参数列表、编译器
 版本、编译器可执行文件本身（路径、大小与修改时间）、项目的 `yo.toml` 与 `yo.lock`，以及产物所链接
-的一切的字节：交给它的每个 C 源文件与静态库归档，以及它链接的每个共享库。改动被链接库
+的一切的字节：它的 C 选项中写出的每个 C 源文件连同其打开的项目头文件、交给它的每个静态库归档，以及它链接的每个共享库。改动被链接库
 的源码会重建该库，变化后的归档会让链接它的每个可执行文件重新链接。
 
 子编译进程用 `yo compile --emit-deps <file>` 记录这份清单，每行一个路径，写在产物
@@ -1119,7 +1179,7 @@ mylib :: import("mylib"); // 依赖的默认模块
 
 ### 依赖产物与 `build.dependency`
 
-`build.dependency("name")` 返回 `yo.toml` 中已声明依赖的句柄——名称必须是清单声明的，否则构建失败。其 `.module("x")` 指名依赖的某个模块（以传播它链接的系统库），`.artifact("lib")` 指名依赖 `build.yo` 定义的静态库：
+`build.dependency("name")` 返回 `yo.toml` 中已声明依赖的句柄——名称必须是清单声明的，否则构建失败。其 `.module("x")` 指名依赖的某个模块（以传播它链接的库），`.artifact("lib")` 指名依赖 `build.yo` 定义的静态库或 C 库：
 
 ```yo
 build :: import("std/build");
@@ -1137,9 +1197,9 @@ Building dep_lib → yo-out/<target>/deps/dep_lib/lib/libadd.a
 Building demo    → yo-out/<target>/bin/demo
 ```
 
-依赖的产物是从**依赖所在目录**构建的：它的 `root` 相对于该包，编译时用的是该包自己 `yo.toml` 的闭包（它的模块与它的依赖，而不是你的），输出落在 `deps/<包名>/` 下，因此两个包可以定义同名的库。命令行上的 `-D<依赖名>.<选项>=<值>` 会去掉前缀后传给该依赖的 `build.option("<选项>")`；你自己的 `-D` 选项对它不可见。若依赖没有 `build.yo`，或它的构建文件没有定义同名产物，构建会直接报错说明；`.artifact()` 只接受静态库。
+依赖的产物是从**依赖所在目录**构建的：它的 `root` 相对于该包，编译时用的是该包自己 `yo.toml` 的闭包（它的模块与它的依赖，而不是你的），输出落在 `deps/<包名>/` 下，因此两个包可以定义同名的库。命令行上的 `-D<依赖名>.<选项>=<值>` 会去掉前缀后传给该依赖的 `build.option("<选项>")`；你自己的 `-D` 选项对它不可见。若依赖没有 `build.yo`，或它的构建文件没有定义同名产物，构建会直接报错说明；`.artifact()` 接受静态库和 C 库。
 
-依赖自己的构建文件附加到某个模块的系统库会随该模块的导入一起生效，这里不需要写任何内容。`.module("x").link(sys)` 则把本构建文件中声明的另一个系统库附加到依赖的模块 `x`。静态库所需的系统库由链接该静态库的产物来链接。
+依赖自己的构建文件附加到某个模块的库会随该模块的导入一起生效，其中的 C 库同样构建在 `deps/<包名>/` 下，这里不需要写任何内容。`.module("x").link(sys)` 则把本构建文件中声明的另一个系统库附加到依赖的模块 `x`。静态库所需的系统库由链接该静态库的产物来链接。
 
 ### 全局缓存
 

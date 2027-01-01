@@ -623,7 +623,10 @@ static inline bool __yo_cond_timedwait(__YO_COND_TYPE* c, __YO_THREAD_SYNC_TYPE*
   // so the caller re-checks its predicate instead of concluding "timed out".
   return GetLastError() != ERROR_TIMEOUT;
 }
-#define __yo_raw_thread_create(t, func, arg) (*(t) = (HANDLE)_beginthreadex(NULL, 0, func, arg, 0, NULL), *(t) != NULL ? 0 : -1)
+// The stack of every thread the program starts, but of one that runs main. The
+// flag makes the size a reservation: without it Windows commits all of it.
+#define __YO_THREAD_STACK_SIZE ((size_t)${THREAD_STACK_SIZE})
+#define __yo_raw_thread_create(t, func, arg) (*(t) = (HANDLE)_beginthreadex(NULL, (unsigned)__YO_THREAD_STACK_SIZE, func, arg, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL), *(t) != NULL ? 0 : -1)
 #define __yo_raw_thread_join(t) (WaitForSingleObject(t, INFINITE), CloseHandle(t), 0)
 #define __yo_raw_thread_detach(t) (CloseHandle(t), 0)
 // A zero handle means __yo_thread_spawn could not create a thread and ran the

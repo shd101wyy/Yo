@@ -678,8 +678,8 @@ Yo 不保证对 `recur` 或任何调用做尾调用消除，因此很深的递�
 
 | 线程 | 栈 |
 | --- | --- |
-| 运行 `main` 的线程 | 系统给进程主线程的大小：在 Linux（`ulimit -s`）和 macOS 上通常是 8 MiB。在 Windows 上，`main` 运行在自己的 1 GiB 线程上 |
-| 程序启动的线程：`Thread`、`ThreadPool` 的工作线程、`spawn_blocking` | 2 MiB；Windows 上是 1 MiB |
+| 运行 `main` 的线程 | 系统给进程主线程的大小：在 Linux（`ulimit -s`）和 macOS 上通常是 8 MiB，在 Windows 上是 8 MiB |
+| 程序启动的线程：`Thread`、`ThreadPool` 的工作线程、`spawn_blocking` | 2 MiB |
 | WebAssembly | 1 MiB；`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变它 |
 
 在 x86_64 上，小函数在不优化时每次调用约占 100 字节，使用 `--optimize 2` 时占 16 到 50 字节。
@@ -716,6 +716,6 @@ export(main);
 
 此时 `main` 运行在一个拥有该栈的线程上，因此**不在**进程的主线程上，而某些系统库要求主线程
 （例如 macOS 上的窗口）。该大小是地址空间：只有调用加深时才会使用内存。环境变量
-`YO_MAIN_STACK_MB` 以 MiB 为单位替换这个大小，并且只对这样的程序有效（在 Windows 上对所有程序有效）。该声明是根模块中一个大于
+`YO_MAIN_STACK_MB` 以 MiB 为单位替换这个大小，并且只对这样的程序有效。该声明是根模块中一个大于
 0 的 `usize`；在被导入的模块或库中是错误（E0969）。在测试文件中，它对该文件的测试有效。
 WebAssembly 忽略它。

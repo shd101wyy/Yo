@@ -1804,9 +1804,21 @@ _clone_runs_no_user_code_inner :: (fn(ty_in : &TypeValue, clone_tt : &TypeValue,
     _ => true
   )
 });
+/// Is a part of the tuple or array `ty` no implicitly copied value? True for any
+/// other type: a tuple copies as its parts do, and a union copies its raw bits
+/// without a `Copy` impl (`type_lacks_copy_for_flip`), so the impl of the tuple does
+/// not answer for one that holds a union.
+_a_part_lacks_copy :: (fn(ty : &TypeValue) -> bool)(
+  match(
+    ty,
+    Rc(.Tuple({ field_types })) => field_types.*.*.items.iter().any(part => type_lacks_copy_for_flip(part)),
+    Rc(.Array(element, _, _)) => type_lacks_copy_for_flip(&element.*),
+    _ => true
+  )
+);
 /// Is the closed type `ty`, whose values exist at run time, no `Copy` type?
 _is_no_copy_type :: (fn(ty : &TypeValue, env : &Environment, requires(!is_some_type(ty)), ensures(!r || !is_some_type(ty))) -> (r : bool))(
-  !type_is_comptime_only_full(ty, env) && match(get_trait_type_from_env(env, String.from("Copy")), .Some(copy_tt) => !type_implements_trait(ty, &copy_tt, env).implemented, .None => false)
+  !type_is_comptime_only_full(ty, env) && match(get_trait_type_from_env(env, String.from("Copy")), .Some(copy_tt) => (!type_implements_trait(ty, &copy_tt, env).implemented && _a_part_lacks_copy(ty)), .None => false)
 );
 /// True when a value of the plain-data type `ty` is NOT implicitly copyable
 /// under decision 36's flip: it is not `Copy`. Compile-time-only types (their

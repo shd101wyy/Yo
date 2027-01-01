@@ -318,6 +318,10 @@ failures an agent hits on a fresh clone — and the rest is about the backend:
 | E1509 | an option that only the other backend has, `--emit-llvm` with C for one |
 | E1510 | a function that the LLVM backend does not compile; `--backend c` compiles it |
 | E1511 | the compiler gave one value two types: a compiler bug, to report |
+| E1512 | a source of `build.c_library` that is not a `.c` or `.m` file inside the package |
+| E1513 | Objective-C for a target other than macOS, or without Apple's SDK |
+| E1514 | `build.framework` for a target other than macOS |
+| E1515 | a module that links a library made from Yo: link it to the program, or import the other module |
 
 These render with their code and the `explain` tail like any other error, and
 `--error-format json` carries the code, so an error router can branch on the

@@ -202,18 +202,17 @@ test("D3 canary: inout receiver, inout argument and index assignment on a plain 
   assert(c.counter.n == i32(11), "both writes landed");
   assert(c.slots(usize(1)) == i32(3), "the index write landed");
 });
-// Canary: a READ-ONLY `inout(self)` method through an `Arc` is legal — `inout`
-// is also Yo's plain by-reference receiver (`Display`, `Hash`, ...), so the
-// gate decides by the callee's mutation mask, not by the parameter mode.
+// Canary: a method that only reads takes `self : &Self`, as `Display` and `Hash` do.
+// The parameter's mode decides, not the body (tests/shared-payload-writes.test.yo).
 impl(
   Counter,
-  describe : (fn(self : &mut Self) -> i32)(self.n)
+  describe : (fn(self : &Self) -> i32)(self.n)
 );
-test("D3 canary: a read-only inout(self) method and Display through an Arc are legal", {
+test("D3 canary: a `&self` method and Display through an Arc are legal", {
   a := Arc.new(Counter(n : i32(4)));
-  assert(a.*.describe() == i32(4), "read-only inout(self) receiver through an Arc");
+  assert(a.*.describe() == i32(4), "a `&self` receiver through an Arc");
   s := `n=${a.*.n}`;
-  assert(s == `n=4`, "Display (inout(self)) on a field through an Arc");
+  assert(s == `n=4`, "Display on a field through an Arc");
 });
 // Canary: a local COPY of the value is not an atomic root.
 test("D3 canary: mutating a local copy taken out of an Arc is legal", {
@@ -231,8 +230,7 @@ test("D3 canary: Mutex.with_lock may mutate the protected value", {
   });
   assert(m.with_lock(v => v.n) == i32(1), "with_lock body wrote through v");
 });
-// D3 judges a prelude or std callee by its mutation mask, exactly as a user
-// function: `Option.take` writes its
+// D3 judges a prelude or std callee exactly as a user function: `Option.take` writes its
 // receiver, so calling it on a place under an `Arc` writes the shared payload
 // (issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md).
 Slot :: struct(o : Option(i64));

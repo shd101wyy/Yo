@@ -195,6 +195,10 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 | E1509 | 只有另一个后端才有的选项，例如 C 后端下的 `--emit-llvm` |
 | E1510 | LLVM 后端不编译的函数；`--backend c` 可以编译它 |
 | E1511 | 编译器给了同一个值两个类型：编译器的缺陷，请报告 |
+| E1512 | `build.c_library` 的源文件不是包内的 `.c` 或 `.m` 文件 |
+| E1513 | 为 macOS 以外的目标编译 Objective-C，或者没有 Apple 的 SDK |
+| E1514 | 为 macOS 以外的目标使用 `build.framework` |
+| E1515 | 模块链接了由 Yo 代码构建的库：请把它链接到程序，或者导入那个模块 |
 
 它们与其他错误一样带错误码和 `explain` 尾行渲染，`--error-format json` 也会携带错误码，因此处理错误的程序可以按类别分支，而不必匹配消息文字。
 

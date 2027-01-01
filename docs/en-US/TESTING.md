@@ -118,6 +118,19 @@ returning from the test's body, and the report says how: `Test failed: exit code
 - `yo check` reads the body of a `test` only up to its first mistake, and the mistake does not fail the
   check. `yo test`, and `yo check --test-bodies`, report it.
 
+## Tests That Need a C Library
+
+`yo build test` links what the modules under test link: a [C library](./BUILD_SYSTEM.md#c-and-objective-c-sources),
+a system library or a framework that the build file attached with `mod.link(...)`.
+
+`yo test` by itself reads no build file. It takes the options of `yo compile` for the C of a program, and compiles every
+test binary with them: `-I <dir>`, `-D <name[=value]>`, `-L <dir>`, `-l <library>`, `--extern <file>` and
+`--cflags "<flags>"`. Each takes one value and can be given more than once, except `--cflags`.
+
+```bash
+$ yo test ./tests -I native --extern yo-out/x86_64-unknown-linux-gnu/lib/libshell.a
+```
+
 ## Time Limit
 
 `yo test` stops a test that runs longer than 60 seconds, reports it as failed,
