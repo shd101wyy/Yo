@@ -306,7 +306,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`thread_local` 只能保存不需要丢弃操作的值：数值，或派生了 `Copy` 的结构体。
+`thread_local` 只能保存不需要丢弃操作的值：数值，或由这样的值组成的结构体。
 
 ## 函数与闭包
 

@@ -328,7 +328,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-A `thread_local` holds a value that needs no drop: a number, or a struct that derives `Copy`.
+A `thread_local` holds a value that needs no drop: a number, or a struct of such values.
 
 ## Functions and Closures
 
