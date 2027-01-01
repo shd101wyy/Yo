@@ -48,22 +48,10 @@
   lookup_trait_ctor_fid
 } :: import("../../expr-info.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_header_at } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
 { reject_impl_inside_a_written_type } :: import("../types/function.yo");
-{
-  EvalValue,
-  EvalValueNode,
-  create_type_value,
-  create_unknown_val,
-  create_runtime_unknown_val,
-  type_of_eval_value,
-  is_type_value,
-  no_values,
-  is_unknown_val,
-  value_contains_unknown,
-  eval_value_eq
-} :: import("../../value.yo");
+{ EvalValue, EvalValueNode, create_type_value, create_unknown_val, create_runtime_unknown_val, type_of_eval_value, is_type_value, no_values, is_unknown_val, eval_value_eq } :: import("../../value.yo");
 { TypeValue, TypeValueNode, get_struct_field_comptime_flags, instance_field_types, no_types, no_labels, no_type_lists, SharedList, t_slot_is_borrow, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_some_t_of_kind, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_pointer_type, is_enum_type, is_reference_enum_type, is_struct_type, is_union_type, is_module_type, is_trait_type, is_tuple_type, is_some_type, is_type_kind, is_function_type, type_decl_module, unique_box_payload_type, cell_handle_view, is_dyn_type, is_str_reference_type, is_prelude_io_struct } :: import("../../types/guards.yo");
@@ -942,7 +930,7 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
   nothing := Option(MethodEntry).None;
   tok := ast_expr_token(property_expr);
   label := ast_expr_text(property_expr).*.clone();
-  noted := trait_of_member_site(&tok, env);
+  noted := trait_of_member_site(&tok, &trait_of_default_in_progress(ctx), env);
   // A trait with arguments is built once for each of them, so its default notes
   // one instance only: the impl being evaluated says which it is.
   own_id := cond(
@@ -2565,7 +2553,7 @@ _evaluate_property_access_node :: (
         st_prop_name := ast_expr_text(&property_expr).*.clone();
         st_prop_tok := ast_expr_token(&property_expr);
         // An opaque value type's associated type is known: its own bound says
-        // it (`Impl(Iterator(Item := i64))`), or the type it hides has it.
+        // it (`Impl(Iterator(Item :: i64))`), or the type it hides has it.
         if(is_opaque_value_type(&type_val_inner), {
           known := match(
             resolve_assoc_type_for_target(&type_val_inner, &st_prop_name, &env),

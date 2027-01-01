@@ -34,7 +34,7 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { TempDir } :: import("std/fs/temp");
 { remove_dir_all } :: import("std/fs/walker");
 { Path } :: import("std/path");
-{ run_compile, windows_path_with_dir_first, code_spill_path_for, _check_code_spill, _copy_code_spill_into } :: import("../../src/cli.yo");
+{ run_compile, windows_path_with_dir_first, code_spill_path_for, _check_code_spill, _copy_code_spill_into, _resolve_for_match } :: import("../../src/cli.yo");
 { file_exists_sync, read_file_sync } :: import("../../src/manifest.yo");
 
 test("the --sanitize address probe consults the chosen --c-compiler, not the system cc", {
@@ -131,6 +131,8 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
   compile_argv.push(`${scratch}/fx.yo`);
+  // The fake reads no IR.
+  compile_argv.push(String.from("--backend=c"));
   compile_argv.push(String.from("--sanitize"));
   compile_argv.push(String.from("address"));
   compile_argv.push(String.from("--c-compiler"));
@@ -197,6 +199,7 @@ test("a value enum's drop and dup are one function each, not a switch per site",
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
   compile_argv.push(`${scratch}/fx.yo`);
+  compile_argv.push(String.from("--backend=c"));
   compile_argv.push(String.from("--emit-c"));
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
@@ -250,6 +253,7 @@ test("a specialization reached through a call gets the hashed C name, not its ra
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
   compile_argv.push(`${scratch}/fx.yo`);
+  compile_argv.push(String.from("--backend=c"));
   compile_argv.push(String.from("--emit-c"));
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
@@ -345,6 +349,7 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
   compile_argv.push(`${scratch}/fx.yo`);
+  compile_argv.push(String.from("--backend=c"));
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
@@ -354,4 +359,24 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   assert(file_exists_sync(own.clone()) && (String.from_bytes(read_file_sync(own.clone()).expect("unexpected error while compiling the spill fixture")) == planted), "the file at this live process's spill path is left alone");
   assert(file_exists_sync(shared.clone()) && (String.from_bytes(read_file_sync(shared.clone()).expect("unexpected error while compiling the spill fixture")) == planted), "the file at the old shared path is left alone");
   assert(!file_exists_sync(dead.clone()), "a spill of a compile whose process is gone is removed");
+});
+_resolves_to :: (fn(typed : &str, want : &String) -> unit)({
+  got := _resolve_for_match(String.from(typed));
+  assert(got == want.*, `${typed} is ${got}, wanted ${want}`);
+});
+test("a resolved path names the file: a drive stays its first segment", {
+  on_drive := String.from("C:/p/src/a.yo");
+  _resolves_to("C:/p/src/a.yo", &on_drive);
+  _resolves_to("C:\\p\\src\\a.yo", &on_drive);
+  _resolves_to("C:\\p/src\\.\\a.yo", &on_drive);
+  _resolves_to("C:/p/x/../src//a.yo", &on_drive);
+  _resolves_to("C:/../p/src/a.yo", &on_drive);
+  cwd_str := current_dir().expect("unexpected error").to_string();
+  below := `${cwd_str}/src/a.yo`;
+  _resolves_to("src/a.yo", &below);
+  _resolves_to("./src/a.yo", &below);
+  _resolves_to(".\\src\\a.yo", &below);
+  _resolves_to("src\\./a.yo", &below);
+  _resolves_to(".", &cwd_str);
+  _resolves_to("/", &String.from("/"));
 });

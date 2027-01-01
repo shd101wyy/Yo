@@ -2,6 +2,8 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** FX1 and FX6 step 1 landed. FX6 step 2 is [`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md) SG-1 and is not built. FX2 to FX5 and FX7 to FX12 are not built: FX2's v0.2.85 slot passed, and FX7's precondition (COROUTINES C-4) has shipped. The S2 found while probing is still open: `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` (it blocks `retry` and `map_concurrent`). §4's rows that name `derive_rule` are void (RM-3).
 
+**Changed 2027-01-01 ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B4, B5):** FX2, FX3 and FX4 are adopted, and each has one owner from now on: COMPOSABLE_EFFECTS §3.10 (FX2, FX4) and USER_DEFINED_IO_EXECUTORS §11.1 (FX3). Their sections here keep the evidence and point there.
+
 **Status:** BACKLOG — research (Fable, 2026-12-03). **FX1 and FX6 adopted by the maintainer 2026-12-09** (Q1 and Q7 as recommended). FX1's form was re-decided by [VERDICTS-103](../verdicts/VERDICTS-103.md): the written one-statement `impl` and a complete E0935 line, no `derive` (FX1-a in v0.2.87; FX1-b in two halves: the blanket `AnyError` impl landed in v0.2.89 beside the six per-enum ones, which were deleted in v0.2.90 on the v0.2.89 seed that carries the witness-member fix; FX1 is done). FX6 step 1 lands in v0.2.87; FX6 step 2 (the `yo effects` ambient report) is scheduled after v0.3.0. Every other item is undecided. Related: [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) (research, 2026-12-18) asks the wider question, whether Effect's composition of `E` and `R` can be had in Yo. Its error channel was decided on 2026-12-18 as §5 here has it, a declared enum and no union type; it revises §5's `R`-channel row if the rest is adopted.
 
 Written at the maintainer's request for an audit of [Effect](https://effect.website)
@@ -69,9 +71,9 @@ each is a std module, a derive rule or a tool report.
 | # | Candidate | Effect's version | Verdict | Size | Touches | Earliest sensible release |
 | --- | --- | --- | --- | --- | --- | --- |
 | FX1 | An error enum over several: one `impl` lists the conversions, and E0935 prints the line | the `E` channel's automatic union, `catchTag` | **Adopt** (form: VERDICTS-103) | S, diagnostics and docs | `ERRORS_AS_VALUES` E-3 and E-4, E0935 | v0.2.87 |
-| FX2 | A retry policy is an iterator of delays: `Backoff`, `retry` | `Schedule`, `Effect.retry` | **Adopt** | S, std (prototyped) | `PACKAGE_SOURCES_AND_MIRRORS` stage 1; G-1 for user-written policies | v0.2.85; needs no generator |
-| FX3 | A clock read beside a timer goes through `io` | the `Clock` service, `TestClock` | **Adopt** | S | `IO_INTERFACE_AND_STD_RUNTIME` rule 2, `USER_DEFINED_IO_EXECUTORS` EX-3 | any release before EX-3; a filler from v0.2.85 |
-| FX4 | Bounded fan-out: `map_concurrent(items, limit, f)` | `Effect.forEach(…, { concurrency: n })` | **Adopt**, on K1 | S–M, std | Kotlin K1 `TaskScope`, AFA-6 | with K1 (v0.3.1 unless pulled) |
+| FX2 | A retry policy is an iterator of delays: `Backoff`, `retry` | `Schedule`, `Effect.retry` | **Adopted** | | owned by COMPOSABLE_EFFECTS §3.10 (CE-1) | v0.3.2 |
+| FX3 | A clock read beside a timer goes through `io` | the `Clock` service, `TestClock` | **Adopted** | | owned by USER_DEFINED_IO_EXECUTORS §11.1 (EX-3) | before EX-3 |
+| FX4 | Bounded fan-out: `map_concurrent(items, limit, f)` | `Effect.forEach(…, { concurrency: n })` | **Adopted** | | owned by COMPOSABLE_EFFECTS §3.10 (CE-1) | v0.3.2 |
 | FX5 | A decode error says where; one representation for a serialized enum; refinements at the boundary | `Schema` | **Adapt** | M, std | `DERIVE_TRAITS`, `std/encoding/json`, `std/spec/refine` | after 0.3; the enum question (Q5) is cheap to answer now |
 | FX6 | Name the ambient set, then let `yo effects` report it | the five default services that are not in `R` | **Adopt** the list (S); the report later (M) | S, then M | E-5's `CAPABILITIES.md`, `yo effects` | the list with E-5 (v0.2.86) |
 | FX7 | Two drivers for a request/response `coro` | a program as a description, run by an interpreter; `TestServices` | **Adopt** with C-4 | S, std | `COROUTINES` C-1, C-4, Q6 | v0.2.90 (C-4); nothing ships before C-1 |
@@ -555,115 +557,11 @@ already has:
 | `exponential(base)`, `jittered` | `Backoff`, below: the only new type |
 | `Effect.repeat(policy)` | `for(policy, d => { work(); io.await(sleep(d, io)); })` |
 
-**Proposed** (`std/async/retry`, no compiler change):
+**Adopted 2027-01-01, and the design moved** to [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10 (CE-1), its one owner: `Backoff`, `retry`, `retry_if`, and a
+policy as a `gen` or a `coro`. Q2 is answered there as recommended.
 
-```yo ignore
-{ Backoff, retry, retry_if } :: import("std/async/retry");
-
-// 100 ms, 200 ms, 400 ms, … capped at 5 s, each jittered, at most 6 delays (7 attempts).
-base := Backoff.exponential(Duration.from_millis(i64(100))).capped(Duration.from_secs(i64(5)));
-policy := base.jittered(Rng.new(seed)).take(usize(6));
-
-page := try(io.await(retry(policy, { url, io }() => fetch(url.as_str(), io), io)));
-```
-
-| Member | Meaning |
-| --- | --- |
-| `Backoff.exponential(base)` | an endless `Iterator(Item := Duration)`: `base`, `2·base`, `4·base`, … |
-| `.capped(max)` | no delay above `max` |
-| `.jittered(rng)` | each delay drawn uniformly below its nominal value; the `Rng` is a value the policy owns, so a test seeds it |
-| `retry(delays, op, io)` | await `op()`; on `.Err`, take the next delay, sleep, try again; when the delays end, resolve to the last `.Err` |
-| `retry_if(delays, op, keep_going, io)` | the same, and stop at once on an error for which `keep_going(&e)` is false |
-
-```yo ignore
-retry :: (
-  fn(
-    generic(T : Type, E : Type, I : Type, Fut : Type),
-    delays : I,
-    op : Impl(Fn() -> Fut),
-    io : Io,
-    where(I <: Iterator(Item := Duration), Fut <: Future(Result(T, E)))
-  ) -> Impl(Future(Result(T, E)))
-);
-```
-
-*Probe* `p2d`: `Backoff` as a 12-line struct with an `Iterator` impl, and
-`retry` with this signature in today's two-argument spelling, check, compile
-and run (`ok 42 after retries`, three failures then a success, through
-`.take(usize(5))`). Two things the probe found:
-
-- The natural signature, `op : Impl(Fn() -> Impl(Future(Result(T, E))))`, is
-  rejected: the binder under the future stays abstract. Filed as
-  `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md`
-  (S2). The form above, with the future as a binder bounded in `where`, is
-  the workaround and the probe uses it. Fixed in v0.2.96: the natural
-  signature works.
-- An `op` that borrows a local (`{ &mut left }() => …`) cannot be captured by
-  the retry's future: E0909, correctly. An attempt owns what it needs or
-  shares it through an `Rc`.
-
-**With generators (G-1, v0.2.87; std may write `gen` from G-4, v0.2.89).** A
-policy of the user's own is a `gen` block, and `retry` does not change:
-
-```yo ignore
-// Wait 1, 1, 2, 3, 5, … units, at most `limit` times.
-fibonacci :: (fn(step : Duration, limit : usize) -> Impl(Iterator(Item := Duration)))(
-  gen({ step, limit }() => {
-    mut(a) := i64(1);
-    mut(b) := i64(1);
-    mut(n) := usize(0);
-    while(n < limit, {
-      yield(Duration.from_nanos(step.as_nanos() * a));
-      next := (a + b);
-      a = b;
-      b = next;
-      n = (n + usize(1));
-    });
-  })
-);
-```
-
-*Without G-1:* everything above the `gen` block ships; a user-written policy is
-a struct with an `Iterator` impl, as `Backoff` is.
-
-**With coroutines (C-1, v0.2.89), only on demand.** Effect's `In` parameter
-lets a policy read each failure. The Yo form is a `coro` whose resume argument
-is the error and whose yield is the delay; completing means "stop":
-
-```yo ignore
-// A 429 carries the server's own delay; anything not transient ends the retry.
-http_policy :: (fn() -> Impl(Coroutine(&HttpError)(Yield := Duration, Return := unit)))(
-  coro((first : &HttpError) => {
-    mut(wait) := Duration.from_millis(i64(100));
-    mut(e) := first;
-    while(e.is_transient(), {
-      d := match(e.retry_after(), .Some(server) => server, .None => wait);
-      wait = Duration.from_nanos(wait.as_nanos() * i64(2));
-      e = yield(d);
-    });
-  })
-);
-```
-
-C16 accepts it: each error is read before the next `yield`, the shape of
-`COROUTINES` §2's `controller`. It needs a third driver, `retry_with(policy,
-op, io)`. *Without C-1:* `retry_if`'s predicate covers "stop on this error",
-which is most of the use; a delay that depends on the error is the hand-written
-loop. Build the `coro` driver when a caller needs it.
-
-**Not proposed.** A `Schedule` type; a blocking twin of `retry` (a `for` over
-the policy with `sleep_blocking` is four lines and would be a colour twin,
-`GENERATORS` §12); cron expressions.
-
-**Where it lands.** `std/async/retry.yo`; `docs/*/ASYNC_AWAIT.md`; one pack
-line. `src/` may use it at once: it is plain std with no new builtin.
-
-**Cost.** S. *Judgment:* 150 lines with tests. The jitter range and whether
-`Backoff` is `Copy` are the PR's to settle.
-
-**Recommendation: adopt, in v0.2.85**, in time for the fetch retry that is
-already specified. **What would decide it:** Q2 (is "an iterator of delays"
-the model, with no `Schedule` type).
+*Probe* `p2d`, which the design rests on: `Backoff` as a 12-line struct with an `Iterator` impl, and `retry`, check, compile and run (`ok 42 after retries`, three
+failures then a success, through `.take(usize(5))`).
 
 ### FX3. A clock read beside a timer goes through `io`
 
@@ -693,40 +591,8 @@ because no simulation executor exists yet. EX-3's acceptance is "the async
 suites pass unchanged on the simulation executor", and these sites would
 either fail it or, worse, pass by accident.
 
-**Proposed.**
-
-```yo ignore
-// std/time/instant.yo: the time `io`'s timers are measured against.
-impl(
-  Instant,
-  now_on : (fn(io : Io) -> Self)(…) // `std/sys/clock`'s wrapper of `io.vtable.*.now(io.ctx)`
-);
-```
-
-- **The rule**, one sentence in `yo-design.instructions.md`: *a time that is
-  compared with, or subtracted from, what an `io` timer waits on is read from
-  that `io`.* `Instant.now()` stays what rule 2 made it, a blocking syscall
-  for code with no loop, and stays right for a benchmark.
-- **The sites.** The three above change to `Instant.now_on(io)`.
-- **The gate.** One more rule in `scripts/check-io-guard-rails.sh`, beside
-  the `io.vtable` one: `Instant.now()` inside a std function that has an `io`
-  parameter is listed for review.
-
-**Where it lands.** `std/sys/clock.yo`, `std/time/instant.yo`, three call
-sites, one script. No compiler change: the entry and the native
-implementation exist. *(verify)* that the native `now` and `Instant`'s
-representation share an epoch, or `now_on` converts.
-
-**Interaction.** It amends nothing. Rule 2 says which operations take `io`;
-this says which clock std reads when it already has one. It is a
-precondition of EX-3 that EX-3 does not list.
-
-**Cost.** S.
-
-**Recommendation: adopt, in any release before EX-3**; it is a filler. **What
-would decide it:** the name (Q3). Q4 is the related choice EX-3 must make:
-whether virtual time moves only when the test says so, as in Effect, or also
-by itself when every task is parked on a timer.
+**Adopted 2027-01-01, and moved** to [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) §11.1, which owns the simulated `Io`: `Instant.now_on(io)`, the rule, the
+sites and the gate are its first step. Q3 and Q4 are answered there as recommended.
 
 ### FX4. Bounded fan-out: `map_concurrent(items, limit, f)`
 
@@ -744,45 +610,8 @@ semaphore to build one from (`std/sync/semaphore.yo` blocks the thread; the
 `src/build-runner.yo:2864`, spawns everything and joins. K1's `TaskScope` adds
 ownership and still no bound.
 
-**Proposed**, as two functions over K1's scope:
-
-```yo ignore
-{ map_concurrent, try_map_concurrent } :: import("std/async");
-
-// At most 8 fetches in flight. Results in input order. The first `.Err` aborts
-// and joins the ones running, starts no more, and is the result.
-pages := try(io.await(try_map_concurrent(urls, usize(8), { io }(url : String) => fetch(url, io), io)));
-```
-
-| Function | Result |
-| --- | --- |
-| `map_concurrent(items, limit, f, io)` | `ArrayList(Option(T))` in input order, `.None` for an aborted child: `join_all`'s contract |
-| `try_map_concurrent(items, limit, f, io)`, for a child that yields `Result(U, E)` | `Result(ArrayList(U), E)`: `try_join_all`'s contract |
-
-- **Implementation.** A `TaskScope`, a cursor into `items` and a wait on any
-  child (`_wait_any`'s shape): spawn until `limit` are running, wait, collect,
-  spawn the next. No semaphore is needed, and none is proposed.
-- **Abort.** The scope is a local of the combinator's own future, so aborting
-  the caller aborts every child in flight. That is K1's invariant, inherited.
-- **Why functions and not a `limit` on the scope.** A scope with a limit would
-  have to queue cold futures of different types (a `BoxFuture` each) and say
-  who starts them. The function has one closure type and starts each child
-  itself (Q6).
-- **Not `"inherit"`.** Effect's third option reads the limit from the
-  surrounding fiber's context. That is ambient state (§5).
-- **`f`'s type** is written with the future as its own binder, for the reason
-  given under FX2.
-
-**Where it lands.** `std/async/index.yo`, after K1. `Stream.map_concurrent`
-is the same loop over a stream's `next` and belongs to FX12.
-
-**Cost.** S–M. *Judgment:* 150 lines over K1.
-
-**Recommendation: adopt, in the release that lands K1.** If K1 is declined,
-the functions can be written on `_Scoped` and `_wait_any` inside
-`std/async/index.yo`, but then they are the only owning combinator over a
-run-time count, which is the argument for K1 itself. **What would decide it:**
-K1, and Q6.
+**Adopted 2027-01-01, and the design moved** to [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10 (CE-1), its one owner. Q6 is answered as recommended: the limit
+belongs to the function. `Stream.map_concurrent` is the same loop over a stream's `next` and stays with FX12.
 
 ### FX5. A decode error says where; one representation for a serialized enum; refinements at the boundary
 
@@ -1194,12 +1023,12 @@ watcher needs two sources. **What would decide it:** a caller.
 | Effect | Owner | What Effect adds |
 | --- | --- | --- |
 | `Effect.addFinalizer`: a cleanup that is told the `Exit` and may do I/O ([Scope][e-scope]) | Zig Z1, `defer` and `errdefer` | Two data points. `errdefer` is the finalizer that reads the `Exit`. And a `defer` body inside an `io.async` body should be allowed to `io.await`: it then covers the graceful close on every exit that is not an abort, which `Drop` cannot. On abort it does not run and `Drop` does. Z1's test list already names "`await` inside the scope" |
-| `FiberSet`, `FiberMap`, `FiberHandle` ([`FiberSet.ts`][e-src-fiberset]) | Kotlin K1, `TaskScope` | `FiberSet` is K1 with the `supervisorScope` policy fixed: one fiber's "success or failure does not interrupt the other fibers". `FiberHandle` (at most one task, a new one replaces and aborts the old; *from memory*) is the shape of a debounced or restartable job: a 30-line type over K1, on demand |
+| `FiberSet`, `FiberMap`, `FiberHandle` ([`FiberSet.ts`][e-src-fiberset]) | COMPOSABLE_EFFECTS §3.10, `TaskScope` | `FiberSet` is `TaskScope` with the `supervisorScope` policy fixed. `FiberHandle` (at most one task, a new one replaces and aborts the old; *from memory*) is the shape of a debounced or restartable job: a 30-line type over `TaskScope`, on demand |
 | `Effect.forkChild` as the default | Kotlin K1's Q2 | §1.3: evidence for naming ownership, not for changing the default |
 | `Schedule`'s `Out` used for logging each attempt (`tapOutput`) | FX2 | `retry`'s closure can log; no hook is proposed |
 | Log annotations and spans ([logging][e-logging]) | `std/log` | `annotateLogs` "propagate[s] to all logs generated within nested or downstream effects" through fiber-local context, which §5 rejects. The part that needs no context: key and value fields on a line (`Sink.write_line` takes a rendered `&String` today, `std/log.yo:122`), and a span as a value whose `Drop` logs its duration. S each, on demand |
 | A `JsonSchema` derived from a `Schema` | `DERIVE_TRAITS.md` | A third derive rule over the same `TypeInfo` as `ToJson`: an API or tool description that cannot drift from the type. On demand; FX5 step 2 first, because it fixes what an enum looks like on the wire |
-| `Arbitrary` from a `Schema` | Rust T4, the fuzzing harness | `derive(T, Arbitrary)` over a seeded `Rng` is the generator half of a property test. Yo has the other half in a stronger form (the verifier); rank it below T4 |
+| `Arbitrary` from a `Schema` | [`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md) RV-2, `yo test --props` | Nothing to add: RV-2 generates from the type by reflection, and a written impl serves the types it does not know. No `derive(T, Arbitrary)` |
 | `Effect.partition`, `validate` *(names from memory)*: collect every failure | Rust S1, iterator adapters | `Iterator.partition` exists. `collect` into `Result(ArrayList(T), E)` (stop at the first `.Err`) is the missing adapter, and is Rust's |
 | Tracing ([tracing][e-tracing]) | `USER_DEFINED_IO_EXECUTORS` §3, the decorator row | A decorator `Io` already sees every operation and can time it with no change to the program: Yo's tracer for I/O. An application span is the value in the logging row |
 
@@ -1273,11 +1102,11 @@ FX5's steps 2 and 3, FX6's report and FX9 to FX12 wait for their triggers.
 | | Question | Recommendation |
 | --- | --- | --- |
 | **Q1** | FX1: does `derive(E, From(A, B))` list its sources, or convert from every single-field variant? | **Answered:** the sources are listed, in a written `impl`; no derive (VERDICTS-103). The blanket `AnyError` impl stands, in v0.2.89 |
-| **Q2** | FX2: is a retry policy an `Iterator(Item := Duration)`, with no `Schedule` type and no blocking `retry`? | Yes to both. The adapters are the algebra; the input-reading form is a `coro`, built on demand |
-| **Q3** | FX3: the name, and is it an amendment to rule 2? | `Instant.now_on(io)`. Not an amendment: rule 2 says which operations take `io`, this says which clock std reads when it holds one. Write the sentence into `yo-design.instructions.md` |
-| **Q4** | EX-3's virtual time: moved only by the test (Effect's `TestClock.adjust`), or also by itself when every task is parked on a timer (Tokio's paused clock, *from memory*)? | Both, auto-advance by default. Effect's manual model forces fork, adjust, join into every timed test. Auto-advance makes `io.await(sleep(d, io))` in a test take no time and need no ceremony; `sim.advance(d)` remains for a test that must observe an intermediate state |
+| **Q2** | FX2: is a retry policy an `Iterator(Item := Duration)`, with no `Schedule` type and no blocking `retry`? | **Answered 2027-01-01:** yes to both (COMPOSABLE_EFFECTS §3.10) |
+| **Q3** | FX3: the name, and is it an amendment to rule 2? | **Answered 2027-01-01:** `Instant.now_on(io)`, and no (USER_DEFINED_IO_EXECUTORS §11.1) |
+| **Q4** | EX-3's virtual time: moved only by the test, or also by itself when every task is parked on a timer? | **Answered 2027-01-01:** both, by itself by default (USER_DEFINED_IO_EXECUTORS §11.1) |
 | **Q5** | FX5: a serialized enum is internally tagged with a named field (`FromJson(tag : "kind")`), or externally tagged as serde's default? | Internally tagged; the field name is required at the derive and has no default; a unit-only enum is a string. One convention, visible at the type |
-| **Q6** | FX4: two functions over K1's scope, or a `limit` on the scope? | Functions. A limited scope must queue erased cold futures and say who starts them |
+| **Q6** | FX4: two functions over K1's scope, or a `limit` on the scope? | **Answered 2027-01-01:** functions (COMPOSABLE_EFFECTS §3.10) |
 | **Q7** | FX6: does `CAPABILITIES.md` state the ambient set, with `Thread(T).spawn` in it? | Yes, as a closed table, at E-5. Do not close the thread door alone; the report comes after 0.3 |
 | **Q8** | §1.1: per-task isolation of a `panic` stays out? | Yes. It needs unwinding. Say in `ERROR_HANDLING.md` that a panic ends the process and that a server is supervised from outside. Reopen with a server user who cannot accept that |
 | **Q9** | §1.4: should the coroutine eval include a two-layer protocol before Q6 (delegation) is decided? | Yes, one task. It is the only evidence that bears on Q6, and it costs one row |

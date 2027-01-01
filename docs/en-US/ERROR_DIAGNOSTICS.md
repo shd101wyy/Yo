@@ -131,7 +131,7 @@ not rewritten.
 
 `yo fix <path>... --generic-bounds` writes the bounds error E0634 asks for
 (below). Each site names its binder and, when one trait provides the use, the
-bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
+bound: `x + y` is `Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
 `x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
 a `where(...)` of its own on the `fn(...)` or `impl(...)` that declares the
 binder (after the last one there, else before the contract clauses of a
@@ -334,11 +334,10 @@ without a family render without a code.
 
 Codes are allocated in bands: E00xx–E02xx syntax, E03xx–E05xx name/scope/
 module resolution, E06xx–E08xx types and traits, E09xx–E10xx ownership and
-async, E11xx–E12xx comptime, E13xx internal errors, E15xx the CLI/build/
+async, E11xx–E12xx comptime, E13xx internal codegen, E15xx the CLI/build/
 dependency toolchain. Two of those bands name failures that have no source
-span. `E1301` is an internal compiler error — a compiler bug, to
-report rather than chase in your program; it names a function when the borrow
-checker has no verdict on its body. The E15xx family is what
+span. `E1301` is the internal-compiler-error wrapper — a compiler bug, to
+report rather than chase in your program. The E15xx family is what
 `yo install` / `yo add` / `yo update` raise — the fetch, manifest and lock
 failures an agent hits on a fresh clone:
 

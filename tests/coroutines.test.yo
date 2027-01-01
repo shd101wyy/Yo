@@ -1,5 +1,5 @@
 //! `coro` blocks (plans/backlog/COROUTINES.md, C-1): a coroutine is a value
-//! of its own type that implements `Coroutine(R)(Yield := Y, Return := T)`;
+//! of its own type that implements `Coroutine(R)(Yield :: Y, Return :: T)`;
 //! each `resume(arg)` runs its body to the next `yield` or its end, the
 //! first argument is the body's parameter and each later one the value of
 //! the `yield` that suspended.
@@ -10,7 +10,7 @@ import("std/fmt");
 { sleep } :: import("std/sys/timer");
 // --- the shapes of COROUTINES.md §1 -------------------------------------------
 /// The running mean of the values it is resumed with, until a negative one.
-running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     mut(sum) := i64(0);
     mut(n) := i64(0);
@@ -37,7 +37,7 @@ derive(HandshakeError, Eq(HandshakeError));
 Session :: struct(user : String);
 /// §1's handshake: a capture moved into the result, `return(v)` from the
 /// middle of the body.
-handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield :: String, Return :: Result(Session, HandshakeError))))(
   coro({ user }(greeting : String) => {
     cond(greeting.starts_with("220") => (), true => return(.Err(.BadGreeting)));
     hello := yield(`HELO ${user}`);
@@ -64,7 +64,7 @@ expect :: (fn(line : &String, code : &str) -> Result(unit, HandshakeError))(
   cond(line.starts_with(code) => .Ok(()), true => .Err(.Refused))
 );
 /// The handshake with `try` (C14): a failure leaves through `Return`.
-handshake_try :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+handshake_try :: (fn(user : String) -> Impl(Coroutine(String)(Yield :: String, Return :: Result(Session, HandshakeError))))(
   coro({ user }(greeting : String) => {
     try(expect(&greeting, "220"));
     hello := yield(`HELO ${user}`);
@@ -85,7 +85,7 @@ test("try in a coroutine body completes with the failure (C14)", {
 /// Counts the lines it is resumed with until `end`; a line that does not
 /// start with `2` ends it with the failure from inside the loop, with a local
 /// and the parameter's successor live.
-count_ok :: (fn() -> Impl(Coroutine(String)(Yield := i64, Return := Result(i64, HandshakeError))))(
+count_ok :: (fn() -> Impl(Coroutine(String)(Yield :: i64, Return :: Result(i64, HandshakeError))))(
   coro((first : String) => {
     mut(line) := first;
     mut(n) := i64(0);
@@ -118,7 +118,7 @@ test("a coroutine with no parameter is resumed with ()", {
 // --- the per-resume argument (C16) --------------------------------------------
 /// Resumed with a borrow of a list it pushes into; each resume lends its
 /// own list, bound afresh at each `yield`.
-fill :: (fn() -> Impl(Coroutine(&mut ArrayList(i64))(Yield := usize, Return := unit)))(
+fill :: (fn() -> Impl(Coroutine(&mut ArrayList(i64))(Yield :: usize, Return :: unit)))(
   coro((first : &mut ArrayList(i64)) => {
     first.push(i64(0));
     mut(n) := first.len();
@@ -147,7 +147,7 @@ test("each resume lends its own place", {
 World :: struct(tick : u64, load : i64);
 /// A controller resumed with `&World` each tick (§2's accepted form): each
 /// tick's world is read before the next `yield`.
-controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
+controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :: unit)))(
   coro({ limit }(first : &World) => {
     mut(over) := (first.load > limit);
     while(true, {
@@ -176,7 +176,7 @@ test("a borrowed argument bound afresh by each yield", {
 Sink :: struct(frames : ArrayList(ArrayList(u8)));
 Feed :: struct(input : &ArrayList(u8), out : &mut Sink);
 /// A frame decoder resumed with a struct of borrows: four bytes a frame.
-decoder :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
+decoder :: (fn() -> Impl(Coroutine(Feed)(Yield :: unit, Return :: unit)))(
   coro((first : Feed) => {
     mut(pending) := ArrayList(u8).new();
     mut(feed) := first;
@@ -205,7 +205,7 @@ test("a decoder resumed with a struct of borrows", {
   assert(sink.frames(usize(1))(usize(0)) == u8(5), "the second starts at 5");
 });
 /// An owned argument used after a `yield` is a local the frame owns.
-echo :: (fn() -> Impl(Coroutine(String)(Yield := usize, Return := usize)))(
+echo :: (fn() -> Impl(Coroutine(String)(Yield :: usize, Return :: usize)))(
   coro((first : String) => {
     yield(first.len());
     first.len()
@@ -227,7 +227,7 @@ impl(
     })
   )
 );
-holds_token :: (fn() -> Impl(Coroutine(unit)(Yield := i32, Return := i32)))(
+holds_token :: (fn() -> Impl(Coroutine(unit)(Yield :: i32, Return :: i32)))(
   coro(() => {
     t := CoroTok(id : i32(7));
     yield(t.id);
@@ -264,7 +264,7 @@ test("an unstarted coroutine drops nothing it did not make", {
   assert(d == i32(0), "no local was made");
 });
 /// An owned argument with a `Drop`, discarded by a `yield(e);` statement.
-takes_tokens :: (fn() -> Impl(Coroutine(CoroTok)(Yield := i32, Return := i32)))(
+takes_tokens :: (fn() -> Impl(Coroutine(CoroTok)(Yield :: i32, Return :: i32)))(
   coro((first : CoroTok) => {
     yield(first.id);
     yield(first.id + i32(1));
@@ -287,7 +287,7 @@ make_string :: (fn() -> String)(String.from("hello"));
 combine :: (fn(s : String, n : usize) -> usize)(s.len() + n);
 /// A temporary evaluated before a `yield` in the same call lives in the
 /// frame across it.
-measure :: (fn() -> Impl(Coroutine(usize)(Yield := unit, Return := usize)))(
+measure :: (fn() -> Impl(Coroutine(usize)(Yield :: unit, Return :: usize)))(
   coro((first : usize) => {
     combine(make_string(), yield(()))
   })
@@ -309,10 +309,10 @@ test("a coroutine moves between resumes", {
   mut(b) := Box.new(d);
   assert(_mean_step(b.*.resume(i64(6))) == i64(4), "and through a box");
 });
-drive :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(i64)(Yield := i64, Return := i64))) -> i64)(
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(i64)(Yield :: i64, Return :: i64))) -> i64)(
   _mean_step(c.resume(i64(4)))
 );
-drive_impl :: (fn(c : &mut Impl(Coroutine(i64)(Yield := i64, Return := i64))) -> i64)(_mean_step(c.resume(i64(4))));
+drive_impl :: (fn(c : &mut Impl(Coroutine(i64)(Yield :: i64, Return :: i64))) -> i64)(_mean_step(c.resume(i64(4))));
 test("a generic consumer resumes it", {
   mut(c) := running_mean();
   assert(drive(&mut c) == i64(4), "bound form");
@@ -320,7 +320,7 @@ test("a generic consumer resumes it", {
   assert(drive_impl(&mut d) == i64(4), "`Impl(Coroutine)` form");
 });
 /// A coroutine that owns and resumes another.
-twice :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := unit)))(
+twice :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: unit)))(
   coro((first : i64) => {
     mut(inner) := running_mean();
     mut(x) := first;
@@ -388,7 +388,7 @@ test("a borrowed argument lives for one resume (C16, E0942)", {
 });
 test("a borrowed argument does not leave the body (C2, E0923)", {
   comptime_expect_error({
-    (_c : Impl(Coroutine(&World)(Yield := &World, Return := unit))) = coro((first : &World) => {
+    (_c : Impl(Coroutine(&World)(Yield :: &World, Return :: unit))) = coro((first : &World) => {
       yield(first);
     });
   }, "the resume argument's origin");
@@ -433,7 +433,7 @@ test("a resume argument is never static (C16, O10, E0923)", {
   }, "static");
 });
 /// The next argument bound, then moved into the rotating binding.
-watch_rotating :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+watch_rotating :: (fn() -> Impl(Coroutine(&World)(Yield :: i64, Return :: unit)))(
   coro((first : &World) => {
     mut(world) := first;
     while(true, {
@@ -454,7 +454,7 @@ test("a borrowed argument bound, then re-pointed by move", {
 });
 Probe :: struct(world : &World, n : i64);
 /// Two answers bound in one scope, each read before the next `yield`.
-two_answers :: (fn() -> Impl(Coroutine(Probe)(Yield := bool, Return := i64)))(
+two_answers :: (fn() -> Impl(Coroutine(Probe)(Yield :: bool, Return :: i64)))(
   coro((first : Probe) => {
     a := first.n;
     f := yield(a > i64(0));
@@ -479,7 +479,7 @@ cv_mean :: (
     ensures(accepts(c, a => (a < i64(1000000)))),
     ensures(yields(c, (a, v) => (v >= i64(0)))),
     ensures(completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     mut(sum) := i64(0);
@@ -505,7 +505,7 @@ cv_exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -523,7 +523,7 @@ cv_fill :: (
   fn(
     ensures(accepts(c, buf => (buf.len() < usize(4096)))),
     ensures(yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
-  ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
+  ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield :: usize, Return :: unit)))
 )(
   coro((first : &mut ArrayList(u8)) => {
     first.push(u8(0));
@@ -552,7 +552,7 @@ cv_lengths :: (
     ensures(accepts(c, line => (line.len() < usize(80)))),
     ensures(yields(c, (line, v) => (v == old(line.len())))),
     ensures(completes(c, (line, n) => (n == old(line.len()))))
-  ) -> (c : Impl(Coroutine(String)(Yield := usize, Return := usize)))
+  ) -> (c : Impl(Coroutine(String)(Yield :: usize, Return :: usize)))
 )(
   coro((first : String) => {
     mut(line) := first;
@@ -573,7 +573,7 @@ cv_checked_handshake :: (
   fn(
     user : String,
     ensures(completes(c, (a, r) => match(&r, .Ok(_) => true, .Err(e) => (e.* == HandshakeError.Refused))))
-  ) -> (c : Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))
+  ) -> (c : Impl(Coroutine(String)(Yield :: String, Return :: Result(Session, HandshakeError))))
 )(
   coro({ user }(greeting : String) => {
     try(expect(&greeting, "220"));
@@ -596,7 +596,7 @@ cv_controller :: (
     limit : i64,
     ensures(accepts(c, w => (w.load >= i64(0)))),
     ensures(yields(c, (w, over) => (over == (w.load > limit))))
-  ) -> (c : Impl(Coroutine(&World)(Yield := bool, Return := unit)))
+  ) -> (c : Impl(Coroutine(&World)(Yield :: bool, Return :: unit)))
 )(
   coro({ limit }(first : &World) => {
     mut(world) := first;
@@ -612,7 +612,7 @@ cv_threshold :: (
     limit : i64,
     ensures(accepts(c, load => (load >= i64(0)))),
     ensures(yields(c, (load, over) => (over == (load > limit))))
-  ) -> (c : Impl(Coroutine(i64)(Yield := bool, Return := unit)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: bool, Return :: unit)))
 )(
   coro({ limit }(first : i64) => {
     mut(load) := first;
@@ -641,7 +641,7 @@ test("the checks of a coroutine's clauses add no frame field: it stays Send (CV-
 /// `yields` check runs, and the resume that enters there binds the `a` the
 /// next check reads.
 cv_gate :: (
-  fn(ensures(accepts(c, a => (a >= i64(0)))), ensures(yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, a => (a >= i64(0)))), ensures(yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit)))
 )(
   coro((first : i64) => {
     mut(x) := first;
@@ -663,7 +663,7 @@ test("a yield in an if condition is checked where it resumes (CV-1a)", {
 });
 /// A `_` binder names nothing: the predicate's wildcard patterns stay
 /// wildcards, whether the argument is `Copy` or owned.
-cv_some_copy :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(i64)(Yield := Option(i64), Return := unit))))(
+cv_some_copy :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(i64)(Yield :: Option(i64), Return :: unit))))(
   coro((first : i64) => {
     mut(n) := first;
     while(true, {
@@ -671,7 +671,7 @@ cv_some_copy :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None
     });
   })
 );
-cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(ArrayList(u8))(Yield := Option(usize), Return := unit))))(
+cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(ArrayList(u8))(Yield :: Option(usize), Return :: unit))))(
   coro((first : ArrayList(u8)) => {
     mut(n) := first.len();
     while(true, {
@@ -683,7 +683,7 @@ cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .Non
 /// A field read on a `&mut` argument, directly in `accepts` and inside
 /// `old(...)`, reads its referent as `w.load` does in the body.
 cv_load :: (
-  fn(ensures(accepts(c, w => (w.load >= i64(0)))), ensures(yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, w => (w.load >= i64(0)))), ensures(yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield :: i64, Return :: unit)))
 )(
   coro((first : &mut World) => {
     mut(l) := first.load;
@@ -708,7 +708,7 @@ test("a _ binder leaves the predicate's wildcards alone (CV-1a)", {
 });
 test("a per-step clause no check reaches, or that reads what it may not, is E0948 (CV-1a)", {
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, v => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(ensures(yields(c, v => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -719,7 +719,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "on a coroutine it binds 2");
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, f(a, v) => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(ensures(yields(c, f(a, v) => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -730,7 +730,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "binds plain names");
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, (v, v) => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(ensures(yields(c, (v, v) => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -741,7 +741,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "binds `v` twice");
   comptime_expect_error({
-    _f :: (fn(ensures(accepts(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32))))(
+    _f :: (fn(ensures(accepts(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item :: i32))))(
       gen(() => {
         yield(i32(1));
       })
@@ -749,7 +749,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _g := _f();
   }, "states a fact about a coroutine's resumes");
   comptime_expect_error({
-    _f :: (fn(ensures(completes(c, (line, n) => (n == line.len())))) -> (c : Impl(Coroutine(String)(Yield := unit, Return := usize))))(
+    _f :: (fn(ensures(completes(c, (line, n) => (n == line.len())))) -> (c : Impl(Coroutine(String)(Yield :: unit, Return :: usize))))(
       coro((first : String) => {
         first.len()
       })
@@ -757,7 +757,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "a clause can read only its state when the resume began");
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, (w, v) => (v == (w.load > i64(0)))))) -> (c : Impl(Coroutine(&mut World)(Yield := bool, Return := unit))))(
+    _f :: (fn(ensures(yields(c, (w, v) => (v == (w.load > i64(0)))))) -> (c : Impl(Coroutine(&mut World)(Yield :: bool, Return :: unit))))(
       coro((first : &mut World) => {
         mut(over) := (first.load > i64(0));
         while(true, {
@@ -769,7 +769,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "which a clause cannot state yet");
   comptime_expect_error({
-    _f :: (fn(ensures(accepts(c, a => (old(a) >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(ensures(accepts(c, a => (old(a) >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -780,7 +780,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "the clause is checked as the resume enters");
   comptime_expect_error({
-    _f :: (fn(limit : i64, ensures(yields(c, (a, v) => (v <= limit)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(limit : i64, ensures(yields(c, (a, v) => (v <= limit)))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -791,7 +791,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f(i64(1));
   }, "which the coroutine does not capture");
   comptime_expect_error({
-    _f :: (fn(limit : &mut i64, ensures(yields(c, (a, v) => (v <= limit.*)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(limit : &mut i64, ensures(yields(c, (a, v) => (v <= limit.*)))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro({ limit }(first : i64) => {
         mut(x) := first;
         while(true, {
@@ -803,7 +803,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f(&mut l);
   }, "a `&mut` parameter, outside `old(...)`");
   comptime_expect_error({
-    _f :: (fn(limit : i64, ensures(yields(c, (a, v) => (v <= old(a + limit))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(limit : i64, ensures(yields(c, (a, v) => (v <= old(a + limit))))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro({ limit }(first : i64) => {
         mut(x) := first;
         while(true, {
@@ -814,7 +814,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f(i64(1));
   }, "reads both `a`, the resume's argument, and `limit`");
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, (a, v) => (v >= i64(0))) && true)) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(ensures(yields(c, (a, v) => (v >= i64(0))) && true)) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -825,7 +825,7 @@ test("a per-step clause no check reaches, or that reads what it may not, is E094
     _c := _f();
   }, "is part of a larger expression");
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, (a, v) => forall(k : i64, (k < i64(0)) || (v >= k))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+    _f :: (fn(ensures(yields(c, (a, v) => forall(k : i64, (k < i64(0)) || (v >= k))))) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: unit))))(
       coro((first : i64) => {
         mut(x) := first;
         while(true, {
@@ -861,7 +861,7 @@ test("a clause on a hand-written coroutine is E0948 (CV-1a)", {
 // issues/fixed/2026-12-15-a-generic-coro-clause-reads-an-open-resume-type-directly.md
 test("an old(...) of the resume's argument holds a Copy value (CV-1a, E0948)", {
   comptime_expect_error({
-    _f :: (fn(ensures(yields(c, (a, v) => (v == old(a.clone()).len())))) -> (c : Impl(Coroutine(String)(Yield := usize, Return := unit))))(
+    _f :: (fn(ensures(yields(c, (a, v) => (v == old(a.clone()).len())))) -> (c : Impl(Coroutine(String)(Yield :: usize, Return :: unit))))(
       coro((first : String) => {
         mut(n) := first.len();
         while(true, {
@@ -875,7 +875,7 @@ test("an old(...) of the resume's argument holds a Copy value (CV-1a, E0948)", {
 });
 test("a generic coroutine reads an open argument type only inside old(...) (CV-1a, E0948)", {
   comptime_expect_error({
-    _f :: (fn(generic(T : Type), _k : &T, where(T <: Eq(T)), ensures(completes(c, (a, r) => (a == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T))))(
+    _f :: (fn(generic(T : Type), _k : &T, where(T <: Eq(T)), ensures(completes(c, (a, r) => (a == a)))) -> (c : Impl(Coroutine(T)(Yield :: unit, Return :: T))))(
       coro((first : T) => {
         x := yield(());
         drop(x);
@@ -888,7 +888,7 @@ test("a generic coroutine reads an open argument type only inside old(...) (CV-1
 });
 /// Under `T <: Copy` the argument is read directly, as at a concrete `Copy` type.
 cv_last_equals :: (
-  fn(generic(T : Type), _k : &T, where(T <: Copy), where(T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T)))
+  fn(generic(T : Type), _k : &T, where(T <: Copy), where(T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield :: unit, Return :: T)))
 )(
   coro((first : T) => {
     mut(last) := first;
@@ -933,7 +933,7 @@ test("a resume argument with drop glue is live until its drop (C16, E0942)", {
 });
 /// The argument dropped before the first `yield`, and each later one
 /// dropped where it resumes.
-watch_and_drop :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+watch_and_drop :: (fn() -> Impl(Coroutine(Watcher)(Yield :: i64, Return :: unit)))(
   coro((first : Watcher) => {
     h := first;
     drop(h);
@@ -1003,7 +1003,7 @@ test("a borrowed argument a yield returns lives for one resume (C16, E0942)", {
 });
 /// Each argument bound afresh in one scope, read before the next `yield`
 /// (VERDICTS-117's `coro-arg-two-fresh-in-one-scope` at `&World`).
-two_fresh :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+two_fresh :: (fn() -> Impl(Coroutine(&World)(Yield :: i64, Return :: i64)))(
   coro((first : &World) => {
     a := first.load;
     w1 := yield(a);
@@ -1025,7 +1025,7 @@ test("two arguments bound afresh in one scope", {
 });
 /// `w := yield(v); world = w;` in straight-line code (VERDICTS-117's
 /// `coro-arg-fresh-then-repoint`), and `w := yield(v)` at `&mut World`.
-repointed :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+repointed :: (fn() -> Impl(Coroutine(&World)(Yield :: i64, Return :: unit)))(
   coro((first : &World) => {
     mut(world) := first;
     w := yield(world.load);
@@ -1033,7 +1033,7 @@ repointed :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
     yield(world.load);
   })
 );
-bumper :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))(
+bumper :: (fn() -> Impl(Coroutine(&mut World)(Yield :: i64, Return :: unit)))(
   coro((first : &mut World) => {
     first.load = (first.load + i64(1));
     w := yield(first.load);
@@ -1062,7 +1062,7 @@ test("a fresh argument re-points a binding, and a fresh `&mut` argument is writt
 /// A recursive coroutine resumed in a nested block that holds no `yield`, so
 /// its frame keeps no field of its own type: its step calls its own
 /// `resume` (review F3: gcc rejected the `always_inline` cycle at -O0).
-depth_coro :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+depth_coro :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     (mut(below) : i64) = i64(0);
     if(n > i64(0), {
@@ -1075,7 +1075,7 @@ depth_coro :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 );
 /// The same recursion through E0944's repair, a boxed recursive call, resumed
 /// as the coroutine is through `Box(C) <: Coroutine(R)` (C-2).
-boxed_depth :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+boxed_depth :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     cond(
       (n <= i64(0)) => {
@@ -1184,7 +1184,7 @@ test("a reference a projection call returns from the argument lives for one resu
 /// Both operands read.
 combine_ref :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);
 /// A projection call's result read before the next `yield`.
-load_reader :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+load_reader :: (fn() -> Impl(Coroutine(&World)(Yield :: i64, Return :: i64)))(
   coro((first : &World) => {
     r := first.load_ref();
     w := yield(r.*);
@@ -1206,7 +1206,7 @@ add_copy :: (fn(a : i64, b : i64) -> i64)(a + b);
 /// A projection call read as its place's value is a copy (decision 24): it
 /// may be bound by value, yielded as a value and passed by value before a
 /// `yield` in a later argument.
-load_copier :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+load_copier :: (fn() -> Impl(Coroutine(&World)(Yield :: i64, Return :: i64)))(
   coro((first : &World) => {
     (n : i64) = first.load_ref();
     w := yield(first.load_ref());
@@ -1227,20 +1227,20 @@ test("a projection call read as a value is a copy that may cross a yield", {
 });
 /// A copy evaluated before a `yield` in a later operand: a field, a method
 /// call, a projection call; the body's value and a binding's.
-field_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+field_operand :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     w := World(tick : u64(0), load : first);
     add_copy(w.load, yield(i64(0)))
   })
 );
-call_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+call_operand :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     w := World(tick : u64(0), load : first);
     m := add_copy(w.load_val(), yield(i64(0)));
     m
   })
 );
-projection_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+projection_operand :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     w := World(tick : u64(0), load : first);
     add_copy(w.load_ref(), yield(i64(0)))
@@ -1285,7 +1285,7 @@ test("a binding a consuming match owns is dropped at its arm's end (C16, E0942)"
   }, "is live across this `yield`");
 });
 /// A consuming `match` whose arm drops its binding before the `yield`.
-watch_some :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield := i64, Return := unit)))(
+watch_some :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield :: i64, Return :: unit)))(
   coro((first : Option(Watcher)) => {
     match(
       first,
@@ -1300,7 +1300,7 @@ watch_some :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield := i64, Return := u
 );
 /// The argument dropped in an arm that then returns; the other path drops
 /// it at the body's end.
-watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher)(Yield :: i64, Return :: unit)))(
   coro({ done }(first : Watcher) => {
     cond(
       done => {
@@ -1315,7 +1315,7 @@ watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher)(Yield := i64, Return :
 );
 /// A `yield` written as a statement in each arm drops its argument where it
 /// resumes (C9).
-watch_arms :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+watch_arms :: (fn() -> Impl(Coroutine(Watcher)(Yield :: i64, Return :: unit)))(
   coro((first : Watcher) => {
     drop(first);
     k := i64(1);
@@ -1373,7 +1373,7 @@ test("a match binding, an arm's move before a return, and a yield statement in a
 });
 // A fat reference captured by a coroutine is stored as the pair it is
 // (issues/fixed/2026-12-15-a-gen-body-that-captures-a-str-reference-emits-invalid-c.md).
-_coro_prefix_len :: (fn(prefix : &str) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+_coro_prefix_len :: (fn(prefix : &str) -> Impl(Coroutine(usize)(Yield :: usize, Return :: usize)))(
   coro({ prefix }(first : usize) => {
     mut(x) := first;
     while(x > usize(0), {
@@ -1396,7 +1396,7 @@ test("a coroutine captures a &str parameter as the fat reference", {
 LhNeed :: enum(Line);
 LhMessage :: struct(header : String, body : ArrayList(String));
 /// Asks for lines until it has `lines` of them after its first.
-lh_read_message :: (fn(lines : usize) -> Impl(Coroutine(String)(Yield := LhNeed, Return := LhMessage)))(
+lh_read_message :: (fn(lines : usize) -> Impl(Coroutine(String)(Yield :: LhNeed, Return :: LhMessage)))(
   coro({ lines }(first : String) => {
     mut(body) := ArrayList(String).new();
     while(body.len() < lines, {
@@ -1437,7 +1437,7 @@ test("the resuming tier: the handler answers in a loop", {
   assert(lh_receive(&input, usize(5)).is_none(), "the input ran out with the coroutine suspended");
 });
 /// Keeps every line it is answered with, and a `CoroTok`, until it is dropped.
-lh_collect :: (fn() -> Impl(Coroutine(String)(Yield := LhNeed, Return := usize)))(
+lh_collect :: (fn() -> Impl(Coroutine(String)(Yield :: LhNeed, Return :: usize)))(
   coro((first : String) => {
     t := CoroTok(id : i32(1));
     mut(seen) := ArrayList(String).new();
@@ -1473,7 +1473,7 @@ test("the resuming tier: the handler finishes early, and the body's owned locals
   assert(r == i32(3), "the handler's own value");
   assert(d == i32(1), "the suspended body's token is dropped once, with its lines");
 });
-lh_greet :: (fn() -> Impl(Coroutine(String)(Yield := LhNeed, Return := String)))(
+lh_greet :: (fn() -> Impl(Coroutine(String)(Yield :: LhNeed, Return :: String)))(
   coro((greeting : String) => {
     name := yield(.Line);
     `${greeting}, ${name}`
@@ -1485,7 +1485,7 @@ lh_answer :: (
     generic(C : Type),
     parked : &mut Option(C),
     name : String,
-    where(C <: Coroutine(String)(Yield := LhNeed, Return := String))
+    where(C <: Coroutine(String)(Yield :: LhNeed, Return :: String))
   ) -> Option(String)
 )(
   match(
@@ -1615,7 +1615,7 @@ impl(
   )
 );
 /// A consumer of the erased form lent `&mut`.
-_resume_dyn :: (fn(c : &mut Dyn(Coroutine(i64)(Yield := i64, Return := i64)), arg : i64) -> i64)(_mean_step(c.resume(arg)));
+_resume_dyn :: (fn(c : &mut Dyn(Coroutine(i64)(Yield :: i64, Return :: i64)), arg : i64) -> i64)(_mean_step(c.resume(arg)));
 test("a box of a coroutine is a coroutine", {
   mut(b) := Box.new(running_mean());
   assert(_mean_step(b.resume(i64(10))) == i64(10), "resumed through the box");
@@ -1625,7 +1625,7 @@ test("a box of a coroutine is a coroutine", {
   assert(_mean_step(h.resume(i64(6))) == i64(6), "a box of a hand-written coroutine");
 });
 test("Box(Dyn(Coroutine(R)(...))) holds two coroutine types at one slot", {
-  mut(ds) := ArrayList(Box(Dyn(Coroutine(i64)(Yield := i64, Return := i64)))).new();
+  mut(ds) := ArrayList(Box(Dyn(Coroutine(i64)(Yield :: i64, Return :: i64)))).new();
   ds.push(dyn(Box.new(running_mean())));
   ds.push(dyn(Box.new(HandMean(done : false, sum : i64(0), n : i64(0)))));
   mut(total) := i64(0);
@@ -1647,7 +1647,7 @@ test("a Dyn(Coroutine(R)) that binds no Yield and no Return cannot resume (E0614
     _f := (fn(c : &mut Dyn(Coroutine(i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
   }, "(Dyn(Coroutine(i64))): its signature names the associated types Yield and Return, which the Dyn does not bind");
   comptime_expect_error({
-    _g := (fn(c : &mut Dyn(Coroutine(i64)(Yield := i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
+    _g := (fn(c : &mut Dyn(Coroutine(i64)(Yield :: i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
   }, "names the associated type Return, which the Dyn does not bind");
 });
 // --- found by the v0.2.90 wire lane (COROUTINES C-4) ------------------------
@@ -1658,7 +1658,7 @@ test("a Dyn(Coroutine(R)) that binds no Yield and no Return cannot resume (E0614
 // (issues/fixed/2026-12-16-a-coro-whose-resume-type-is-a-slice-reference-emits-invalid-c.md);
 // the re-point stores the pair
 // (issues/fixed/2026-12-16-an-unsized-reference-binding-cannot-be-re-pointed.md).
-_coro_slice_total :: (fn() -> Impl(Coroutine(&[u8])(Yield := usize, Return := usize)))(
+_coro_slice_total :: (fn() -> Impl(Coroutine(&[u8])(Yield :: usize, Return :: usize)))(
   coro((first : &[u8]) => {
     mut(total) := first.len();
     mut(chunk) := yield(total);
@@ -1672,7 +1672,7 @@ _coro_slice_total :: (fn() -> Impl(Coroutine(&[u8])(Yield := usize, Return := us
 _str_lens :: (fn(a : &str, b : &str) -> usize)(a.len() + b.len());
 /// A captured `&str` before a `yield` in a later operand is held across it as
 /// its fat pair.
-_coro_str_total :: (fn(prefix : &str) -> Impl(Coroutine(&str)(Yield := usize, Return := usize)))(
+_coro_str_total :: (fn(prefix : &str) -> Impl(Coroutine(&str)(Yield :: usize, Return :: usize)))(
   coro({ prefix }(first : &str) => {
     mut(total) := first.len();
     s := yield(total);
@@ -1708,7 +1708,7 @@ _take_bytes :: (fn(data : &mut ArrayList(u8), bytes : &ArrayList(u8)) -> usize)(
   });
   bytes.len()
 });
-_coro_collect :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return := usize)))(
+_coro_collect :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield :: usize, Return :: usize)))(
   coro((first : &ArrayList(u8)) => {
     mut(data) := ArrayList(u8).new();
     mut(n) := _take_bytes(&mut data, first);
@@ -1746,7 +1746,7 @@ test("a local lent `&mut` beside a borrowed resume argument", {
 // to that block's end, not the body's: each alone made `a := yield(())` in
 // one loop live across a later loop's `yield`
 // (issues/fixed/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md).
-_coro_count_to_four :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := usize)))(
+_coro_count_to_four :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield :: unit, Return :: usize)))(
   coro((first : &ArrayList(u8)) => {
     mut(n) := first.len();
     while(n < usize(2), {
@@ -1767,7 +1767,7 @@ _coro_count_to_four :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Re
   })
 );
 /// The binding's own block holds a `yield` and then a `return`.
-_coro_count_in_one_loop :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return := usize)))(
+_coro_count_in_one_loop :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield :: usize, Return :: usize)))(
   coro((first : &ArrayList(u8)) => {
     mut(n) := first.len();
     while(true, {
@@ -1786,7 +1786,7 @@ _coro_count_in_one_loop :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usiz
 );
 /// A value with drop glue that carries the argument's origin, dropped at
 /// the end of the first loop's body.
-_coro_watch_then_count :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+_coro_watch_then_count :: (fn() -> Impl(Coroutine(&World)(Yield :: i64, Return :: i64)))(
   coro((first : &World) => {
     mut(n) := first.load;
     while(n < i64(2), {
@@ -1851,7 +1851,7 @@ test("a resume binding in a loop is in scope to its loop body's end", {
 // (issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md).
 _UncalledWorld :: struct(load : i64);
 _UncalledWatcher :: struct(w : &_UncalledWorld);
-_uncalled_watch :: (fn() -> Impl(Coroutine(_UncalledWatcher)(Yield := i64, Return := unit)))(
+_uncalled_watch :: (fn() -> Impl(Coroutine(_UncalledWatcher)(Yield :: i64, Return :: unit)))(
   coro((first : _UncalledWatcher) => {
     ()
   })
@@ -1866,7 +1866,7 @@ test("an uncalled coroutine's resume type is declared after the types its fields
 // reads after the resume named the frame fields, which stayed zero
 // (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
 CoroDestrPair :: struct(a : i64, b : bool);
-_coro_destr :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+_coro_destr :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     page := CoroDestrPair(a : first, b : true);
     { a, b } := page;
@@ -1887,12 +1887,12 @@ test("a shorthand record destructure in a coro body is read after the yield", {
 UncalledWorld :: struct(load : i64);
 UncalledWatcher :: struct(w : &UncalledWorld);
 UncalledHolder :: struct(w : UncalledWorld);
-_uncalled_watch_ref :: (fn() -> Impl(Coroutine(UncalledWatcher)(Yield := i64, Return := unit)))(
+_uncalled_watch_ref :: (fn() -> Impl(Coroutine(UncalledWatcher)(Yield :: i64, Return :: unit)))(
   coro((first : UncalledWatcher) => {
     ()
   })
 );
-_uncalled_hold :: (fn() -> Impl(Coroutine(UncalledHolder)(Yield := i64, Return := unit)))(
+_uncalled_hold :: (fn() -> Impl(Coroutine(UncalledHolder)(Yield :: i64, Return :: unit)))(
   coro((first : UncalledHolder) => {
     ()
   })
@@ -1906,8 +1906,8 @@ test("a coroutine nothing calls declares its resume type after the types its fie
 // (issues/fixed/2026-12-23-a-coroutine-returned-by-a-trait-default-cannot-be-resumed.md).
 _CoroDefault :: trait(
   tag : (fn(self : &Self) -> i32),
-  (m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))) ?=
-    (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+  (m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield :: i32, Return :: i32))))) ?=
+    (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield :: i32, Return :: i32))))(
       coro({ d }(a : i32) => {
         b := yield(d);
         b
@@ -1917,7 +1917,7 @@ _CoroDefault :: trait(
 _CoroDefaulted :: struct(a : i32);
 impl(_CoroDefaulted, _CoroDefault(tag : (fn(self : &Self) -> i32)(self.a)));
 _CoroBoxed :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
-_CoroMember :: trait(m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))));
+_CoroMember :: trait(m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield :: i32, Return :: i32)))));
 impl(
   generic(U : Type),
   _CoroBoxed(U),
@@ -1966,7 +1966,7 @@ test("a resumed reference is a payload and a field where the `yield` stands", {
 });
 // The frame's state holds the number of every `yield`, not of the deepest arm
 // (issues/fixed/2026-12-30-a-generator-or-coroutine-with-128-yields-in-arms-loses-its-state.md).
-_coro_many_arms :: (fn(k : i32) -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
+_coro_many_arms :: (fn(k : i32) -> Impl(Coroutine(i32)(Yield :: i32, Return :: i32)))(
   coro({ k }(first : i32) => {
     cond(
       (k == i32(0)) => {

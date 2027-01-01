@@ -37,6 +37,25 @@ compiler's roots:
 
 So the warning is right for users and does not replace the script for the compiler's own code, whose roots are known.
 
+## The sweep's trees
+
+The tree's own unused names are removed by `yo fix --unused-imports`, once.
+Counts of 2027-01-01.
+
+| Tree | Names | In or out, and why |
+| --- | --- | --- |
+| `std/` | 46 | in: shipped, and `yo check ./std` reports them |
+| `src/` | 125 | in: the compiler's own |
+| `tests/` without `tests/cli-cases/` | 607 | in: compiled by the gates |
+| `scripts/bench/`, `scripts/build-site.yo`, `scripts/kernel-trial/` | 4 | in: programs the repository runs |
+| `build.yo` | 0 | in: nothing to do |
+| `scripts/eval/` | 25 | out: the heads and references of the model trials, whose text is what is measured; a head imports what a solution may use |
+| `scripts/test7/` | 110 | out: a respelled audit corpus, a record |
+| `issues/repros/` | 99 | out: records, not rewritten |
+| `tests/cli-cases/` | 56 | out: inputs of goldens, some of which test the warning |
+| `yo init` templates (`src/init.yo`) | 0 | out: every imported name is used |
+| code blocks in `docs/`, `pack/`, `plans/` | not counted | out: Markdown, which `yo fix` does not read; an example imports what it explains |
+
 ## Not chosen
 
 - No warning, and the script for `src/` alone: it helps no user.

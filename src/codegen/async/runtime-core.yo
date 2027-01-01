@@ -1308,6 +1308,11 @@ static bool __yo_async_io_cancel(void* p) {
     return false;
   }
   __yo_io_future_t* f = (__yo_io_future_t*)p;
+  // The one awaiter is being aborted, whatever this answers: it will not read
+  // the result (__yo_io_op_slot_free).
+  if (atomic_load(&f->continuation_fn) != __yo_waiters_dispatch) {
+    f->abandoned = true;
+  }
   if (atomic_load(&f->state) != 0) {
     return false;  // already terminal: the completion path owns the wake
   }
@@ -1712,6 +1717,12 @@ static inline void* __yo_scoped_slot_place(void* slot, size_t size, size_t align
 // pending operation keeps the operation, and so the block, alive.
 static void __yo_io_op_slot_free(void* ctx, void* raw, size_t size, size_t align) {
   size_t span = align > __YO_RC_CELL_PREFIX_SIZE ? align : __YO_RC_CELL_PREFIX_SIZE;
+  // An open whose awaiter was aborted before it read the result: the
+  // descriptor belongs to nobody, and this is the operation's last reference.
+  __yo_io_future_t* op = (__yo_io_future_t*)((char*)raw + span);
+  if (op->abandoned && op->discard_result && atomic_load(&op->state) == -1 && op->result >= 0) {
+    op->discard_result(op->result);
+  }
   __yo_scoped_slot_empty((char*)raw + span, span, size - span);
   __yo_decr_rc(ctx);
 }

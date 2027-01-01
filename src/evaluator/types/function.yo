@@ -106,7 +106,7 @@
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ requires_condition, reject_literal_message } :: import("../clause-message.yo");
+{ requires_condition, reject_literal_message, second_item_error } :: import("../clause-message.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Token, TokenKind, empty_token_text, TokenData } :: import("../../token.yo");
@@ -3609,7 +3609,7 @@ evaluate_function_parameter :: (
 });
 /// The E0602 text for a concrete type that fails a where-clause bound. When
 /// the type does implement the trait but an associated-type binding differs
-/// (`where(I <: Iterator(Item := i32))` given a `String` iterator), say which
+/// (`where(I <: Iterator(Item :: i32))` given a `String` iterator), say which
 /// one: "does not implement required trait Iterator" alone read as a false
 /// statement about a type that plainly implements it
 /// (plans/archive/ASSOC_TYPE_BINDING_IN_FREE_FN_WHERE.md, option 3).
@@ -4945,6 +4945,7 @@ evaluate_function_parameters :: (
       });
       seen_ensures = true;
       try(reject_literal_message(&e_args, usize(1), &String.from(BF_ENSURES)));
+      match(e_args.get(usize(1)), .Some(second) => return(.Err(second_item_error(second, BF_ENSURES, "condition"))), .None => ());
       for(&e_args, e_arg => ensures_exprs.push(e_arg.clone()));
       continue;
     });
@@ -5167,7 +5168,7 @@ evaluate_function_parameters :: (
           )
         );
       });
-      try(check_where_clause_form(&where_param, false));
+      try(check_where_clause_form(&where_param));
       (wai : usize) = usize(0);
       while(wai < where_args.len(), wai = (wai + usize(1)), {
         match(where_args.get(wai).cloned(), .Some(we) => where_clause_exprs.push(we), .None => ());
@@ -6405,7 +6406,7 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
         });
       },
       // An associated-type binding of an opaque result's bound,
-      // `Impl(Iterator(Item := T))`: a generic function's result names its
+      // `Impl(Iterator(Item :: T))`: a generic function's result names its
       // binder there, and a caller's `next()` reads `Item` from the bound
       // (issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md).
       Rc(.TraitT({ assoc_constraint_types : at_tys })) => {
@@ -6484,8 +6485,8 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
   acc
 });
 /// `t` with `ns` applied to its associated-type bindings when it is a trait
-/// (`Iterator(Item := T)`): `substitute` walks a trait's member types and
-/// keeps its bindings as they are, so a bound's `Item := T` kept the
+/// (`Iterator(Item :: T)`): `substitute` walks a trait's member types and
+/// keeps its bindings as they are, so a bound's `Item :: T` kept the
 /// declaring function's binder.
 _substitute_assoc_bindings :: (fn(ns : &mut Substitution, t : &TypeValue) -> TypeValue)(
   match(

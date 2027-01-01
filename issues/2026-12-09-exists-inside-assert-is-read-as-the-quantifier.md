@@ -53,7 +53,16 @@ Two dispatch decisions compose:
    predicate. The quantifier then rejects `"/tmp"` as a binder.
 
 A `test(...)` body run by `yo test` is not an entry file of that registration, which is why
-`tests/internal/fetch.test.yo:482` (`assert(!io.await(exists(…), io)), …)`) passes.
+`tests/internal/fetch.test.yo` (`assert(!io.await(exists(…), io)), …)`) passes. `yo check --test-bodies` of the
+same line is E0610.
+
+Seen again on 2027-01-01 with v0.2.98 and a compiler of the v0.2.99 batch. The order of modules or definitions has
+no part in it. What decides is the name `exists` and the place in an `assert`: the same call is accepted in `if(!…)`,
+in a template and in `b := !…`, and `assert(!io.await(ex2(…)), …)` is accepted with `ex2 :: exists;`.
+`assert(… == false, …)` and `assert(true && !…, …)` are refused as the plain forms are.
+
+**Workarounds** (both compiled and run): `found := io.await(exists(…, io));` and `assert(!found, …)`; or another name
+for the import, `ex2 :: exists;`.
 
 ## Fix direction
 

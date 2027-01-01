@@ -10,7 +10,7 @@
 { assert, panic } :: import("std/assert");
 { FuncId } :: import("../../src/func-id.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice, t_binder_slot } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_with_resolution, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
+{ t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_with_resolution, t_dyn_simple, t_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
@@ -1162,12 +1162,17 @@ test("§4.6 a signature the body does not complete is an error", {
   f2 := _direct(&mut b2, &sig, _one(&t_i32()));
   _call(&mut b2, u2, f2, &_l2(x2, x2));
   _same(_facts_of(b2), "s0: 2 operands for 1 parameters", "one operand too many");
-  mut(b3) := _new(&t_unit());
-  x3 := _local(&mut b3, &_ref_ty(&t_i32()));
-  u3 := _local(&mut b3, &t_unit());
-  f3 := _direct(&mut b3, &_func("", "a", "", _one(&_ref_in(&t_i32(), "q")), &t_unit()), _none());
-  _call(&mut b3, u3, f3, &_l1(x3));
-  _same(_facts_of(b3), "s0: the origin q is not in scope", "an origin nobody declares");
+});
+// `f := View(i32, a).get`: the type of `f` names the local `a`, which the body of `f` knows
+// nothing of.
+test("§4.6 an origin that a signature names and does not declare is one origin of the call", {
+  q := _ref_in(&t_i32(), "q");
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &_func("", "v", "", _one(&q), &q), _none());
+  _call(&mut b, y, f, &_l1(x));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> _2.0\n", "the result holds what the argument holds");
 });
 // ---------------------------------------------------------------------------
 // `suspend`, `opaque`

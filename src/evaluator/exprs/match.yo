@@ -53,7 +53,7 @@
   scope_release_note_binding,
   ExprInfo
 } :: import("../../expr-info.yo");
-{ expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
+{ expr_info_index_trait_ptr_type, expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
 { Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut, variable_value_type, CompileTimeWritesMark, compile_time_writes_mark, compile_time_writes_begin, compile_time_writes_undo } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_desugar_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
@@ -483,17 +483,18 @@ _scrutinee_root_variable :: (fn(scr : &AstExpr, env : &Environment) -> Option(Va
   )
 });
 /// The scrutinee is a projection of a variable: a field chain (`x.f`), a
-/// dereference (`p.*`) or an index (`xs(i)`) rooted at one. A call on a
-/// value (`make()`, `x.get()`) is a temporary.
-_scrutinee_is_projection :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
+/// dereference (`p.*`) or an index (`xs(i)`) rooted at one. The result of a
+/// call (`make()`, `x.get()`, a local closure's `g(i)`) is a temporary. `info`
+/// is the evaluated scrutinee's: an index has an element's place in it.
+_scrutinee_is_projection :: (fn(scr : &AstExpr, info : &ExprInfo, env : &Environment) -> bool)(
   cond(
     // A `.` access rooted at a runtime variable (`Type.Variant` is a value).
     ast_expr_is_fn_call_of(scr, BF_DOT, Option(usize).Some(usize(2))) => match(_scrutinee_root_variable(scr, env), .Some(rv) => !rv.*.is_compile_time_only(), .None => false),
     true => match(
       scr,
-      // `xs(i)`: a call whose callee is a runtime variable, not a function.
+      // `xs(i)`: a runtime variable is indexed, not called.
       Rc(.FnCall(_, callee, _, _, _)) => (
-        ast_expr_is_atom(&callee.*) && match(
+        expr_info_index_trait_ptr_type(info).is_some() && ast_expr_is_atom(&callee.*) && match(
           find_variable_in_env(env, ast_expr_token(&callee.*).*.value.*.clone()),
           .Some(cv) => !cv.*.is_compile_time_only(),
           .None => false
@@ -709,7 +710,7 @@ _decide_match_mode :: (
     );
     return(.Ok(MATCH_MODE_CONSUME));
   });
-  if(_scrutinee_is_projection(&scr, env), {
+  if(_scrutinee_is_projection(&scr, info, env), {
     why := cond(
       ast_expr_is_fn_call_of(&scr, BF_DOT, Option(usize).Some(usize(2))) => String.from("it is a part of another value (a field or a dereference), and moving it out would leave that value partly moved (Yo has no partial moves)."),
       true => String.from("it is an element of a collection, which still owns it.")
@@ -834,7 +835,7 @@ decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info 
     );
     return(.Ok(true));
   });
-  if(_scrutinee_is_projection(src, env), {
+  if(_scrutinee_is_projection(src, info, env), {
     why := cond(
       ast_expr_is_fn_call_of(src, BF_DOT, Option(usize).Some(usize(2))) => String.from("it is a part of another value (a field or a dereference), and moving it out would leave that value partly moved (Yo has no partial moves)."),
       true => String.from("it is an element of a collection, which still owns it.")

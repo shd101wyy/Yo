@@ -1465,7 +1465,7 @@ _marked :: (fn(f : &_Frame, origin : &TypeValue, ensures(!is_static_origin(origi
 /// that has none is then not that argument's: the definition elides it. An
 /// argument with an origin that no field marks says nothing: the instance may be
 /// the one of a type variable, filled in later, whose origins have no mark.
-_mark_told :: (fn(f : &mut _Frame, slots : &ArrayList(ArrayList(ArrayList(_Slot))), ensures(f.told.len() == f.args.len(), f.args.len() == old(f.args.len()))) -> unit)({
+_mark_told :: (fn(f : &mut _Frame, slots : &ArrayList(ArrayList(ArrayList(_Slot))), ensures(f.told.len() == f.args.len()), ensures(f.args.len() == old(f.args.len()))) -> unit)({
   mut(marks) := ArrayList(String).new();
   for(slots, fields => for(fields, field => for(field, s => match(origin_argument_mark(&s.own.origin), .Some(mark) => marks.push(mark), .None => ()))));
   f.told.clear();
@@ -2458,7 +2458,7 @@ written_by :: (
 });
 /// Every variable of the signature with the slots `slots`: those that stand in a
 /// slot, and those that only a bound of another one writes, as the `A` of `fold`
-/// does (`where(Self <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) ->
+/// does (`where(Self <: Iterator(Item :: A), F <: (FnMut(acc : Acc, item : A) ->
 /// Acc))`).
 variables_of_signature :: (fn(slots : &ArrayList(TypeValue), ensures(match(&r, .Ok(met) => (!slots.is_empty() || met.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(TypeValue), ShapeError)))({
   mut(met) := try(variables_in(slots));
@@ -2613,7 +2613,7 @@ derive(BoundFlow, Clone, Eq(BoundFlow));
 ///   function was given. Where a member takes the associated type (`put(self : &mut
 ///   Self, v : Self.Item)`), the bounded one takes what it has (`taken_associated`).
 /// - A variable that no slot has passes on what flows into it (`_flow_through`):
-///   what `I` holds goes into the `B` of `where(I <: Iterator(Item := A), F <:
+///   what `I` holds goes into the `B` of `where(I <: Iterator(Item :: A), F <:
 ///   (FnMut(a : A) -> B))`.
 /// - A variable that a member of the trait hands out takes what the member was
 ///   given also where the signature gives it back by value: `fn(s : &S, t : &T) ->
@@ -2694,7 +2694,7 @@ bound_flows :: (
   .Ok(flows)
 });
 /// Enter what the flows into and out of a variable that no slot has are together:
-/// `fn(s : &mut S, it : I, where(I <: Iterator(Item := A), S <: Sink(A)))` puts an
+/// `fn(s : &mut S, it : I, where(I <: Iterator(Item :: A), S <: Sink(A)))` puts an
 /// `A` out of `it` into `s`, and no parameter has a position of `A`.
 _flow_through :: (
   fn(slots : &ArrayList(TypeValue), met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), flows : &mut ArrayList(BoundFlow), ensures(flows.len() >= old(flows.len()))) -> Result(unit, ShapeError)
@@ -2824,7 +2824,7 @@ _calls_by_bound :: (
         (v : usize) = usize(0);
         while(v < named.len(), v = (v + usize(1)), {
           _bind_as_named(&named(v), met, bindings);
-          // One that no slot has, as the `A` of `where(I <: Iterator(Item := A),
+          // One that no slot has, as the `A` of `where(I <: Iterator(Item :: A),
           // F <: (FnMut(item : A) -> B))` in a method of `IterMap(I, B, F)`: the
           // function given for `F` says what it is.
           match(
@@ -2928,7 +2928,7 @@ one_with :: (fn(v : &TypeValue, met : &ArrayList(TypeValue), bindings : &ArrayLi
   .None
 });
 /// What the bound `bound` says the associated types are that a member of its trait
-/// takes: `R` for `S <: Bag(Item := R)` where `put` has a parameter `v : Self.Item`. A
+/// takes: `R` for `S <: Bag(Item :: R)` where `put` has a parameter `v : Self.Item`. A
 /// function that a member takes gives it what its result has.
 taken_associated :: (
   fn(
@@ -3178,7 +3178,7 @@ said_of :: (fn(said : &ArrayList(AssociatedOrigin), v : &VariableSlot, ensures(f
 });
 /// What each position of an associated type holds, for the bounds of a signature
 /// with the slots `slots` at a call that binds its variables as `bindings` says.
-/// With `I <: Iterator(Item := A)` and `I` an `ArrayListIter(Tok(q), p)`, whose
+/// With `I <: Iterator(Item :: A)` and `I` an `ArrayListIter(Tok(q), p)`, whose
 /// impl writes `Item : &(T, p)`, the item's own reference holds what `I` has at
 /// `p`, and what is in its `Tok` what `I` has there: the loan of the list is not
 /// in the token. A function has an `A` only out of the `I` it was given, and
@@ -3290,7 +3290,7 @@ _said_by :: (
   own := TypeView(ty : pattern, bindings : bound.clone());
   gives := TypeView(ty : written, bindings : bound.clone());
   // What the impl's own bounds say: the `A` of `impl(generic(I, A), where(I <:
-  // Iterator(Item := A)), IterEnumerate(I), …)`.
+  // Iterator(Item :: A)), IterEnumerate(I), …)`.
   within := try(associated_origins(w, &slots, &bound));
   has := try(positions(w, of_));
   names := try(positions(w, &own));
@@ -3393,7 +3393,7 @@ _where :: (fn(all : &ArrayList(Position), is_it : Impl(Fn(p : &Position) -> bool
   at
 });
 /// Give each entry what the entries it is `from` are from: of `I <: Iterator(Item
-/// := J)` and `J <: Iterator(Item := B)`, a `B` holds what `I` does.
+/// := J)` and `J <: Iterator(Item :: B)`, a `B` holds what `I` does.
 _close :: (fn(said : &mut ArrayList(AssociatedOrigin), ensures(said.len() == old(said.len()))) -> unit)({
   (grown : bool) = true;
   while(grown, {
