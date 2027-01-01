@@ -2469,7 +2469,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
 /// (plans/backlog/UNUSED_CODE_WARNINGS.md; src/unused-imports.yo). `targets`
 /// are the files of the command, `reached` the modules it evaluated: of those,
 /// the ones of the targets' project are warned about, as for module names.
-warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(String)) -> unit)({
+warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(String), std_path : &String) -> unit)({
   if(!warnings_enabled() || targets.is_empty(), {
     return;
   });
@@ -2480,14 +2480,29 @@ warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(St
     .None => Option(String).None
   );
   cache_root := _resolve_for_match(get_global_cache_dir());
+  std_root := _resolve_for_match(std_path);
   seen := HashSet(String).new();
   paths := targets.clone();
+  // Beside the targets, only the modules of the package the command reads as
+  // its own: one of std (a checkout holds its own), of a path dependency (it
+  // has its own manifest) or of the store is not the user's to repair, and
+  // std is reached or not with the image of std
+  // (issues/fixed/2027-01-01-the-unused-import-warning-names-std-files-of-a-user-compile.md).
   match(
     &root,
     .Some(dir) => {
-      (ri : usize) = usize(0);
+      (mut(ri) : usize) = usize(0);
       while(ri < reached.len(), ri = (ri + usize(1)), {
-        if(_resolve_for_match(&module_fs_path(&reached(ri))).starts_with(`${dir}/`), {
+        abs := _resolve_for_match(&module_fs_path(&reached(ri)));
+        if(!abs.starts_with(`${dir}/`) || abs.starts_with(`${std_root}/`), {
+          continue;
+        });
+        own := match(
+          find_manifest(&_mn_parent(&abs)),
+          .Some(m) => (_mn_parent(&_resolve_for_match(&m)) == dir.*),
+          .None => false
+        );
+        if(own, {
           paths.push(reached(ri).clone());
         });
       });
@@ -3899,7 +3914,7 @@ run_check :: (
   mut(name_scope) := module_cache_keys();
   name_scope.extend(files.clone());
   warn_module_names(&name_scope, &files(usize(0)));
-  warn_unused_imports(&files, &name_scope);
+  warn_unused_imports(&files, &name_scope, &std_path);
   // Watch modes survive a failing initial pass — that is their whole point.
   // (Phase C, plans/reference/INCREMENTAL_COMPILATION.md; src/check-watch.yo.)
   if(watch_once, {
@@ -7633,7 +7648,7 @@ run_compile :: (
     warn_module_names(&name_scope, &entry_abs);
     entry_list := ArrayList(String).new();
     entry_list.push(entry_abs.clone());
-    warn_unused_imports(&entry_list, &name_scope);
+    warn_unused_imports(&entry_list, &name_scope, &std_path);
     // §4.9: the evaluation is what opens files, so the record is complete now.
     // Written before codegen so `--skip-codegen` and `--skip-c-compiler`
     // callers get a depfile too.
