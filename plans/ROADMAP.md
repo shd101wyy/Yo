@@ -4,9 +4,8 @@
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
-**v0.3.0 is published and nothing is in progress.** Work stops with that release. Everything under
-"What comes next" is a plan: **none of it is started** in `develop`, no row has a date, and no row is a promise. When
-work begins again, it begins there.
+**v0.3.0 is published and nothing is in progress.** The 0.3.x series under "What comes next" is planned and not
+started: nothing of it is in `develop`, no row has a date, and no row is a promise.
 
 ## Positioning
 
@@ -46,16 +45,27 @@ Release notes: <https://github.com/shd101wyy/Yo/releases/tag/v0.3.0>. They cover
 
 ### Unmerged work
 
-Some work on v0.3.1 was begun on branches before the stop. None of it is merged, reviewed as a whole or in a release, so
-it counts as not started; whoever takes an item up looks at its branch first.
+Work that was begun on branches and is not merged. No release has it, so its items count as not started; whoever takes an
+item up looks at its branch first.
 
-| Branch | What is on it |
-| --- | --- |
-| `v0301/props` | `yo test --props`: the design and the loop of its trial process, which nothing calls |
-| `v0301/loop-guesses`, `v0301/std-calls`, `v0301/clause-raw-pointer`, `v0301/hidden-reasons` | the prover: invariants it guesses, contracts of std that a caller can use, clauses about raw pointers, and what is still open in std |
-| `v0301/edit-of-one-line` | compile time: a project's image that is evaluated once, tried on markdown-yo |
-| `v0301/main-thread` | `main` on the process's main thread [WHEN: strike if it is in v0.3.0] |
-| `v0300/native-sources` | C sources in `yo build` [WHEN: strike if it is in v0.3.0] |
+| Branch | What is on it | State |
+| --- | --- | --- |
+| `v0301/props` | `yo test --props`: the design, `std/testing/props` and the loop of its trial process | parked; the design is decided, and nothing calls the loop |
+| `v0301/props-drafts` | the rest of `yo test --props` on top of it | drafts that were never type-checked; to read, not to merge |
+| `v0301/loop-guesses` | the prover: three more guesses about what a loop keeps | finished with its tests; not on the release's code |
+| `v0301/std-calls` | the prover: contracts of std that a caller can read | finished; not on the release's code |
+| `v0301/clause-raw-pointer` | the prover: a clause that calls a function on a raw pointer | finished with its tests; not on the release's code |
+| `v0301/hidden-reasons` | a list of what stays unproved in std, by what would close it (`PROOF_KERNEL` §11.8) | a document, complete |
+| `v0301/edit-of-one-line` | compile time: what an edit of one line costs, and a project's image that is evaluated once (`COMPILE_TIME` §5.9, §5.12) | a document with measurements; no code |
+| `v0301/main-thread` | `main` on the process's main thread, and the sizes of the stacks [WHEN: strike if it is in v0.3.0] | [WHEN: in progress on 2027-01-01; its state at the stop] |
+| `v0300/native-sources` | C and Objective-C sources in `yo build` [WHEN: strike if it is in v0.3.0] | [WHEN: in progress on 2027-01-01; its state at the stop] |
+
+[WHEN: add a row, with its state, for each `v02100/` or `v0300/` branch that holds work of its own and did not land.
+Without a merge on 2027-01-01, and meant for a release before this one: `v02100/` `prover`, `one-question`, `ke-public`,
+`ke-turns`, `ke-unseen`, `reader-findings`, `clause-writes`, `forward-member`, `late-types-whole`, `derive-on-a-headers-struct`,
+`answers-both`, `answers-order`, `check-counts-destructors`, `exists-with-a-binder`, `clone-behind-one-name`,
+`dyn-mut-of-a-generic-impl`, `guard-reads-a-moved-value`, `unions-of-one-name`, `ll-default-windows`; `v0300/mut-sweep`,
+`v0300/mathlib-on-v0299`. Delete this paragraph.]
 
 ## Rules
 
