@@ -1,11 +1,7 @@
 # 测试
 
-编写与运行测试：`test(...)`、断言、预期的编译错误、测试文件以及测试 `Drop`。
-`yo test --help` 列出测试运行器的参数。
-
-## 概述
-
-Yo 内置了通过 `test` 关键字使用的测试框架。
+测试用语言本身的形式 `test(...)` 编写，用 `yo test` 运行。本页介绍如何编写测试、测试放在哪里、如何运行、测试何时失败、
+断言，以及如何测试不应通过编译的代码。`yo test --help` 列出测试运行器的参数。
 
 ## 基本测试语法
 
@@ -29,6 +25,16 @@ test("With io", {
 
 `test` 是所在文件的顶层形式。写在其他表达式内部的 `test`（位于 `if`、`cond`、`match` 的分支中、函数体中或另一个测试中）是错误 E0410：测试运行器永远不会运行它。若某个测试依赖某个条件，请把条件放进它的测试体里。
 
+## 测试文件
+
+`yo test <目录>` 运行其下每个 `*.test.yo` 文件中的测试，以及其他在顶层写有 `test(...)` 的 `.yo` 文件中的测试。
+
+- **单独的文件** `stack.test.yo` 导入它要测试的内容。与 `stack.yo` 放在同一目录时，它可以使用 `stack.yo` 中的类型
+  以 `_` 开头的成员；在别处这些成员是私有的（E0405）。
+- **写在模块内部**的 `test(...)` 能看到模块定义的一切，无论是否导出。构建或导入该模块时不包含它。
+
+一个文件的所有测试一起编译：只要其中一个无法编译，同一文件的其他测试也会失败。
+
 ## 运行测试
 
 可以使用 Yo CLI 运行测试：
@@ -46,7 +52,7 @@ $ yo test path/to/file.test.yo --bail
 # 把每个测试的时限从默认的 60 秒改为十分钟
 $ yo test ./tests --timeout 600
 
-# 详细输出
+# 显示失败的测试打印的内容，包括失败的 assert 的消息
 $ yo test path/to/file.test.yo -v
 
 # 只列出路径 + 模式选中的测试，不编译任何东西
@@ -55,6 +61,12 @@ $ yo test ./tests --list
 # 每行一个 JSON 对象：每个测试一条 "test" 事件（file、name、status、
 # duration_ms；失败时附 message 与捕获的输出），最后一条 "summary" 事件
 $ yo test ./tests --json
+
+# 运行另一个目标的测试
+$ yo test ./tests --target wasm32-wasip1
+
+# 工作区的每个成员
+$ yo test --workspace
 ```
 
 没有运行任何测试的运行以退出码 1 结束，并说明什么没有匹配上：路径下没有测试文件
@@ -80,7 +92,7 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
 `--optimize 0|1|2|3|s` 设置测试程序的优化级别，默认为 `0`。级别越高，耗时长的测试运行得越快，编译则越慢。
 地址检查器始终开启；高于 `0` 时，如果读取已释放内存得到的值没有被使用，可能不会报告。
 
-`--backend llvm` 通过 [LLVM 后端](./INSTALL.md#c-还是-llvm-ir--backend)编译测试，同样带有地址清理器。
+`--backend c|llvm` 选择[测试的编译方式](./INSTALL.md#c-还是-llvm-ir--backend)；不带它时，与该目标的其他构建相同。
 
 ## 测试何时失败
 
@@ -199,71 +211,31 @@ test("A write under a live borrow", {
 没有被调用的泛型函数没有这样的函数体。其中的参数如果求值时没有报错，就没有任何检查判断过它，这本身就是一个错误：请调用该函数，
 或者把 `comptime_expect_error` 移到函数外面。
 
-## 测试组织
-
-在同一文件中组织相关测试：
-
-```yo
-// arithmetic.test.yo
-{ assert } :: import("std/assert");
-
-test("Addition", {
-  assert((1 + 1) == 2);
-  assert((5 + 3) == 8);
-});
-
-test("Subtraction", {
-  assert((5 - 3) == 2);
-  assert((10 - 10) == 0);
-});
-
-test("Multiplication", {
-  assert((2 * 3) == 6);
-  assert((7 * 0) == 0);
-});
-
-test("Division", {
-  assert((10 / 2) == 5);
-  assert((9 / 3) == 3);
-});
-```
-
 ## 测试 Drop
 
-测试清理和释放：
+析构函数不留下任何值，所以给类型一个计数器，供测试之后读取：
 
 ```yo
-{ println } :: import("std/fmt");
 { assert } :: import("std/assert");
+{ Cell } :: import("std/sync/cell");
 
-MyBox :: struct(value : i32);
+Guard :: struct(drops : Rc(Cell(i32)));
 impl(
-  MyBox,
+  Guard,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      println(`Disposing MyBox with value: ${self.value}`);
+      n := self.drops.*.get();
+      self.drops.*.set(n + i32(1));
     })
   )
 );
 
-test("Object disposal", {
-  // MyBox 在作用域结束时自动释放
-  mut(b) := MyBox(value : 42);
-  assert(b.value == 42);
-  b.value = 100;
-  assert(b.value == 100);
-  // 此处自动运行 drop；手动调用它是 E0915
+test("A guard is dropped at the end of its block", {
+  drops := Rc.new(Cell(i32).new(i32(0)));
+  {
+    _g := Guard(drops : Rc.clone(&drops));
+    assert(drops.*.get() == i32(0));
+  }; // `drop` 在这里运行；手动调用它是 E0915
+  assert(drops.*.get() == i32(1));
 });
 ```
-
-## 测试文件
-
-Yo 测试文件通常使用 `.test.yo` 扩展名：
-
-- `basic.test.yo` — 基本语言特性
-- `array.test.yo` — 数组操作
-- `closure.test.yo` — 闭包功能
-- `async-await.test.yo` — 异步/等待特性
-- `collections/*.test.yo` — 集合类型
-
-完整的测试示例请参阅 `tests/` 目录。

@@ -1,11 +1,9 @@
 # Testing
 
-Writing and running tests: `test(...)`, assertions, expected compile errors,
-test files, and testing `Drop`. `yo test --help` lists the runner's flags.
-
-## Overview
-
-Yo has a built-in testing framework accessible via the `test` keyword.
+Tests are written with `test(...)`, a form of the language, and run with
+`yo test`. This page covers writing them, where they live, running them, what
+fails a test, assertions, and code that must not compile. `yo test --help` lists
+the runner's flags.
 
 ## Basic Test Syntax
 
@@ -29,6 +27,19 @@ The second argument is the code that runs, of type `unit`: a block, or a call th
 
 A `test` is a top-level form of its file. One inside another expression, in an arm of an `if`, `cond` or `match`, in a function body or in another test, is E0410: the runner would never run it. For a test that depends on a condition, put the condition inside its body.
 
+## Test Files
+
+`yo test <directory>` runs the tests of every `*.test.yo` file below it, and those of every
+other `.yo` file that has a `test(...)` at its top level.
+
+- **A file of its own**, `stack.test.yo`, imports what it tests. Beside `stack.yo`, in the same
+  directory, it may use the members of `stack.yo`'s types whose names begin with `_`, which are
+  private elsewhere (E0405).
+- **Inside the module**, a `test(...)` sees everything the module defines, exported or not. It is
+  left out when the module is built or imported.
+
+All tests of a file are compiled together: one that does not compile fails the others of its file too.
+
 ## Running Tests
 
 Tests can be run using the Yo CLI:
@@ -46,7 +57,7 @@ $ yo test path/to/file.test.yo --bail
 # Allow each test ten minutes instead of the default 60 seconds
 $ yo test ./tests --timeout 600
 
-# Verbose output
+# Show what a failing test printed, the message of a failed assert among it
 $ yo test path/to/file.test.yo -v
 
 # List the tests a path + pattern selects, without compiling anything
@@ -55,6 +66,12 @@ $ yo test ./tests --list
 # One JSON object per line: a "test" event per test (file, name, status,
 # duration_ms; message and captured output on failure), then a "summary" event
 $ yo test ./tests --json
+
+# Run the tests of another target
+$ yo test ./tests --target wasm32-wasip1
+
+# Every member of the workspace
+$ yo test --workspace
 ```
 
 A run that ran no test exits 1 and says what matched nothing: a path with no
@@ -84,8 +101,8 @@ Use it for files that import the same large program.
 level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
 value nothing uses can go unreported above `0`.
 
-`--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend), with the
-address sanitizer as well.
+`--backend c|llvm` chooses [how the tests are compiled](./INSTALL.md#c-or-llvm-ir---backend); without it they go the
+way of every build for the target.
 
 ## What Fails a Test
 
@@ -209,71 +226,32 @@ test("A write under a live borrow", {
 A generic function that nobody calls has no such body. An argument in it whose evaluation raises no error is judged by nothing, and that
 is an error of its own: call the function, or take the `comptime_expect_error` out of it.
 
-## Test Organization
-
-Organize related tests in the same file:
-
-```yo
-// arithmetic.test.yo
-{ assert } :: import("std/assert");
-
-test("Addition", {
-  assert((1 + 1) == 2);
-  assert((5 + 3) == 8);
-});
-
-test("Subtraction", {
-  assert((5 - 3) == 2);
-  assert((10 - 10) == 0);
-});
-
-test("Multiplication", {
-  assert((2 * 3) == 6);
-  assert((7 * 0) == 0);
-});
-
-test("Division", {
-  assert((10 / 2) == 5);
-  assert((9 / 3) == 3);
-});
-```
-
 ## Testing Drop
 
-Test cleanup and disposal:
+A destructor leaves no value behind, so give the type a counter that the test
+can read afterwards:
 
 ```yo
-{ println } :: import("std/fmt");
 { assert } :: import("std/assert");
+{ Cell } :: import("std/sync/cell");
 
-MyBox :: struct(value : i32);
+Guard :: struct(drops : Rc(Cell(i32)));
 impl(
-  MyBox,
+  Guard,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      println(`Disposing MyBox with value: ${self.value}`);
+      n := self.drops.*.get();
+      self.drops.*.set(n + i32(1));
     })
   )
 );
 
-test("Object disposal", {
-  // MyBox is automatically dropped at end of scope
-  mut(b) := MyBox(value : 42);
-  assert(b.value == 42);
-  b.value = 100;
-  assert(b.value == 100);
-  // drop runs automatically here; calling it by hand is E0915
+test("A guard is dropped at the end of its block", {
+  drops := Rc.new(Cell(i32).new(i32(0)));
+  {
+    _g := Guard(drops : Rc.clone(&drops));
+    assert(drops.*.get() == i32(0));
+  }; // `drop` runs here; calling it by hand is E0915
+  assert(drops.*.get() == i32(1));
 });
 ```
-
-## Test Files
-
-Yo test files typically use the `.test.yo` extension:
-
-- `basic.test.yo` - Basic language features
-- `array.test.yo` - Array operations
-- `closure.test.yo` - Closure functionality
-- `async-await.test.yo` - Async/await features
-- `collections/*.test.yo` - Collection types
-
-For comprehensive test examples, see the `tests/` directory.

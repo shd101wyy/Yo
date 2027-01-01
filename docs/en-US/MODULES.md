@@ -1,9 +1,10 @@
 # Modules
 
-Modules: `import` and `export`, anonymous modules, module-level mutable
-bindings, and the order-independence of a module's definitions. Packages and
-`yo.toml` dependencies are in [BUILD_SYSTEM.md](./BUILD_SYSTEM.md); module file
-names are in [SYNTAX.md](./SYNTAX.md#naming-convention).
+A module is a `.yo` file. This page covers `import` and `export`, modules
+written inside a file, module-level variables, and the order in which a
+module's definitions are evaluated. Packages and `yo.toml` dependencies are in
+[BUILD_SYSTEM.md](./BUILD_SYSTEM.md); module file names are in
+[SYNTAX.md](./SYNTAX.md#naming-convention).
 
 ## Module importing and exporting
 
@@ -28,11 +29,31 @@ export(Maybe);
 ```
 
 ```yo
-{ ... } :: import("./module1.yo"); // Import everything from module1.yo
-test_module :: import("./module1.yo"); // Import everything from module1.yo and put it in the test_module namespace
-{ demo } :: import("./module1.yo"); // Import the demo function from module1.yo
-{ demo : demo2 } :: import("./module1.yo"); // Import the demo function from module1.yo and rename it to demo2
-{ Maybe } :: import("./module2.yo"); // Import Maybe type from module2.yo
+{ demo } :: import("./module1.yo"); // the function demo
+{ demo : demo2 } :: import("./module1.yo"); // the same function under the name demo2
+module1 :: import("./module1.yo"); // the module as a value: module1.demo()
+{ ... } :: import("./module1.yo"); // everything that module1.yo exports
+import("./module1.yo"); // no name, only its impls
+```
+
+What the text in `import(...)` names:
+
+| Path | Module |
+| --- | --- |
+| `"./x"`, `"../x"` | `x.yo` in a directory relative to this file, or `x/index.yo`. The `.yo` may be written |
+| `"std/fmt"` | a module of the standard library (`yo context --list`) |
+| `"name"`, `"name/sub"` | a package that `yo.toml` declares, or this package itself ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#importing-a-dependency)) |
+
+Only the names in `export(...)` can be imported. A name can be exported under
+another one, and the names of an imported module can be passed on:
+
+```yo
+_fmt :: import("std/fmt");
+_twice :: (fn(n : i32) -> i32)(n * i32(2));
+export(
+  twice : _twice, // importers write `twice`
+  ...(_fmt) // everything that std/fmt exports
+);
 ```
 
 ### Importing a name twice
@@ -54,15 +75,25 @@ that lives in a module nobody on your import path imports is not a
 candidate, even if some other file in the same `yo check` or the same
 program happens to have loaded it. Integer and `str` `to_string`, for
 example, come from `std/fmt`'s `Display` impls, so a module that calls them
-imports `std/fmt` (any binding will do: `{ Display } :: import("std/fmt")`).
-This is what makes a file's verdict the same whether it is checked alone or
-beside its siblings. `YO_VISIBILITY_REPORT=1` lists, instead of rejecting,
-every call that resolves only through an impl outside the caller's imports —
-the tool for adding the missing import lines.
+imports `std/fmt`; `import("std/fmt");` is enough. This is what makes a file's
+verdict the same whether it is checked alone or beside its siblings.
+
+### Two modules that import each other
+
+Two modules may import each other. The one that is loaded first is evaluated up
+to its `import` of the other, and the other sees only the names that were
+exported above that line; any other name is E0403 (`No member "..." in the
+module`). So `tree.yo` writes `export(Tree);` above its import of `size.yo`, which
+imports `Tree`.
+
+This holds for one order of loading only: a program, or a `yo check`, that loads
+`size.yo` first fails at the import in `tree.yo`. Move what both modules need to a
+third one where you can.
 
 ### Anonymous module
 
-The anonymous module is defined using `impl` keyword followed by a `begin` block:
+`impl({ ... })` with a block is a module inside a file. What the block exports
+is reached through the name it is bound to, `my_module.my_function()`:
 
 ```yo
 { println } :: import("std/fmt");
@@ -77,9 +108,9 @@ my_module :: impl({
 
 ### Module-level mutable variables
 
-Yo supports mutable runtime variables at the top level of a module (file scope). Each is a static variable private to the program, initialized before `main` runs.
-
-Two syntaxes are supported:
+A binding at the top level of a file that is made with `:=` or `=` is a
+variable of the program: a static, private to its module, initialized before
+`main` runs. With `mut` it can be assigned.
 
 ```yo
 // := initialization
@@ -89,7 +120,7 @@ mut(counter) := i32(0);
 (mut(flag) : bool) = false;
 ```
 
-Functions defined in the same module can read and write these variables:
+Functions of the same module can read and write these variables:
 
 ```yo
 inc :: (fn() -> unit)({
@@ -97,21 +128,15 @@ inc :: (fn() -> unit)({
 });
 ```
 
-**Restrictions:**
-
-- Standalone type annotations without initialization are not allowed at module scope:
-  ```yo
-  a : i32; // ❌ Error: use `a := i32(0);` or `(a : i32) = i32(0);` instead
-  ```
-- Mutable runtime variables (`:=` or `(x : T) = val`) are **not allowed inside `impl` blocks**. Use `::` for compile-time definitions:
-  ```yo ignore
-  m :: impl {
-    b := i32(13);  // ❌ Error: not allowed inside impl
-    b :: 13;       // ✅ OK: compile-time constant
-    export(b);
-  };
-  ```
-- Module-level mutable variables **cannot be exported**. Only compile-time known values can be exported from modules.
+- A variable cannot be exported, only compile-time values can. Export a
+  function that reads or writes it.
+- A `mut` variable cannot be lent to a call (E0916). Copy it into a local
+  first: `v := counter; println(&v);`.
+- A declaration without a value, `a : i32;`, makes a variable that nothing can
+  read (E0404).
+- All threads share one variable, so code that runs on another thread may not
+  reach a `mut` one (E0602). `thread_local(mut(x)) := e` gives each thread its own
+  ([THREAD_SAFETY.md](./THREAD_SAFETY.md#module-level-globals)).
 
 ### Statements at the top level
 
@@ -206,66 +231,24 @@ line 50, and `caller` at line 30 forces `helper`, the import has not happened
 yet and the check fails. Keep imports at the top of the file, as every module
 in the standard library does.
 
-The diagnostic for referencing an ordered statement that appears later names
-it:
+Using a name that an ordered statement binds further down is an error, E0906
+(`forward reference to "counter" (bound at line 3)`) or E0401 (`Variable "counter"
+not found`). Move the statement above the use.
 
-```
-forward reference to "counter" (bound at line 3) — imports, pragmas and
-runtime bindings are evaluated in order (only `::` definitions and `impl`
-registrations are order-independent); move that statement above this use
-```
+### How definitions are evaluated
 
-### How it works
+Statements are evaluated from top to bottom. A definition that is needed before
+its turn is evaluated at that moment, and skipped when its turn comes.
 
-The module walker still evaluates statements top to bottom. Before it starts,
-it pre-scans the module and records every `::` definition, every
-`impl(<receiver>, ...)` and every `derive(T, ...)` as a **pending** entry (a
-derive is a pending impl of `T`). Evaluation is then:
-
-1. A statement whose entry is still pending is evaluated at its own position.
-2. A lookup that **misses** — an identifier the environment does not know, an
-   `export` of an unbound name, a method/trait lookup on a named type that
-   finds nothing — checks the pending table of the identifier's module. A
-   pending definition is **forced**: its statement is evaluated right there (as
-   a module-level statement, in the module's environment) and the resulting
-   binding is handed back. Pending `impl`s and `derive`s whose receiver head is
-   the type in question are forced the same way, then the lookup retries.
-3. When the walker later reaches a statement that was already forced, it skips
-   it. Everything is bound by module end: laziness changes *when*, never
-   *whether*.
-
-Forcing only happens on a lookup that would otherwise be an error, so a module
-whose definitions are written in dependency order evaluates in that order.
-
-#### Function definitions are two-phase
-
-Forcing `f :: (fn(...) -> R)(body)` binds `f` in two steps: the signature
-head is evaluated and a function value with a stable id is **published** before
-the body is evaluated. A reference to `f` from inside its own body
-(self-recursion), or from a sibling definition the body forced (mutual
-recursion), binds that published value. Only the `(fn(...) -> R)(body)` form
-has a separately evaluated head; an anonymous `->`/`=>` literal infers from its
-body, so a recursive function is written with `fn`.
-
-#### Cycles
-
-A definition whose *value* depends on itself is an error with the chain:
-
-```
-cyclic definition: A (line 2) → B (line 3) → A — a definition's value depends
-on itself. Function definitions may reference each other (their signatures bind
-before their bodies evaluate); a constant or type definition may not name itself.
-```
-
-#### Errors inside a forced definition
-
-A definition that fails while being forced reports **its own** error, at its
-own location, followed by a note saying why it ran early:
-
-```
-note: `second` (line 4) was evaluated here because it is referenced before its
-definition in the source
-```
+- **Functions.** The signature of `f :: (fn(...) -> R)(body)` is bound before
+  the body is evaluated, so functions can call themselves and each other. An
+  anonymous `->` or `=>` literal has no signature of its own to bind: write a
+  recursive function with `fn`.
+- **Cycles.** A constant or a type whose value needs itself is an error that
+  prints the chain: `cyclic definition: A (line 2) → B (line 3) → A`.
+- **Errors.** A definition that fails reports its own error at its own place. When
+  it was evaluated early, a note says so: ``note: `second` (line 4) was evaluated
+  here because it is referenced before its definition in the source``.
 
 ### Inside an `impl` block
 
@@ -286,20 +269,8 @@ Bare-name references to a sibling method (`callee()` instead of
 sibling as a local name would shadow same-named locals in other method bodies.
 Module-level bare names are a different scope and *are* order-independent.
 
-This works the same way as module-level definitions: the members of a block are
-pending until the block reaches them, and a `self.callee()` / `Self.callee()`
-lookup that misses forces `callee`'s real definition on the spot (its body is
-type-checked and evaluated once, with the block's scope). Mutual recursion
-between siblings resolves through the callee's signature, exactly as for two
-`::` functions. If a forced sibling has a genuine error, the error is reported
-at the sibling's own position with a note saying it was evaluated early because
-a sibling referenced it.
-
 A free function, a generic body or a method of *another* type may use methods
-from any later `impl` block or `derive` of a type — a miss on the type forces
-every pending impl of that type. From **inside** an `impl` block of `T`, a miss
-on a method forces only the later `impl(T, ...)` blocks that declare that
-method by name, and failing those, the later `derive(T, ...)` statements (a
-derive declares its methods only once it runs). A trait-bound check from inside
-the block forces nothing: while an impl of `T` is being evaluated, those misses
-belong to the in-block sibling machinery.
+from any later `impl` block or `derive` of a type. From **inside** an `impl`
+block of `T`, a method of a later `impl(T, ...)` block or `derive(T, ...)` is
+found by its name; a trait bound that only a later `impl` of `T` satisfies is
+not.

@@ -5,20 +5,6 @@ stdio and reuses the Yo evaluator rather than a separate parser, so the types
 and values it reports are exactly the compiler's. The VS Code extension bundles
 a client for it; any other LSP-capable editor can spawn `yo lsp` directly.
 
-## Architecture
-
-```
-Editor (VS Code extension, or any LSP client)
-  ↕ stdio JSON-RPC
-yo lsp  (src/lsp/, one module per feature)
-  ↕ direct function calls
-Yo evaluator (module_manager: cached prelude, demand-loaded imports)
-```
-
-The server is written in Yo and lives in `src/lsp/`. The VS Code extension is a
-thin `LanguageClient` wrapper (`vscode-extension/extension.js`, plain
-JavaScript, no build step). All intelligence lives in the server.
-
 ## Setup
 
 ### VS Code
@@ -46,6 +32,7 @@ transport) for the `yo` language / `.yo` files. For example, with Neovim's
 built-in client:
 
 ```lua
+vim.filetype.add({ extension = { yo = "yo" } })
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "yo",
   callback = function()
@@ -74,18 +61,21 @@ diagnostic (plus its notes) at a time. A diagnostic's notes and helps point
 elsewhere — into the standard library for a failed `where` clause, at the
 other end of a mismatch — as `relatedInformation` entries, so the Problems
 panel shows them as working links on the primary, not as separate 0:0 rows.
+The warning about an unused import is printed by `yo check` only.
 
 ### 2. Hover
 
 Hover over an identifier to see its type, its value when it is known at
-compile time, and its doc comment:
+compile time, and the contracts of a function:
 
 ```
 add_one
 : fn(x : i32) -> i32
 ```
 
-On a member access (`p.x`, `list.len`) the hover shows the member's type.
+On a field access (`p.x`) the hover shows the field's type. The name of a called
+method (`list.push(x)`) and doc comments have no hover; `yo context <module> <name>`
+prints the docs of the standard library.
 Instantiated generics render with the name of their constructor —
 `ArrayList(i32)`, `Option(String)`, and `Option(*(T))` for `?*T` — never as an
 internal id.
@@ -267,34 +257,3 @@ with `MethodNotFound` (so clients can feature-probe) while `$/` notifications
 are ignored, and an unparseable body is answered with `-32700` under a null
 id. `exit` terminates the process — exit code 0 after a `shutdown`, 1
 without one.
-
-## Source layout
-
-| File                          | Serves                                              |
-| ----------------------------- | --------------------------------------------------- |
-| `src/lsp/server.yo`           | JSON-RPC dispatch, `initialize`, document sync       |
-| `src/lsp/transport.yo`        | `Content-Length` framing over stdio                  |
-| `src/lsp/protocol.yo`         | JSON builders, position encoding, `file:` URIs       |
-| `src/lsp/diagnostics.yo`      | document analysis and `publishDiagnostics`; diagnostics carry the `Repair` that `textDocument/codeAction` (in `server.yo`) serves |
-| `src/lsp/hover.yo`            | hover, shared token/candidate helpers, atom roles    |
-| `src/lsp/completion.yo`       | `textDocument/completion`                            |
-| `src/lsp/definition.yo`       | `textDocument/definition`, `typeDefinition`, `declaration` and `documentLink` |
-| `src/lsp/references.yo`       | `textDocument/references`, `documentHighlight` and the occurrence walker |
-| `src/lsp/rename.yo`           | `textDocument/rename` and `prepareRename`            |
-| `src/lsp/symbols.yo`          | `textDocument/documentSymbol`, `workspace/symbol` and `implementation` |
-| `src/lsp/signature-help.yo`   | `textDocument/signatureHelp`                         |
-| `src/lsp/folding.yo`          | `textDocument/foldingRange` and `semanticTokens`     |
-
-## Testing
-
-The server is driven exactly as an editor drives it: the `lsp-*` cases under
-`tests/cli-cases/` feed framed JSON-RPC to `yo lsp` over stdin and compare the
-framed replies against recorded goldens (`scripts/cli-diff-test.sh`) — and
-assert the RAW stream's framing is strictly `Content-Length: N` + exactly
-`CRLF CRLF` + N body bytes (`framing=strict` in each case's `opts`),
-because a strict client rejects any other line ending.
-`scripts/lsp-strict-handshake.py` drives the same strict session against any
-`yo` binary and runs in the release workflow's Windows bundle smoke legs.
-The pure helpers (URI conversion, position encoding) and the analysis-state
-guarantees are covered by `tests/internal/lsp-protocol.test.yo`; module
-invalidation by `tests/internal/module-invalidation.test.yo`.
