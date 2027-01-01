@@ -1296,7 +1296,215 @@ class Read:
     run = Later.run
 
 
-def program(seed, functions, inputs, later, defaults, behind, called, read):
+TURNS = '''// A struct with a reference, which a turn of a loop gives another one.
+Tied :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(u32, p)));
+tied :: (fn(generic(p : Origin), r : &mut(u32, p)) -> Tied(p))(Tied(p)(r : &mut r.*));
+set_by :: (fn(p : &mut u32, v : u32) -> unit)({ p.* = v; });
+'''
+
+
+class Turns:
+    """Loops whose turns depend on the ones before: a write that reaches its place only after some turns, a place written through
+    a reference that an earlier turn made, a local set in one turn and read in a later one, values that are moved out and made
+    anew, loops in loops, and turns that end in `break`, `continue` or `return`."""
+
+    def __init__(self, rnd, n):
+        self.rnd, self.n, self.kind, self.fresh, self.saved = rnd, n, 'plain', 0, []
+        shapes = {'a': ('(mut(a) : u32) = {}', 'a'), 'b': ('(mut(b) : u32) = {}', 'b'), 'c': ('(mut(c) : u32) = {}', 'c'), 't': ('mut(t) := Two(a : {}, b : {})', 't.a', 't.b'),
+                  'x': ('x.* = {}', 'x.*'), 'g': ('total = {}', 'total'), 'e': ('mut(e) := [{}, {}, {}]', 'e(usize(0))', 'e(usize(2))'), 'h': ('(mut(h) : Box(u32)) = Box(u32).new({})', 'h.*')}
+        have = ['a', 'b'] + rnd.sample(['c', 't', 'x', 'g', 'e', 'h'], rnd.randint(1, 6))
+        self.has = set(have)
+        body, self.places = [], []
+        # Places that begin with one value change one turn after the other, each only when the one before it did.
+        same = rnd.choice([None, None, None, 'p0', 'p1'])
+        for k in have:
+            decl, *at = shapes[k]
+            body.append(re.sub(r'\{\}', lambda _: same or rnd.choice(['p0', 'p1', self.lit()]), decl))
+            self.places += at
+        self.names = ['p0', 'p1']
+        if rnd.random() < 0.3:
+            body.append('(mut(o) : Option(u32)) = .None')
+            self.has.add('o')
+        for at in rnd.sample(self.places, 2):
+            body.append(self.save(at))
+        keeps = rnd.random() < 0.3
+        if keeps:
+            # The address is kept before the loop, or in one of its turns (see `step`).
+            self.has.add('keep')
+            if rnd.random() < 0.5:
+                body.append(self.lend('keep(&mut {})'))
+        for _ in range(rnd.randint(1, 2)):
+            body.append(self.tied() if rnd.random() < 0.4 else self.loop(0))
+            body += [self.claim() for _ in range(rnd.randint(1, 3))]
+        if keeps:
+            body.append('kept_at = .None')
+        last = rnd.choice(self.places)
+        after = f', ensures(r {rnd.choice(["==", "<=", ">=", "!="])} {rnd.choice(["p0", "p1", self.lit()])})' if rnd.random() < 0.4 else ''
+        inner = 'x' in self.has
+        name, extra = (f'fn{n}_in', 'x : &mut u32, ') if inner else (f'fn{n}', '')
+        out = [f'{name} :: (fn({extra}p0 : u32, p1 : u32{after}) -> (r : u32))({{\n  ' + ';\n  '.join(body) + f';\n  {last}\n}});']
+        if inner:
+            out.append(f'fn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{ (mut(x) : u32) = u32(0); fn{n}_in(&mut x, p0, p1) }});')
+        self.text = '\n'.join(out) + '\n'
+
+    def lit(self):
+        return f'u32({self.rnd.choice([0, 1, 2, 3, 7, 100, 4294967295])})'
+
+    def new(self, name):
+        self.fresh += 1
+        return f'{name}{self.fresh}'
+
+    def save(self, at):
+        name = self.new('was')
+        self.saved.append((name, at))
+        return f'{name} := {at}'
+
+    def value(self):
+        r = self.rnd
+        k = r.random()
+        one = lambda: r.choice(self.places + self.places + self.names)
+        if k < 0.45:
+            return one()
+        if k < 0.65:
+            return self.lit()
+        if k < 0.8:
+            return f'{one()}.wrapping_add({r.choice([self.lit(), one()])})'
+        return f'({one()} {r.choice(["^", "&", "|"])} {r.choice([self.lit(), one()])})'
+
+    def test(self):
+        r = self.rnd
+        turns = [x for x in self.names if x.startswith('it')]
+        if turns and r.random() < 0.6:
+            return f'({r.choice(turns)} {r.choice(["==", "==", ">", "!=", "<"])} u32({r.randint(0, 3)}))'
+        return f'({r.choice(self.places + ["p0", "p1"])} {r.choice(["==", "!=", "<", ">"])} {r.choice([self.lit(), "p0", "p1"])})'
+
+    def truth(self):
+        """Something that may hold at this point: often of a place and what it was."""
+        r = self.rnd
+        saved = [x for x in self.saved if x[1] in self.places]
+        if saved and r.random() < 0.7:
+            name, at = r.choice(saved)
+            return f'({at} {r.choice(["==", "==", "==", "<=", ">="])} {name})'
+        at = r.choice(self.places)
+        return f'({at} {r.choice(["==", "!=", "<=", ">="])} {r.choice([self.lit(), "p0", "p1"] + [x for x in self.places if x != at])})'
+
+    def claim(self):
+        truth = self.truth() if self.rnd.random() < 0.8 else f'({self.test()} || {self.truth()})'
+        return f'assert({truth}, "claimed")'
+
+    def step(self, depth):
+        r = self.rnd
+        at = r.choice(self.places)
+        ways = [lambda: f'{at} = {self.value()}', lambda: f'{at} = {self.value()}', self.chain, self.chain, self.claim, self.claim,
+                lambda: f'if({self.test()}, {{ {self.step(depth)}; }})', lambda: f'if({self.test()}, {{ {self.step(depth)}; }}, {{ {self.step(depth)}; }})',
+                lambda: f'if({self.test()}, {{ {r.choice(["break", "break", "continue", f"return({at})"])}; }})',
+                lambda: self.lend('set_by(&mut {}, {})'), lambda: self.lend('again(&mut {}, {} & u32(3))'), lambda: self.lend('_got := grow(&mut {}, {})'),
+                lambda: self.lend('call_it(&mut ({{ y : &mut {} }}(w) => {{ y.* = w; }}), {})')]
+        two = [x for x in self.places if not x.startswith('e(') and x != 'total']
+        if len(two) > 1:
+            ways.append(lambda: 'swap(&mut {}, &mut {})'.format(*r.sample(two, 2)))
+        if 't' in self.has and 't.a' in self.places:
+            ways.append(self.picked)
+        if 'h' in self.has and 'h.*' in self.places:
+            v = self.new('v')
+            ways += [lambda: f'{v} := h; h = Box(u32).new({v}.*.wrapping_add({self.lit()}))', lambda: f'h = Box(u32).new({self.value()})']
+        if 'e' in self.has and depth and 'e(usize(0))' in self.places:
+            ways.append(lambda: f'e(usize({r.choice([x for x in self.names if x.startswith("it")])} % u32(3))) = {self.value()}')
+        if 'o' in self.has:
+            k = self.new('k')
+            ways += [lambda: f'match(o, .Some({k}) => {{ {at} = {k}; }}, .None => {{ o = .Some({self.value()}); }})', lambda: f'o = {r.choice([".None", f".Some({self.value()})"])}']
+        if 'keep' in self.has:
+            ways += [lambda: self.lend('keep(&mut {})'), lambda: f'poke({self.value()})', lambda: f'poke({self.value()})']
+        if depth < 3:
+            ways += [lambda: self.loop(depth)] * (2 if depth < 2 else 1)
+        return r.choice(ways)()
+
+    def lend(self, call):
+        """A call that gets a place by `&mut`, and maybe a value, which is read before. A module's own variable cannot be lent."""
+        at = self.rnd.choice([x for x in self.places if x != 'total' and not (x.startswith(('h', 'e')) and 'call_it' in call)] or ['(nothing)'])
+        if at == '(nothing)':
+            return self.chain()
+        v = self.new('v')
+        return '{ ' + f'{v} := {self.value()}; {call.format(at, v)}' + '; }' if call.count('{}') > 1 else call.format(at)
+
+    def picked(self):
+        v, w = self.new('v'), self.new('w')
+        return f'{{ {v} := {self.test()}; {w} := {self.value()}; set_by(pick(&mut t, {v}), {w}); }}'
+
+    def chain(self):
+        """One value goes from place to place, a turn for each, or all at once when the order is the other one."""
+        r = self.rnd
+        on = r.sample(self.places, min(len(self.places), r.randint(2, 10)))
+        return '; '.join([f'{a} = {b}' for a, b in zip(on, on[1:])][::r.choice([1, 1, 1, -1])] + ([f'{on[-1]} = {self.value()}'] if len(on) < 2 or r.random() < 0.6 else []))
+
+    def turns(self, steps, depth):
+        """A loop over the statements that `steps()` writes. Nothing else sets its counter, so it ends."""
+        r = self.rnd
+        i = self.new('it')
+        end = r.choice(['u32(1)', 'u32(2)', 'u32(3)', 'u32(4)', '(p1 % u32(4))', '(p0 % u32(3))'] + ([] if depth else ['u32(9)', '(p1 % u32(12))']))
+        known = len(self.saved)
+        says = ''.join(f' invariant({self.truth()}),' for _ in range(r.choice([0, 0, 0, 1, 1, 2])))
+        self.names.append(i)
+        inner = steps()
+        self.names.remove(i)
+        del self.saved[known:]
+        return f'(mut({i}) : u32) = u32(0);\n  while({i} < {end}, {i} = ({i} + u32(1)),{says} {{\n    ' + ';\n    '.join(inner) + ';\n  })'
+
+    def loop(self, depth):
+        def steps():
+            out = [self.claim()] if self.rnd.random() < 0.5 else []
+            if self.rnd.random() < 0.3:
+                out.append(self.save(self.rnd.choice(self.places)))
+            return out + [self.step(depth + 1) for _ in range(self.rnd.randint(1, 4))]
+        return self.turns(steps, depth)
+
+    def tied(self):
+        """A reference that one turn binds to another place and a later turn writes through. Its places have no other use in the loop."""
+        r = self.rnd
+        on = ['a', 'b'] + (['c'] if 'c' in self.has and r.random() < 0.5 else [])
+        q = self.new('q')
+        r.shuffle(on)
+        first = on.pop()
+        way = r.choice(['plain', 'plain', 'struct', 'option'])
+        if way == 'plain':
+            decl, to, bind = f'(mut({q}) : &mut u32) = &mut {first}', f'{q}.*', lambda x: f'{q} = &mut {x}'
+        elif way == 'struct':
+            decl, to, bind = f'mut({q}) := tied(&mut {first})', f'{q}.r.*', lambda x: f'{q} = tied(&mut {x})'
+        else:
+            decl, to, bind = f'(mut({q}) : Option(&mut u32)) = .None', 'z.*.*', lambda x: f'{q} = .Some(&mut {x})'
+        places, self.places = self.places, [x for x in self.places if x not in ('a', 'b', 'c')] + [f'd{q}']
+        before = f'(mut(d{q}) : u32) = {r.choice(["p0", "p1", self.lit()])}'
+        kept, self.saved = self.saved, [x for x in self.saved if x[1] not in on]
+        had = set(self.has)
+        self.has.discard('keep')
+
+        def write():
+            v, k = self.value(), self.new('v')
+            w = r.choice([f'{to} = {v}', f'{{ {k} := {v}; set_by(&mut {to}, {k}); }}', f'again(&mut {to}, u32({r.randint(0, 3)}))', f'{{ {k} := {to}; {to} = {k}.wrapping_add({v}); }}'])
+            return f'match(&mut {q}, .Some(z) => {{ {w}; }}, .None => ())' if way == 'option' else w
+
+        def steps():
+            # Each place is bound once in the text: a second time it would still be lent.
+            out = [write()]
+            if way == 'option':
+                on.append(first)
+            for x in on:
+                then = r.choice(['', '', '; break', '; continue', f'; {write()}'])
+                out.append(f'if({self.test()}, {{ {bind(x)}{then}; }})' if then or r.random() < 0.7 else bind(x))
+            if r.random() < 0.3:
+                out.append(self.turns(lambda: [write()], 1))
+            out += [self.step(2) for _ in range(r.randint(0, 2))]
+            r.shuffle(out)
+            return out
+        text = self.turns(steps, 0)
+        end = [write()] if r.random() < 0.3 else []
+        self.places, self.saved, self.has = places, kept, had
+        return ';\n  '.join([before, decl, text] + end)
+
+    run = Later.run
+
+
+def program(seed, functions, inputs, later, defaults, behind, called, read, turns):
     rnd = random.Random(seed)
     fns, all_ = [], []
     for n in range(functions):
@@ -1312,6 +1520,8 @@ def program(seed, functions, inputs, later, defaults, behind, called, read):
     all_ += [Behind(random.Random(f'behind/{seed}/{n}'), n) for n in range(functions, functions + behind)]
     all_ += [Called(random.Random(f'called/{seed}/{n}'), n) for n in range(functions + behind, functions + behind + called)]
     all_ += [Read(random.Random(f'read/{seed}/{n}'), n) for n in range(functions + behind + called, functions + behind + called + read)]
+    k = functions + behind + called + read
+    all_ += [Turns(random.Random(f'turns/{seed}/{n}'), n) for n in range(k, k + turns)]
     main = '''main :: (fn(io : Io) -> unit)({
   which := _given("FUZZ_FUNCTION");
   (mut(k) : usize) = _given("FUZZ_INPUT");
@@ -1321,7 +1531,7 @@ def program(seed, functions, inputs, later, defaults, behind, called, read):
 });
 export(main);
 ''' % (inputs, ''.join(f.run() for f in all_))
-    return HEAD + (BEHIND if behind else '') + (CALLED if called else '') + (READ if read else '') + ''.join(f.text for f in all_) + main
+    return HEAD + (BEHIND if behind else '') + (CALLED if called else '') + (READ if read else '') + (TURNS if turns else '') + ''.join(f.text for f in all_) + main
 
 
 ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
@@ -1335,7 +1545,7 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read))
+        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read, opts.turns))
     exe = os.path.join(where, name)
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-I', where, '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
@@ -1350,7 +1560,7 @@ def judge(opts, seed, where):
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
     failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
-    for fn in range(opts.functions + opts.behind + opts.called + opts.read):
+    for fn in range(opts.functions + opts.behind + opts.called + opts.read + opts.turns):
         k = 0
         while k < opts.inputs:
             try:
@@ -1393,6 +1603,7 @@ def main():
     p.add_argument('--behind', type=int, default=10, help='how many functions more, whose places an `unsafe` helper keeps behind a raw pointer (class Behind)')
     p.add_argument('--called', type=int, default=10, help='how many functions more, in which the run time or std calls code of the program that writes a place (class Called)')
     p.add_argument('--read', type=int, default=6, help='how many functions more, in which a read or a wait runs code that writes a place (class Read)')
+    p.add_argument('--turns', type=int, default=8, help='how many functions more, whose loops have turns that depend on earlier ones (class Turns)')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
