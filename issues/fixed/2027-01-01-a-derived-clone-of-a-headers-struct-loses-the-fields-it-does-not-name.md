@@ -39,7 +39,8 @@ makes each field that it does not name 0.
 
 The derived `clone` of a header's type copies C's whole value, and then makes the
 fields that have a clone of their own in it (`_derive_clone_of_a_header`,
-`src/evaluator/builtins/derive.yo`). `Eq`, `Ord`, `Hash` and `Debug` read the named
+`src/evaluator/builtins/derive.yo`). The copy is `__yo_return_self`, which had no
+lowering and no user. `Eq`, `Ord`, `Hash` and `Debug` read the named
 fields, and `Default` builds a value of them: the program can say no more
 (`docs/en-US/FFI.md`, "Limits").
 

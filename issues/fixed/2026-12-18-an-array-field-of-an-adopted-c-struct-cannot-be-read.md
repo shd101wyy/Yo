@@ -47,7 +47,8 @@ The bytes of `T a[N]` and of Yo's array struct are the same ones. The C printer 
 and writes the field through a pointer to that struct (`header_array`,
 `src/codegen/yir/places.yo`), and a value that the program builds gets its arrays after
 its other fields, since C has no initializer that is an array's value
-(`_header_struct`, `src/codegen/yir/values.yo`). The header's checker compares the
+(`_header_struct`, `src/codegen/yir/values.yo`). A value known at compile time is an
+initializer with C's own braces (`_c_array`, `src/codegen/yir/constants.yo`). The header's checker compares the
 element type and the size, as it did. The LLVM backend had no fault: it takes the
 places of the fields from C.
 

@@ -2,8 +2,7 @@
 #define REC_H
 #include <stdint.h>
 typedef struct {
-  uint32_t low : 3;
-  uint32_t high : 29;
+  uint32_t high;
   int on;
   float ratio;
   uint64_t hidden;
@@ -16,7 +15,7 @@ typedef struct {
 } Pair;
 typedef enum { COLD = 1, WARM = 7 } Heat;
 static inline Rec rec(uint32_t high, int on, uint64_t hidden) {
-  Rec r = {1, high, on, 0.5f, hidden};
+  Rec r = {high, on, 0.5f, hidden};
   return r;
 }
 static inline Pair pair(Rec first, int32_t n, uint64_t hidden) {
