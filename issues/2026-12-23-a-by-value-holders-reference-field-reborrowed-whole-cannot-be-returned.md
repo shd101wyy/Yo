@@ -2,6 +2,8 @@
 
 **Severity:** S2: a valid program is refused.
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). The program is `repros/2026-12-23-a-by-value-holders-reference-field-reborrowed-whole-cannot-be-returned.yo` (E0912).
+
 - Filed: 2026-12-23, by lane `v0293/mut-reborrow`, on a build of develop `2f247cc007`.
 - Status: open.
 
