@@ -109,11 +109,11 @@
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ type_mentions_open_parameter, fn_trait_call_func_type, is_closure_capture_struct, type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, type_contains_some_type, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ type_mentions_open_parameter, fn_trait_call_func_type, is_closure_capture_struct, type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
 { fnv1a64, stable_func_id, debug_knob, trace_dispatch, trace_impl_origins, trace_warm, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int, stable_type_id_owner, trace_bind, line_of_row } :: import("../../utils.yo");
 { find_closure_fid_by_capture_struct_id, register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -12869,9 +12869,12 @@ record_member_miss :: (fn(access : &AstExpr, env : &Environment, expr_info : &Ex
     .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => t_slot_pointee(&ri.ty())),
     .None => return(())
   );
-  // A receiver whose type depends on a type variable is judged by the instance;
-  // the unit type is what a miss further in left behind.
-  if((instance_constructor_fid(&receiver_ty) != fid) && (type_contains_some_type(&receiver_ty) || is_unit_type(&receiver_ty)), return(()));
+  // Only a member that no instance can have is refused. A receiver that is not
+  // of `Self`'s constructor is judged where its type is one the definition
+  // knows whole, a scalar: an array, a tuple or a constructed type may hold a
+  // length or an argument that only the instance has (`Array(u8, N)`). The unit
+  // type is what a miss further in left behind.
+  if((instance_constructor_fid(&receiver_ty) != fid) && (!is_primitive_type(&receiver_ty) || is_unit_type(&receiver_ty)), return(()));
   g_member_misses.with_mut({ fid, receiver_ty, name : ast_expr_text(&name_expr).*.clone(), env : env.clone(), error : error.clone() }(xs) => xs.push(_MemberMiss(ctor_fid : fid, receiver_ty : receiver_ty, name : name, env : env, error : error)));
 });
 /// Whether any impl of the program gives the type constructor `ctor_fid` a
