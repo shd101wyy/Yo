@@ -59,10 +59,10 @@ program faster (`noalias`) is switched on before it.
 2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
-download that the installer fetches. The two Linux hosts are published (32
-and 30 MB, `toolchain-22.1.8-3`) and `--cc bundled` uses them; they
-become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as a
-Windows host's default target. Emscripten is never fetched
+download that the installer fetches. All six hosts are published
+(`toolchain-22.1.8-3`) and `--cc bundled` uses them. It becomes the default on
+Linux and Windows in v0.2.99, with `-gnullvm` as a Windows host's default
+target, and on macOS in v0.2.100. Emscripten is never fetched
 ([`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
