@@ -1,0 +1,29 @@
+// expect: accept
+// A `RefCell` and a raw pointer behind a `&` are written by their own rules, and the slot of an element is no place behind it.
+// issues/fixed/2027-01-01-a-place-is-written-through-a-shared-reference-that-an-element-holds.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+Raw :: struct(p : *i32);
+main :: (fn() -> unit)({
+  c := RefCell(i32).new(i32(7));
+  mut(l) := ArrayList(&(RefCell(i32), c)).new();
+  l.push(&c);
+  _old := l(usize(0)).replace(i32(8));
+  _older := l(usize(0)).*.replace(i32(9));
+  a := i32(1);
+  b := i32(2);
+  mut(s) := ArrayList(&(i32, (a, b))).new();
+  s.push(&a);
+  s(usize(0)) = &b;
+  println(`${s(usize(0)).*}`);
+  mut(n) := i32(1);
+  w := Raw(p : unsafe(addr_of(n)));
+  mut(rs) := ArrayList(&(Raw, w)).new();
+  rs.push(&w);
+  unsafe({
+    rs(usize(0)).p.* = i32(2);
+  });
+  println(`${c.replace(i32(0))} ${n}`);
+});
+export(main);

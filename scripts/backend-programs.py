@@ -308,7 +308,9 @@ def main():
             env = dict(os.environ, **knobs, ASAN_OPTIONS="detect_leaks=0")
             c = subprocess.run([a.yo, "compile", source, "--std-path", a.std_path, "--cc", a.cc, *options, "-o", exe], env=env, cwd=d, capture_output=True, text=True, errors="replace")
             if not (os.path.exists(exe) or os.path.exists(exe + ".exe")):
-                verdict = f"REFUSED, {printer}: " + "\n".join([x for x in (c.stdout + c.stderr).splitlines() if x.strip() and "check:" not in x][:14])
+                lines = [x for x in (c.stdout + c.stderr).splitlines() if x.strip()]
+                first = next((i for i, x in enumerate(lines) if "error" in x), max(0, len(lines) - 14))
+                verdict = f"REFUSED, {printer}: rc {c.returncode}\n" + "\n".join(lines[first : first + 14])
                 break
             r = subprocess.run([exe], env=env, cwd=d, capture_output=True, text=True, errors="replace", timeout=600)
             said.append((r.returncode, r.stdout, r.stderr if r.returncode else ""))

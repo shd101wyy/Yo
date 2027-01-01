@@ -1,18 +1,17 @@
 // Yo twin of bench_uv.c: pingpong / timers on ONE event loop, small payloads
 // so per-operation overhead dominates. Sizes come from BENCH_COUNT (default
 // 100000 round trips / 200000 timer fires over BENCH_K=5000 timers).
+// A message is one byte, so a reply writes one byte without copying what it read.
 { TcpListener, TcpStream } :: import("std/net/tcp");
 { SocketAddr } :: import("std/net/addr");
 { sleep } :: import("std/sys/timer");
-{ Duration } :: import("std/time/duration");
+import("std/time/duration");
 { Instant } :: import("std/time/instant");
 { printf } :: import("std/libc/stdio");
 { env } :: import("std/env");
 { String } :: import("std/string");
 { Channel } :: import("std/async/channel");
 { ArrayList } :: import("std/collections/array-list");
-{ GlobalAllocator } :: import("std/allocator");
-{ malloc, free } :: GlobalAllocator;
 
 _env_count :: (fn(name : String, deflt : i64) -> i64)(
   match(
@@ -48,42 +47,45 @@ main :: (fn(io : Io) -> unit)({
 _run_pingpong :: (fn(io : Io) -> unit)({
   count := _env_count(`BENCH_COUNT`.to_string(), i64(100000));
 
-  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
   addr := listener.local_addr();
   server := io.async((io : Io) => {
-    s := io.await(listener.accept(io));
-    io.await(s.set_nodelay(true, io));
-    rbuf := (*u8)(malloc(usize(64)).unwrap());
+    s := io.await(listener.accept(io)).unwrap();
+    // one connection for the listener
+    _ := io.await(listener.close(io));
+    io.await(s.set_nodelay(true, io)).unwrap();
+    mut(rbuf) := ArrayList(u8).new();
+    rbuf.resize_with_byte(usize(64), int(0));
     (running : bool) = true;
     while(running, {
-      n := io.await(s.read(rbuf, usize(64), io));
+      n := io.await(s.read(&mut rbuf.*, io)).unwrap();
       cond(
         (n == usize(0)) => {
           running = false;
         },
         true => {
-          io.await(s.write(rbuf, n, io));
+          io.await(s.write("x".as_bytes(), io)).unwrap();
         }
       );
     });
-    free(.Some((*void)(rbuf)));
-    io.await(s.close(io));
+    _ := io.await(s.close(io));
   });
   client := io.async((io : Io) => {
-    c := io.await(TcpStream.connect(addr, io));
-    io.await(c.set_nodelay(true, io));
-    rbuf := (*u8)(malloc(usize(64)).unwrap());
-    io.await(c.write(rbuf, usize(1), io));
+    c := io.await(TcpStream.connect(addr, io)).unwrap();
+    io.await(c.set_nodelay(true, io)).unwrap();
+    mut(rbuf) := ArrayList(u8).new();
+    rbuf.resize_with_byte(usize(64), int(0));
+    io.await(c.write("x".as_bytes(), io)).unwrap();
     t0 := Instant.now();
     (rtt : i64) = i64(0);
     while(rtt < count, {
-      n := io.await(c.read(rbuf, usize(64), io));
+      n := io.await(c.read(&mut rbuf.*, io)).unwrap();
       cond(
         (n == usize(0)) => {
           rtt = count;
         },
         true => {
-          io.await(c.write(rbuf, n, io));
+          io.await(c.write("x".as_bytes(), io)).unwrap();
           rtt = (rtt + i64(1));
         }
       );
@@ -98,16 +100,12 @@ _run_pingpong :: (fn(io : Io) -> unit)({
         (secs * f64(1000000.0)) / f64(rtt)
       )
     );
-    free(.Some((*void)(rbuf)));
-    io.await(c.close(io));
+    _ := io.await(c.close(io));
   });
   hs := io.spawn(server);
   hc := io.spawn(client);
   _rc := hc.await();
   _rs := hs.await();
-  {
-    io.await(listener.close(io));
-  }
 });
 
 _run_timers :: (fn(io : Io) -> unit)({
@@ -119,13 +117,14 @@ _run_timers :: (fn(io : Io) -> unit)({
   (fi : i64) = i64(0);
   while(fi < ktimers, {
     (left_i : i64) = per;
+    done_i := done.clone();
     task := io.async((io : Io) => {
       (left : i64) = left_i;
       while(left > i64(0), {
         io.await(sleep(u64(1), io));
         left = (left - i64(1));
       });
-      match(done.try_send(()), .Ok(_) => (), .Err(_) => ());
+      match(done_i.try_send(()), .Ok(_) => (), .Err(_) => ());
     });
     io.spawn(task);
     fi = (fi + i64(1));
@@ -162,7 +161,7 @@ _run_multi :: (fn(io : Io) -> unit)({
   listeners := ArrayList(TcpListener).new();
   (li : i64) = i64(0);
   while(li < npair, {
-    l := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io));
+    l := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
     listeners.push(l);
     li = (li + i64(1));
   });
@@ -175,7 +174,7 @@ _run_multi :: (fn(io : Io) -> unit)({
   (pi : i64) = i64(0);
   while(pi < npair, {
     lst := match(
-      listeners.get(usize(pi)),
+      listeners.pop(),
       .Some(l) => l,
       .None => {
         break;
@@ -183,45 +182,48 @@ _run_multi :: (fn(io : Io) -> unit)({
     );
     addr_i := lst.local_addr();
     server := io.async((io : Io) => {
-      s := io.await(lst.accept(io));
-      io.await(s.set_nodelay(true, io));
-      rbuf := (*u8)(malloc(usize(64)).unwrap());
+      s := io.await(lst.accept(io)).unwrap();
+      // one connection for each listener
+      _ := io.await(lst.close(io));
+      io.await(s.set_nodelay(true, io)).unwrap();
+      mut(rbuf) := ArrayList(u8).new();
+      rbuf.resize_with_byte(usize(64), int(0));
       (running : bool) = true;
       while(running, {
-        n := io.await(s.read(rbuf, usize(64), io));
+        n := io.await(s.read(&mut rbuf.*, io)).unwrap();
         cond(
           (n == usize(0)) => {
             running = false;
           },
           true => {
-            io.await(s.write(rbuf, n, io));
+            io.await(s.write("x".as_bytes(), io)).unwrap();
           }
         );
       });
-      free(.Some((*void)(rbuf)));
-      io.await(s.close(io));
+      _ := io.await(s.close(io));
     });
+    done_i := done.clone();
     client := io.async((io : Io) => {
-      c := io.await(TcpStream.connect(addr_i, io));
-      io.await(c.set_nodelay(true, io));
-      rbuf := (*u8)(malloc(usize(64)).unwrap());
-      io.await(c.write(rbuf, usize(1), io));
+      c := io.await(TcpStream.connect(addr_i, io)).unwrap();
+      io.await(c.set_nodelay(true, io)).unwrap();
+      mut(rbuf) := ArrayList(u8).new();
+      rbuf.resize_with_byte(usize(64), int(0));
+      io.await(c.write("x".as_bytes(), io)).unwrap();
       (rtt : i64) = i64(0);
       while(rtt < per, {
-        n := io.await(c.read(rbuf, usize(64), io));
+        n := io.await(c.read(&mut rbuf.*, io)).unwrap();
         cond(
           (n == usize(0)) => {
             rtt = per;
           },
           true => {
-            io.await(c.write(rbuf, n, io));
+            io.await(c.write("x".as_bytes(), io)).unwrap();
             rtt = (rtt + i64(1));
           }
         );
       });
-      free(.Some((*void)(rbuf)));
-      io.await(c.close(io));
-      match(done.try_send(()), .Ok(_) => (), .Err(_) => ());
+      _ := io.await(c.close(io));
+      match(done_i.try_send(()), .Ok(_) => (), .Err(_) => ());
     });
     servers.push(io.spawn(server));
     io.spawn(client);
@@ -245,21 +247,8 @@ _run_multi :: (fn(io : Io) -> unit)({
       (secs * f64(1000000.0)) / f64(total_rt)
     )
   );
-  (ci : i64) = i64(0);
-  while(ci < npair, {
-    l := match(
-      listeners.get(usize(ci)),
-      .Some(x) => x,
-      .None => {
-        break;
-      }
-    );
-    io.await(l.close(io));
-    ci = (ci + i64(1));
-  });
-  (si : usize) = usize(0);
-  while(si < servers.len(), si = (si + usize(1)), {
-    _s := servers(si).await();
+  while(servers.len() > usize(0), {
+    _s := servers.pop().unwrap().await();
   });
 });
 export(main);

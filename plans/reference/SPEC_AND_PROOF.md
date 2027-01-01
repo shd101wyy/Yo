@@ -131,7 +131,9 @@ member_frame :: lemma(
       b : &ArrayList(i32),
       n : usize,
       v : i32,
-      requires(n <= a.len(), n <= b.len(), forall(i : usize, (i < n) ==> (a(i) == b(i)))),
+      requires(n <= a.len()),
+      requires(n <= b.len()),
+      requires(forall(i : usize, (i < n) ==> (a(i) == b(i)))),
       ensures(member(a, n, v) == member(b, n, v)),
       decreases(n)
     ) -> unit
@@ -160,7 +162,8 @@ member_witness :: lemma(
       n : usize,
       v : i32,
       requires(n <= xs.len(), member(xs, n, v)),
-      ensures(k < n, xs(k) == v),
+      ensures(k < n),
+      ensures(xs(k) == v),
       decreases(n)
     ) -> (k : usize)
   )(

@@ -23,12 +23,14 @@ rc=0
 
 `build-cache-invalidates-on-manifest-edit` keeps nothing there either.
 
-## What is known
+## Root cause
 
-`compile_artifact` (`src/build-runner.yo`) skips a compile when the cache is on, the input stamp is not empty, the output is there
-and the stamp equals the recorded one. Which of these fails on Windows is not known. An executable and a static library are both
-built again, so it is no matter of one kind of output.
+After a compile the C headers it read are added to the list of its inputs (`.deps`), each with its hash, from the rule that `cc -M`
+writes (`rule_files` in `src/shared-cache.yo`). On Windows a continued line of that rule ends with `\`, CR and LF. The reader knew `\`
+and LF, so each such line gave a file named `\`. It has no hash, and an input without a hash means "not known, compile again": no
+stamp was ever written (run 53089953106 shows 282 such lines for one program). A build that is shared between checkouts was never
+kept, for the same reason.
 
-## To do
+## Fix
 
-Print the stamp and its parts of both builds on a Windows runner.
+The rule's CR LF is read as LF. Test: `tests/internal/shared-cache.test.yo`.

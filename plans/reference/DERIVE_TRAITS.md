@@ -522,7 +522,8 @@ Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(first : T, second : T)
 derive(
   forall(A : Type, B : Type),
   Pair(A, B),
-  where(A <: MyEq(A), B <: MyEq(B)),
+  where(A <: MyEq(A)),
+  where(B <: MyEq(B)),
   MyEq(Pair(A, B))
 );
 
@@ -772,7 +773,7 @@ derive(Point, Eq(Point), Hash, Clone); // returns unit, ignored
 derive(Point, Eq(Point), Hash, Clone);
 
 // Generic type (same syntax as impl):
-derive(forall(T), Pair(T), Eq(Pair(T)), Hash, Clone, where(T <: Eq(T), T <: Hash, T <: Clone));
+derive(forall(T), Pair(T), Eq(Pair(T)), Hash, Clone, where(T <: Eq(T)), where(T <: Hash), where(T <: Clone));
 ```
 
 **Argument order** matches `impl`:
@@ -797,7 +798,7 @@ derive(forall(T), Pair(T), where(T <: Eq(T)), Eq(Pair(T)), Hash, Clone);
 **Generated code**: Each trait gets its own `impl` with the full `forall`/`where` forwarded:
 
 ```yo
-derive(forall(T), Pair(T), where(T <: Eq(T), T <: Hash), Eq(Pair(T)), Hash)
+derive(forall(T), Pair(T), where(T <: Eq(T)), where(T <: Hash), Eq(Pair(T)), Hash)
 // generates TWO impls:
 // impl(forall(T), Pair(T), where(T <: Eq(T), T <: Hash), Eq(Pair(T))(...))
 // impl(forall(T), Pair(T), where(T <: Eq(T), T <: Hash), Hash(...))
