@@ -9,11 +9,11 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants, t_slot_is_borrow } :: import("./definitions.yo");
 { type_to_string, bump_type_key_epoch, type_key_epoch, type_finals_epoch, type_cells_read } :: import("./string.yo");
 { resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
-{ is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
+{ is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds, get_all_some_types } :: import("./utils.yo");
 { debug_knob, parse_raw_int } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
@@ -295,6 +295,89 @@ _tk_args_value_erased :: (fn(tas : &SharedList(TypeValue)) -> bool)({
   });
   erased
 });
+/// The key of `t`, a type that is no declaration's own: its form and the keys of its
+/// parts, which `part` gives. Each walk of this file answers the named types itself
+/// (struct, enum, union, trait, type variable) and passes itself as `part`.
+///
+/// A part is never read from the printed type: that spells a struct or a union by its
+/// name, and two modules may each have a `P`. The kinds are listed, so a new one does
+/// not compile until its key is written here. Origins are in no key (decision 43).
+_key_of_parts :: (fn(t : &TypeValue, part : (fn(t : &TypeValue, depth : usize) -> String), depth : usize, ensures(!r.is_empty())) -> (r : String))(
+  match(
+    t,
+    Rc(.Pointer(to)) => `*(${part(&to.*, depth)})`,
+    Rc(.SliceT(elem)) => `slice(${part(&elem.*, depth)})`,
+    Rc(.Array(elem, len, len_var)) => `array(${part(&elem.*, depth)};${len.*}${len_var})`,
+    Rc(.Reference(to, is_mut, _)) => `${if(is_mut.*, "&mut ", "&")}${part(&to.*, depth)}`,
+    // A by-value slot of a type variable is no borrow when its type is a reference.
+    Rc(.ValueSlot(inner)) => if(t_slot_is_borrow(&inner.*), `(${part(&inner.*, depth)})`, part(&inner.*, depth)),
+    Rc(.Tuple(labels, fts)) => `tup(${_labelled_parts(false, labels, fts, part, depth)})`,
+    Rc(.ComptimeListT(elem)) => `list(${part(&elem.*, depth)})`,
+    Rc(.TypeAppT(constructor, args)) => `app(${_slot_key(&constructor.*, part, depth)})(${_labelled_parts(true, &no_labels(), args, part, depth)})`,
+    Rc(.FnTraitT({ base_name, call_param_types, call_result })) => `${base_name}(${_labelled_parts(true, &no_labels(), call_param_types, part, depth)})->${_slot_key(&call_result.*, part, depth)}`,
+    Rc(.FutureTraitT({ base_name, output })) => `${base_name}(${_slot_key(&output.*, part, depth)})`,
+    // A slot holds its mode, so `fn(q : &T)` is not `fn(q : T)`.
+    Rc(.Func({ param_types, implicit_types, result, meta })) => {
+      implicit := if(implicit_types.len() == usize(0), String.new(), `(${_labelled_parts(true, &meta.*.*.implicit_labels, implicit_types, part, depth)})`);
+      `fn(${_labelled_parts(true, &meta.*.*.param_labels, param_types, part, depth)})->${_slot_key(&result.*, part, depth)}${implicit}`
+    },
+    // A Dyn by its traits. A trait is its id, never its methods' signatures: those of
+    // `Error` mention `Dyn(Error)` and print in two ways. The bound's `Item :: T`
+    // types the vtable's slots, so it is a part of the Dyn.
+    Rc(.DynT({ required_trait_types, negative_trait_types })) => {
+      out := String.from("dyn");
+      for(&required_trait_types.*.*.items, tr => {
+        out.push_str("_");
+        out.push_str(part(tr, depth).as_str());
+        match(
+          tr,
+          Rc(.TraitT({ assoc_constraint_labels, assoc_constraint_types })) => out.push_str(`[${_labelled_parts(false, assoc_constraint_labels, assoc_constraint_types, part, depth)}]`.as_str()),
+          _ => ()
+        );
+      });
+      for(&negative_trait_types.*.*.items, tr => out.push_str(`_n${part(tr, depth)}`.as_str()));
+      out
+    },
+    // An extern opaque type is its C spelling, not its Yo label.
+    Rc(.ExternOpaqueT(_, c_name)) => `ex_${c_name}`,
+    Rc(.OriginSet(..)) => String.from("origin"),
+    Rc(
+      .Unit | .BoolT | .Void | .Never | .Str | .Int(..) | .Float(..) | .Usize | .Isize | .ComptimeInt | .ComptimeFloat | .ComptimeString | .CChar | .CShort | .CUShort | .CInt | .CUInt | .CLong | .CULong | .CLongLong | .CULongLong | .CLongDouble | .TypeUni(..) | .OriginKind | .MaybeSizedKind
+    ) => type_to_string(t),
+    Rc(.Struct(..) | .EnumT(..) | .Union(..) | .TraitT(..) | .SomeT(..) | .RefineT(..)) => panic(`type_key: ${type_to_string(t)} has a key of its own`)
+  )
+);
+/// `label:key,...`, the keys as `_slot_key` gives them in a signature.
+_labelled_parts :: (fn(in_signature : bool, labels : &SharedList(String), types : &SharedList(TypeValue), part : (fn(t : &TypeValue, depth : usize) -> String), depth : usize, ensures(!r.is_empty() || (types.len() == usize(0)))) -> (r : String))({
+  out := String.new();
+  for(types.*.*.items.iter().enumerate(), (i, ty) => {
+    if(i > usize(0), out.push_str(","));
+    label := labels.get(i).unwrap_or(String.new());
+    if(!label.is_empty(), out.push_str(`${label}:`.as_str()));
+    out.push_str(if(in_signature, _slot_key(ty, part, depth), part(ty, depth)).as_str());
+  });
+  out
+});
+/// The key of a type in a signature. An open type variable is its printed text there, no
+/// id: the `Self` of two traits has two ids, and `fn(self : &Self) -> i32` is one
+/// signature (E0616 asks). One that stands for a type is that type.
+_slot_key :: (fn(slot : &TypeValue, part : (fn(t : &TypeValue, depth : usize) -> String), depth : usize, ensures(!r.is_empty())) -> (r : String))({
+  out := part(slot, depth);
+  for(
+    &get_all_some_types(slot),
+    variable => match(
+      variable,
+      Rc(.SomeT({ id })) => {
+        end := resolve_cell_chain(variable);
+        if(!id.is_empty(), {
+          out = out.replace(id, if(is_some_type(&end), type_to_string(variable), part(&end, depth)).as_str());
+        });
+      },
+      _ => ()
+    )
+  );
+  out
+});
 /// A struct's node on the `g_tk_visited` path: its id plus the identities of
 /// its type arguments (`_tk_arg_id`). A true self-reference (a recursive
 /// struct's `Option(Self)` field) repeats both; two instantiations sharing a
@@ -342,8 +425,10 @@ _tk_arg_id :: (fn(t_in : &TypeValue, depth : usize) -> String)({
       sh_end := resolve_cell_chain(&t);
       match(&sh_end, Rc(.SomeT({ id : _ })) => `t:${sh_tid}`, _ => `t:${sh_tid}>${_tk_arg_id(&sh_end, depth)}`)
     },
-    Rc(.OriginSet(..)) => String.from("origin"),
-    _ => type_to_string(&t)
+    Rc(.Union({ name })) => name.clone(),
+    Rc(.RefineT(sh_inner, _)) => _tk_arg_id(&sh_inner.*, depth),
+    Rc(.TraitT({ id : sh_trid })) => if(sh_trid.len() > usize(0), sh_trid.clone(), type_to_string(&t)),
+    _ => _key_of_parts(&t, _tk_arg_id, depth)
   )
 });
 /// An enum instance's type arguments for its node and its cut: its own, or,
@@ -856,135 +941,11 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       true => type_to_string(t)
     ),
     Rc(.TraitT({ id })) => if(id.len() > usize(0), id.clone(), type_to_string(t)),
-    // Key a Dyn by its trait IDS (each trait keyed by the stable TraitT arm
-    // above, which uses the id WITHOUT recursing into method signatures), NOT
-    // by `type_to_string`. For a self-referential trait like `Error`
-    // (`source : fn(self) -> Option(Dyn(Error))`), `type_to_string` spells the
-    // method sig differently across contexts (full `(source : fn… -> <enum>)`
-    // vs abbreviated `_`), so the same `Dyn(Error)` got TWO C type names — the
-    // vtable `source` slot vs its wrapper's return type mismatched (fn-ptr type
-    // error). Trait-id keying is stable and still distinguishes distinct Dyns.
-    Rc(.DynT({ required_trait_types : drtt, negative_trait_types : dntt })) => {
-      key := String.from("dyn");
-      (di : usize) = usize(0);
-      while(di < drtt.len(), {
-        match(
-          drtt.get(di),
-          .Some(tt) => {
-            key.push_str("_");
-            key.push_str(recur(&tt, depth + usize(1)).as_str());
-            // The bound's `Item :: T` bindings type the vtable's slots, so
-            // `Dyn(Iterator(Item :: i32))` and `Dyn(Iterator(Item :: str))`
-            // are two Dyns.
-            match(
-              &tt,
-              Rc(.TraitT({ assoc_constraint_labels : dk_acl, assoc_constraint_types : dk_act })) => {
-                (dk : usize) = usize(0);
-                while(dk < dk_acl.len(), dk = (dk + usize(1)), {
-                  key.push_str("[");
-                  key.push_str(match(dk_acl.get_cloned(dk), .Some(l) => l, .None => String.new()).as_str());
-                  key.push_str("=");
-                  key.push_str(match(dk_act.get(dk), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()).as_str());
-                  key.push_str("]");
-                });
-              },
-              _ => ()
-            );
-          },
-          .None => ()
-        );
-        di = (di + usize(1));
-      });
-      (ni : usize) = usize(0);
-      while(ni < dntt.len(), {
-        match(
-          dntt.get(ni),
-          .Some(tt) => {
-            key.push_str("_n");
-            key.push_str(recur(&tt, depth + usize(1)).as_str());
-          },
-          .None => ()
-        );
-        ni = (ni + usize(1));
-      });
-      key
-    },
-    // Pointer: recurse into the pointee so `*(anon-generic-instantiation)`
-    // inherits the struct machinery's instantiation-precise key. The plain
-    // `_ => type_to_string` fallback rendered `*(<struct:yo_id_N>)` — N being
-    // the shared DECLARATION id — so pointers to different instantiations
-    // produced identical keys and collided (the shared GcTracer visit
-    // specialization class). Re-applied 2026-07-17: the 2026-07-15 revert's "stage-2
-    // startup heap corruption" verdict came from an invalidated bisect — the
-    // corruption was the since-fixed RC leak + GC-teardown double-free. See
-    // issues/fixed/yo-self-specialization-signature-type-identity.md.
-    Rc(.Pointer(pointee)) => {
-      key := String.from("*(");
-      key.push_str(recur(&pointee.*, depth + usize(1)).as_str());
-      key.push_str(")");
-      key
-    },
-    // `[T]` (decision 49): keyed by its element's key.
-    Rc(.SliceT(sl_elem)) => {
-      key := String.from("slice(");
-      key.push_str(recur(&sl_elem.*, depth + usize(1)).as_str());
-      key.push_str(")");
-      key
-    },
-    // An array by its element's key and its length. `type_to_string` spells the
-    // element by its name: two structs `P` were one type here, and `V(x)` and
-    // `V(y)`, which differ in an origin alone, two.
-    Rc(.Array(ar_elem, ar_len, ar_var)) => `array(${recur(&ar_elem.*, depth + usize(1))};${ar_len.*}${ar_var})`,
-    // Tuple: key by the RECURSED keys of the field types (labels included for
-    // record-tuples), NOT by `type_to_string`. Tuples are structural — the
-    // render fallback embedded the EVALUATOR's type-argument spelling, so
-    // `Tuple(0 : Rc(V))` (a signature rendered before `V` resolved) and
-    // `Tuple(0 : Rc(i32))` minted TWO C types for one layout (both fields
-    // `__yo_t18*` — the SAME Rc instance) and `z._0 = (…){…}` failed to
-    // C-compile (tests/rc.test.yo "Rc in different data structures", rc
-    // layer 2 in the Gap-6 ledger). Per-field recursion inherits the struct
-    // arm's instantiation merging, so layout-identical tuples share one key.
-    Rc(.Tuple(tk_labels, tk_fts)) => {
-      key := String.from("tup");
-      (ti : usize) = usize(0);
-      while(ti < tk_fts.len(), {
-        key.push_str("_");
-        match(
-          tk_labels.get(ti),
-          .Some(tl) => if(tl.len() > usize(0), {
-            key.push_str(tl.as_str());
-            key.push_str(":");
-          }),
-          .None => ()
-        );
-        match(
-          tk_fts.get(ti),
-          .Some(ft) => {
-            key.push_str(recur(&ft, depth + usize(1)).as_str());
-          },
-          .None => ()
-        );
-        ti = (ti + usize(1));
-      });
-      key
-    },
-    // An extern opaque type is identified by its C spelling
-    // (types/definitions.yo `ExternOpaqueT`), not its Yo label.
-    Rc(.ExternOpaqueT(_, tk_ec)) => `ex_${tk_ec}`,
-    // An origin argument of a type constructor's instance (decision 43
-    // step 3, N2a): origins are erased from every key, so `_View(x)` and
-    // `_View(y)` are one C type.
-    Rc(.OriginSet(..)) => String.from("origin"),
-    // A reference: its mode and its pointee's key, the origin erased
-    // (decision 43, N1f-2): `&(T, x)` and `&(T, y)` are one type here,
-    // `&T`, `&mut T` and `T` three.
-    Rc(.Reference(tk_rp, tk_rmut, _)) => cond(
-      tk_rmut.* => `&mut ${recur(&tk_rp.*, depth + usize(1))}`,
-      true => `&${recur(&tk_rp.*, depth + usize(1))}`
-    ),
+    // A union by its declaration's id: unions are neither generic nor recursive.
+    Rc(.Union({ name })) => name.clone(),
     // A refinement is no part of a type's identity, as `_compat_impl` has it.
     Rc(.RefineT(tk_ri, _)) => recur(&tk_ri.*, depth),
-    _ => type_to_string(t)
+    _ => _key_of_parts(t, _type_key_at, depth + usize(1))
   )
 );
 // ---------------------------------------------------------------------------
@@ -1136,6 +1097,7 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         t,
         Rc(.Struct({ id : cut_sid })) => cut_sid.clone(),
         Rc(.EnumT(cut_eid, _, _, _, _, _, _, _, _, _)) => cut_eid.clone(),
+        Rc(.Union({ name : cut_un })) => cut_un.clone(),
         _ => type_to_string(t)
       ).as_str()
     );
@@ -1220,67 +1182,9 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
       });
       out
     },
-    Rc(.Pointer(pointee)) => {
-      out := String.from("*(");
-      out.push_str(recur(&pointee.*, depth + usize(1)).as_str());
-      out.push_str(")");
-      out
-    },
+    Rc(.Union({ name })) => name.clone(),
     // A refinement has the C type of the type it refines.
     Rc(.RefineT(sti_ri, _)) => recur(&sti_ri.*, depth),
-    // A reference renders its mode and its POINTEE's identity, never through
-    // `type_to_string` (the fallback below): that spells a nominal type by
-    // NAME, so `Option(&MathError)` of one declaration and another's rendered
-    // alike and `collect_type` aliased the second's type_key onto the first's
-    // C type — one Option struct for two payload types, and the second
-    // block's downcast initialized the first's `Some(value : &MathError)`
-    // with its own enum (`incompatible pointer types`, two same-named
-    // `MathError` enums in the error.test batch).
-    Rc(.Reference(sti_rp, sti_rmut, _)) => {
-      out := if(sti_rmut.*, String.from("&mut "), String.from("& "));
-      out.push_str(recur(&sti_rp.*, depth + usize(1)).as_str());
-      out
-    },
-    Rc(.SliceT(sl_elem)) => {
-      out := String.from("slice(");
-      out.push_str(recur(&sl_elem.*, depth + usize(1)).as_str());
-      out.push_str(")");
-      out
-    },
-    // As in `type_key`: by the element's identity, not its name.
-    Rc(.Array(ar_elem, ar_len, ar_var)) => `array(${recur(&ar_elem.*, depth + usize(1))};${ar_len.*}${ar_var})`,
-    // Tuple: parity with `type_key`'s Tuple arm — RECURSE into the field
-    // types. Without this arm a tuple fell to `type_to_string`, which renders
-    // a Struct field by NAME, so two sibling blocks each declaring a local
-    // `S` and `C :: Tuple(S)` both rendered `Tuple(0 : S)` — collect_type then
-    // ALIASED the second tuple's type_key onto the first's C type and emitted
-    // one `__yo_tN` for two different layouts (basic.test.yo arm 12; the
-    // handoff-2026-08-02/07 A2 patch, re-landed after the get_type_string
-    // cycle guard removed the stage-2 crash that blocked its control run).
-    Rc(.Tuple(sti_labels, sti_fts)) => {
-      out := String.from("tup");
-      (sti_i : usize) = usize(0);
-      while(sti_i < sti_fts.len(), {
-        out.push_str("_");
-        match(
-          sti_labels.get(sti_i),
-          .Some(sti_l) => if(sti_l.len() > usize(0), {
-            out.push_str(sti_l.as_str());
-            out.push_str(":");
-          }),
-          .None => ()
-        );
-        match(
-          sti_fts.get(sti_i),
-          .Some(sti_ft) => {
-            out.push_str(recur(&sti_ft, depth + usize(1)).as_str());
-          },
-          .None => ()
-        );
-        sti_i = (sti_i + usize(1));
-      });
-      out
-    },
     // A SomeT lowers to the end of its resolution chain when that is a
     // concrete type, so it renders as that type; an unresolved one renders by
     // its id. `type_to_string` spells only the binder (`F : (Fn(A) -> B)`),
@@ -1303,35 +1207,8 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         true => type_to_string(t)
       )
     },
-    // A Dyn renders as its traits and each trait's spelled `Item :: T`
-    // bindings: `type_to_string` spells `Dyn(Iterator)` for every binding,
-    // and collect_type aliased `Dyn(Iterator(Item :: bool))` onto the first
-    // `Dyn(Iterator(Item :: i32))`'s C type and vtable.
-    Rc(.DynT({ required_trait_types : sd_req, negative_trait_types : sd_neg })) => {
-      out := String.from("Dy#");
-      (sd_i : usize) = usize(0);
-      while(sd_i < (sd_req.len() + sd_neg.len()), sd_i = (sd_i + usize(1)), {
-        sd_t := match(cond((sd_i < sd_req.len()) => sd_req.get(sd_i), true => sd_neg.get(sd_i - sd_req.len())), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
-        out.push_str(cond((sd_i < sd_req.len()) => "+", true => "-"));
-        match(
-          &sd_t,
-          Rc(.TraitT({ id : sd_id, assoc_constraint_labels : sd_l, assoc_constraint_types : sd_at })) => {
-            out.push_str(cond((sd_id.len() > usize(0)) => sd_id.clone(), true => type_to_string(&sd_t)).as_str());
-            (sd_k : usize) = usize(0);
-            while(sd_k < sd_l.len(), sd_k = (sd_k + usize(1)), {
-              out.push_str("[");
-              out.push_str(match(sd_l.get_cloned(sd_k), .Some(l) => l, .None => String.new()).as_str());
-              out.push_str("=");
-              out.push_str(match(sd_at.get(sd_k), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()).as_str());
-              out.push_str("]");
-            });
-          },
-          _ => out.push_str(type_to_string(&sd_t).as_str())
-        );
-      });
-      out
-    },
-    _ => type_to_string(t)
+    Rc(.TraitT({ id })) => if(id.len() > usize(0), id.clone(), type_to_string(t)),
+    _ => _key_of_parts(t, _stable_identity_at, depth + usize(1))
   )
 });
 stable_type_identity :: (fn(t : &TypeValue) -> String)({
