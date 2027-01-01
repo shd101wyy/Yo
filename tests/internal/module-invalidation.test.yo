@@ -12,6 +12,7 @@
 //!      which the export was renamed;
 //!   4. overlay forgotten + invalidated again — disk truth restored, the
 //!      analysis is clean again.
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
@@ -28,6 +29,7 @@
 } :: import("../../src/module-manager.yo");
 { type_trait_methods_entry_count, owned_id_log_entry_count } :: import("../../src/evaluator/values/type-trait-methods.yo");
 { set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled } :: import("../../src/utils.yo");
+{ YirMode, yir_set_mode, yir_reset_mode } :: import("../../src/evaluator/yir-build/build.yo");
 { finished_walk_has_context, finished_walk_expr_info_count } :: import("../../src/evaluator/context.yo");
 { generic_impl_entry_count } :: import("../../src/evaluator/values/impl.yo");
 { funcval_cap_vars_entry_count, new_frame, make_capture_variable, CaptureSlice, cap_slices_materialize, cap_slices_prefix, frame_truncate_variables } :: import("../../src/env.yo");
@@ -403,7 +405,8 @@ test("match-arm registry: re-analysis keeps it flat", {
 
 test("match-arm registry: a command that neither generates code nor verifies records nothing", {
   /// `doc` and the LSP switch the match-arm table off with the codegen-only
-  /// tables (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21). `check` switches only
+  /// tables (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21), where no body is
+  /// lowered (`yir_on()`): the lowering of a `match` reads its arms. `check` switches only
   /// the codegen-only tables off: it verifies, and the verifier's match walk
   /// reads the arms
   /// (issues/fixed/2026-10-15-yo-check-of-a-verify-file-with-match-arms-fails-coverage.md).
@@ -427,12 +430,14 @@ test("match-arm registry: a command that neither generates code nor verifies rec
   before_check := match_arms_entry_count();
   check_clean := _doc_round(check_path.clone(), String.from(_MATCH_DOC), &std_path, io);
   after_check := match_arms_entry_count();
-  // `doc` / the LSP: both off.
+  // `doc` / the LSP where no body is lowered: both off.
+  yir_set_mode(YirMode.Off);
   set_match_arms_table_enabled(false);
   before_off := match_arms_entry_count();
   off_clean := _doc_round(off_path.clone(), String.from(_MATCH_DOC), &std_path, io);
   after_off := match_arms_entry_count();
   set_match_arms_table_enabled(true);
+  yir_reset_mode();
   set_codegen_tables_enabled(true);
   assert(check_clean, "the document analyzes clean with the codegen-only tables off");
   assert(after_check > before_check, "codegen-only tables off (check): analyzing a document still records its match arms");

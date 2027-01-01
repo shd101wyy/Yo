@@ -277,6 +277,18 @@ nothing to IR). So:
 
 Everything in §3.7 becomes such a row when its time comes.
 
+**What C refused, and IR does not.** `-Werror=incompatible-pointer-types` stopped the build when the evaluator gave a
+call the instance of another type: one struct's address where another's belongs. In IR every pointer is `ptr`, so the
+same fault is a program that runs and is wrong (`101 101` for `101 102` with v0.2.98 and `--backend llvm`). And C
+never refused a number of another type: it converts, on both routes. `src/codegen/yir/agree.yo` gives the check back,
+stricter. It asks once for each lowered body, before either printer writes it, that each value and the place it goes to
+have one type: a store, a field, an argument, a result, a new reference, a function taken as a value, the data of a
+constant, the parameters of the body itself. Types are compared by their names in C, so by what the program is made of
+and not by shape, through pointers, the length of an array and the signature of a function; a call against the
+signature of the function that it really calls. A dropped `const` is a difference; `void*` is none; a slot that hides
+its type (`Impl(...)`, a closure trait, a future) is let pass. The end is E1511 at the line of the program. The check of
+the check is clang: each program that it refuses for its types through C has to be refused here first.
+
 **Unwind tables.** A function with `nounwind` and without `uwtable` gets none (M: clang 21.1.8 for x86_64 Linux writes
 no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C). The writer adds the
 attribute on Windows, with debug information and under a sanitizer. Whoever needs a backtrace in another build adds it.
@@ -530,7 +542,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-debug` | rungs 1, 2 and 3. **Written** for v0.2.98 (§3.8) | `src/codegen/llvm/debug.yo`, `src/debug-info.yo` | the writer | 2,000 to 3,000 |
 | `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK`. **Written** for v0.2.98, but for the markers | `src/codegen/llvm/writer.yo` | `ll-body` | 300 to 600 |
 | `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. A `sym` of a header's function names a function of the C unit that calls it (v0.2.98). Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
-| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml`. **Written** for v0.2.98 as `backend-llvm.yml`, which is started by hand, with the generated programs (`scripts/backend-programs.py`) and the bisection. Not yet: `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
+| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml`. **Written** for v0.2.98 as `backend-llvm.yml`, which is started by hand, with the generated programs (`scripts/backend-programs.py`) and the bisection. `backend-c.yml` runs the same jobs through C, by hand until the flip gives it a push to develop | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
 | `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
 
 14,000 to 23,000 lines, about one week of what the lanes add to `src/` (R: LOWERED_IR §14.2). As there, writing is
@@ -577,6 +589,7 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
 | OL6 | **The fixpoint through LLVM**: stages 2 and 3 print identical IR | v0.2.97 |
 | OL7 | **Generated programs** under both backends with ASan: the same output and exit code | v0.2.97 |
 | OL8 | **The switch.** Under `auto` a fallback is counted by reason; under `llvm` it is an error | v0.2.96 |
+| OL9 | **One value, one type.** What clang refuses for its types through C, `agree.yo` has refused before (§3.6). `YO_BODY_TYPES=report` lets such a program go on to clang | before the flip |
 
 ### 7.2 The gate of the flip, per platform (G-L)
 
@@ -592,6 +605,10 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 4. Debug rungs 1 and 2: a breakpoint on a Yo line and a named local in gdb or lldb; a sanitizer report with Yo
    positions.
 5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
+   Not zig on Windows arm64, where the item is met by clang and the bundled toolchain. zig 0.16.0 fails there by itself
+   (run 53034711945): its arm64 build crashed at 8 of 10 starts of `zig cc --version`, and its x64 build cannot compile its
+   own UBSan library for `aarch64-windows-msvc` (`std/debug/SelfInfo/Windows.zig:670`, "@ptrCast increases pointer
+   alignment"; the same on Linux), which `zig cc` links into every unoptimized program. Tried again with the next zig.
 6. All of 1 to 5 green on **one commit**, in one complete run, with the parts that can be flaky (threads, async, timing)
    run many times side by side. There is no count of days or batteries (maintainer, 2026-12-30; `AGENTS.no-soak-time`).
 7. No open issue about a wrong result that only this backend gives. None is known on 2026-12-30.

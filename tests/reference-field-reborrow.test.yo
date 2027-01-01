@@ -1,0 +1,147 @@
+// `h.r.*` and `h.r`, where the field `r` is a reference, often to a reference:
+// `&h.r.*` is a new shared reference to what `r` refers to, `&mut h.r.*` a new
+// exclusive one, and `h.r` is the field's own reference.
+// issues/fixed/2027-01-01-a-shared-reborrow-through-a-field-has-the-fields-own-type.md
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+MutOfRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(&(i32, p), p)));
+RefOfRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&(i32, p), p)));
+RefOfMut :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&mut(i32, p), p)));
+MutOfInt :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+RefOfInt :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+Outer :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(h : MutOfRef(p)));
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(&(i32, p), p)));
+KeepMut :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(&(i32, p), p)));
+KeepOfMut :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(&mut(i32, p), p)));
+_see :: (fn(generic(p : Origin), v : &(&(i32, p), p)) -> i32)(v.*.*);
+_set :: (fn(generic(p : Origin), v : &mut(&(i32, p), p), to : &(i32, p)) -> i32)({
+  v.* = to;
+  v.*.*
+});
+_see_of_mut :: (fn(generic(p : Origin), v : &(&mut(i32, p), p)) -> i32)(v.*.*);
+test("a shared reborrow through a field that is a &mut &U", {
+  a := i32(7);
+  mut(c) := &a;
+  h := MutOfRef((a, c))(r : &mut c);
+  k := Keep((a, c, h))(m : &h.r.*);
+  assert(k.m.*.* == i32(7), "given to a field");
+  assert(_see(&h.r.*) == i32(7), "given to a parameter");
+  w := &h.r.*;
+  assert(w.*.* == i32(7), "bound");
+  (b : &(&(i32, (a, c, h)), (a, c, h))) = { &h.r.* };
+  assert(b.*.* == i32(7), "the result of a block");
+});
+test("an exclusive reborrow through a field that is a &mut &U", {
+  a := i32(7);
+  b := i32(8);
+  mut(c) := &a;
+  mut(h) := MutOfRef((a, b, c))(r : &mut c);
+  k := KeepMut((a, b, c, h))(m : &mut h.r.*);
+  k.m.* = &b;
+  assert(k.m.*.* == i32(8), "given to a field");
+});
+test("an exclusive reborrow given to a parameter", {
+  a := i32(7);
+  b := i32(8);
+  mut(c) := &a;
+  mut(h) := MutOfRef((a, b, c))(r : &mut c);
+  assert(_set(&mut h.r.*, &b) == i32(8), "given to a parameter");
+});
+test("an exclusive reborrow bound to a name", {
+  a := i32(7);
+  mut(c) := &a;
+  mut(h) := MutOfRef((a, c))(r : &mut c);
+  w := &mut h.r.*;
+  assert(w.*.* == i32(7), "bound");
+});
+test("through a field of a field, an element and a part of a tuple", {
+  a := i32(7);
+  mut(c) := &a;
+  o := Outer((a, c))(h : MutOfRef((a, c))(r : &mut c));
+  k := Keep((a, c, o))(m : &o.h.r.*);
+  assert(k.m.*.* == i32(7), "a field of a field");
+  d := &a;
+  mut(l) := ArrayList(&(&(i32, a), (a, d))).new();
+  l.push(&d);
+  e := Keep((a, d, l))(m : &l(usize(0)).*);
+  assert(e.m.*.* == i32(7), "an element");
+  t := (&d, i32(1));
+  u := Keep((a, d, t))(m : &t.0.*);
+  assert(u.m.*.* == i32(7), "a part of a tuple");
+});
+test("through a field that is a & &U or a & &mut U", {
+  a := i32(7);
+  c := &a;
+  h := RefOfRef((a, c))(r : &c);
+  k := Keep((a, c, h))(m : &h.r.*);
+  assert(k.m.*.* == i32(7), "& &U");
+  own := Keep((a, c, h))(m : h.r);
+  assert(own.m.*.* == i32(7), "the field's own reference");
+  w := h.r;
+  assert(w.*.* == i32(7), "bound");
+  mut(x) := i32(5);
+  y := &mut x;
+  g := RefOfMut((x, y))(r : &y);
+  m := KeepOfMut((x, y, g))(m : &g.r.*);
+  assert(m.m.*.* == i32(5), "& &mut U");
+  assert(_see_of_mut(g.r) == i32(5), "its own reference");
+});
+_through_a_parameter :: (fn(generic(p : Origin), x : &mut MutOfRef(p)) -> i32)({
+  w := &x.r.*;
+  w.*.*
+});
+Held :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(T, p)));
+_same :: (fn(generic(T : Type, p : Origin), v : &(T, p)) -> &(T, p))(v);
+_in_a_generic_body :: (fn(generic(T : Type, p : Origin), x : &Held(T, p), f : Impl(Fn(v : &T) -> i32)) -> i32)({
+  w := &x.r.*;
+  f(w) + f(_same(&x.r.*))
+});
+test("behind a &mut parameter", {
+  a := i32(7);
+  mut(c) := &a;
+  mut(h) := MutOfRef((a, c))(r : &mut c);
+  assert(_through_a_parameter(&mut h) == i32(7), "behind a &mut parameter");
+});
+test("in a generic body at T := &U, and through a &mut U", {
+  a := i32(7);
+  mut(c) := &a;
+  g := Held(&(i32, a), (a, c))(r : &mut c);
+  assert(_in_a_generic_body(&g, v => v.*.*) == i32(14), "at T := &U");
+  mut(n) := i32(3);
+  i := MutOfInt(n)(r : &mut n);
+  s := &i.r.*;
+  assert(s.* == i32(3), "a &mut U");
+});
+// issues/fixed/2027-01-01-a-mut-reference-is-copied-out-of-a-field-through-a-block.md
+Lent :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(w : &mut(i32, p)));
+test("a &mut reborrow as the value of a typed block, an arm and the(T, e)", {
+  mut(n) := i32(3);
+  mut(h) := MutOfInt(n)(r : &mut n);
+  {
+    (w : &mut(i32, (n, h))) = {
+      _a := i32(1);
+      &mut h.r.*
+    };
+    w.* = i32(4);
+  };
+  {
+    (w : &mut(i32, (n, h))) = if(h.r.* == i32(4), &mut h.r.*, &mut h.r.*);
+    w.* = (w.* + i32(1));
+  };
+  {
+    (w : &mut(i32, (n, h))) = match(h.r.*, 1 => &mut h.r.*, _ => &mut h.r.*);
+    w.* = (w.* + i32(1));
+  };
+  {
+    k := Lent((n, h))(w : h.r);
+    k.w.* = (k.w.* + i32(1));
+  };
+  assert(h.r.* == i32(7), "each reborrow writes the place");
+});
+test("a shared reference is copied out of a field through a block", {
+  a := i32(7);
+  h := RefOfInt(a)(r : &a);
+  (w : &(i32, a)) = { h.r };
+  (v : &(i32, a)) = if(w.* > i32(0), h.r, h.r);
+  assert((w.* + v.* + h.r.*) == i32(21), "three readers");
+});

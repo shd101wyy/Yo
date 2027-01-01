@@ -474,7 +474,7 @@ test("every integer type forms and iterates a range", {
 // the minimal trigger):
 // issues/fixed/where-bound-intoiterator-gc-trace-abstract-key.md.
 __ii_sum :: (
-  fn(generic(C : Type), c : C, where(C <: IntoIterator(Item := i32))) -> i32
+  fn(generic(C : Type), c : C, where(C <: IntoIterator(Item :: i32))) -> i32
 )(
   c.into_iter().fold(i32(0), (acc, x) => (acc + x))
 );
@@ -681,8 +681,8 @@ _UserFlatMap :: (fn(comptime(I) : Type, comptime(J) : Type, comptime(F) : Type) 
 );
 impl(
   generic(I : Type, A : Type, J : Type, B : Type, F : Type),
-  where(I <: Iterator(Item := A)),
-  where(J <: Iterator(Item := B)),
+  where(I <: Iterator(Item :: A)),
+  where(J <: Iterator(Item :: B)),
   where(F <: (Fn(item : &A) -> J)),
   _UserFlatMap(I, J, F),
   Iterator(
@@ -731,7 +731,7 @@ impl(
       generic(A : Type, J : Type, F : Type),
       self : &Self,
       f : &F,
-      where(Self <: Iterator(Item := A)),
+      where(Self <: Iterator(Item :: A)),
       where(F <: (Fn(item : &A) -> J))
     ) -> _UserFlatMap(Self, J, F)
   )(_UserFlatMap(Self, J, F)(_outer : self.*, _f : f.*, _cur : .None))
@@ -981,9 +981,9 @@ test("copied() turns a walk over references into copies", {
   firsts := xs.iter().copied().filter(x => (x.* > i32(3))).collect(ArrayList(i32));
   assert((firsts.len() == usize(1)) && (firsts(usize(0)) == i32(4)), "copied() chains with filter");
 });
-// --- an `Impl(Iterator(Item := i32))` result -------------------------------
+// --- an `Impl(Iterator(Item :: i32))` result -------------------------------
 // issues/fixed/2026-11-28-an-impl-iterator-result-is-not-a-for-source-and-its-next-emits-invalid-c.md
-_impl_range :: (fn(start : i32, end_ : i32) -> Impl(Iterator(Item := i32)))(MyRange(start, end_));
+_impl_range :: (fn(start : i32, end_ : i32) -> Impl(Iterator(Item :: i32)))(MyRange(start, end_));
 test("an Impl(Iterator) result is a for source", {
   mut(sum) := i32(0);
   for(_impl_range(i32(1), i32(5)), v => {
@@ -1016,12 +1016,12 @@ test("an Impl(Iterator) result takes the blanket adapters and moves", {
   moved := it;
   assert(moved.sum() == i32(6), "a moved result still iterates");
 });
-_first_of :: (fn(generic(I : Type, A : Type), it : &mut I, where(I <: Iterator(Item := A))) -> Option(A))(it.next());
+_first_of :: (fn(generic(I : Type, A : Type), it : &mut I, where(I <: Iterator(Item :: A))) -> Option(A))(it.next());
 // A closure adapter whose expected type is a type variable nothing has bound
 // yet: `zip`'s `J`, a function's `Impl(Iterator)` result. The closure fixes
 // the adapter's `F` (E0613 before
 // issues/fixed/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
-_doubled_impl :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(my_range(i32(0), n).map(x => (x * i32(2))));
+_doubled_impl :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(my_range(i32(0), n).map(x => (x * i32(2))));
 _positive_impl :: (fn(n : i32) -> Impl(Iterator))(my_range(i32(-2), n).filter(x => (x.* > i32(0))));
 test("a closure adapter at an unbound type variable infers its closure type", {
   n := my_range(i32(0), i32(3)).zip(my_range(i32(0), i32(3)).map(x => (x * i32(2)))).count();
@@ -1030,7 +1030,7 @@ test("a closure adapter at an unbound type variable infers its closure type", {
   assert((ys.len() == usize(4)) && (ys(usize(3)) == i32(6)), "an Impl(Iterator) body ending in a map");
   assert(_positive_impl(i32(3)).count() == usize(2), "an Impl(Iterator) body ending in a filter");
 });
-test("an Impl(Iterator) result is a where(I <: Iterator(Item := A)) argument", {
+test("an Impl(Iterator) result is a where(I <: Iterator(Item :: A)) argument", {
   mut(it) := _impl_range(i32(7), i32(9));
   assert(_first_of(&mut it) == Option(i32).Some(i32(7)), "A is the bound's Item");
   assert(it.next() == Option(i32).Some(i32(8)), "the consumer stepped the same iterator");

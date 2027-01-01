@@ -20,7 +20,7 @@
 { Environment } :: import("../../env.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
-{ get_module_level_init_exprs, is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
+{ main_stack_size_decl, get_module_level_init_exprs, is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
 { Emitter } :: import("../../emitter.yo");
@@ -36,6 +36,7 @@
 { generate_sys_runtime, generate_tls_runtime } :: import("../async/runtime-io-common.yo");
 { generate_async_runtime } :: import("../async/runtime.yo");
 { native_io_entry_c_name } :: import("../async/runtime-core.yo");
+{ WINDOWS_MAIN_STACK_SIZE, generate_stack_runtime } :: import("./stack-runtime.yo");
 { generate_parallelism_runtime } :: import("../parallelism/runtime.yo");
 { generate_ref_struct_constructor_functions, generate_ref_enum_constructor_functions, generate_closure_constructor_functions } :: import("./constructors.yo");
 { codegen_fatal } :: import("../constants.yo");
@@ -174,10 +175,13 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
   if(context.uses_async, {
     generate_async_runtime(&mut context.base.emitter, &context.base.target_info, false);
   });
+  // A library leaves the signals of the program that links it alone.
+  watch_stack := (is_target_posix(&context.base.target_info) && !context.base.is_library);
+  if(watch_stack, generate_stack_runtime(&mut context.base.emitter));
   // Generate parallelism runtime only when the program uses threads/workers.
   // This avoids ~450 lines of C thread pool code for single-threaded programs.
   if(context.uses_parallelism, {
-    generate_parallelism_runtime(&mut context.base.emitter, context.base.debug_parallelism, &context.base.target_info, context.uses_async, context.base.debug_allocator);
+    generate_parallelism_runtime(&mut context.base.emitter, context.base.debug_parallelism, &context.base.target_info, context.uses_async, context.base.debug_allocator, watch_stack);
   });
   // The native Io: its table calls into the runtimes above.
   emit_io_native_definitions(&mut context.base);
@@ -788,14 +792,14 @@ emit_thread_local_accessors :: (
     ai = (ai + usize(1));
   });
 });
-/// Generate the C `main()` wrapper that calls `__yo_user_main`. On POSIX the
-/// program body runs on a large-stack (1 GiB, YO_MAIN_STACK_MB-overridable)
-/// worker thread; Windows/WASM call directly.
+/// Generate the C `main()` wrapper that calls `__yo_user_main`. The program
+/// body runs on the process's main thread, or, when the root module declares
+/// `main_stack_size`, on a thread of that stack (`YO_MAIN_STACK_MB` is read by
+/// such a program only). On Windows it always runs on a thread of its own.
+/// WebAssembly has the one thread and ignores the declaration.
 ///
 /// `module_vars` (from emit_module_level_variable_declarations) are initialized
-/// first, in a dedicated `__yo_main_module_init()` helper on the worker path
-/// (a `void` helper so an effectful initializer's `return;` is valid) or inline
-/// on the direct path.
+/// first, by `__yo_main_module_init()`, on the thread the body runs on.
 ///
 /// DEFERRED (documented): async runtime init/wait (no async in corpus — emitted
 /// empty), evidence-param mains (Phase 5).
@@ -826,7 +830,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   main_call_args := _main_call_args(&main_func_id, context);
   // The program body has returned on this thread: free the async runtime's
   // per-thread pools (the continuation free list). Nothing runs
-  // `__yo_cleanup_thread` for the main worker thread, and a pooled node left
+  // `__yo_cleanup_thread` for the thread of the body, and a pooled node left
   // there is what LeakSanitizer reported for every program that awaited
   // synchronously.
   thread_exit := String.from("  if (__yo_async_thread_exit_hook) __yo_async_thread_exit_hook();\n");
@@ -858,7 +862,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   };
   // Each initializer is a body of its own (`BodyKind.Init`), and so a C
   // function; `__yo_main_module_init` runs them in the order the evaluator
-  // recorded them, first on the worker thread, or from main on the direct path.
+  // recorded them, before the body and on its thread.
   if(has_module_vars, {
     context.base.emitter.emit_string(String.from("\n// Module-level mutable variable initialization (runs first).\n"));
     (mut(calls) : String) = String.new();
@@ -891,28 +895,16 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
     _emit_module_variable_table(module_vars, context);
     context.base.emitter.emit_string_line(String.from("}"));
   });
-  if(is_target_posix(&context.base.target_info), {
-    init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
-    block :=
-      `
-// Program body runs on a large-stack worker thread (see generateMainWrapper).
-static void* __yo_main_thread_entry(void* __yo_unused_arg) {
-  (void)__yo_unused_arg;
-  __yo_is_main_thread = true;
-${init_call}  // Call sync main
-  __yo_user_main${main_call_args};
-${thread_exit}${dbg_mark}  return NULL;
-}
-
-// Main wrapper - runs program body on a worker thread (default 1 GiB stack,
-// overridable via the YO_MAIN_STACK_MB env var)
-int main(int argc, char** argv) {
-${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
-  __yo_argv = (uint8_t**)argv;
-  __yo_args = (Slice_uint8_t_u42_){ .data = (uint8_t**)argv, .length = (size_t)argc };
-  pthread_attr_t __yo_main_attr;
-  pthread_t __yo_main_tid;
-  size_t __yo_main_stack = (size_t)1024 * 1024 * 1024; // 1 GiB
+  // The size the root asked for, with `YO_MAIN_STACK_MB` over it.
+  own_stack := match(
+    main_stack_size_decl(),
+    .Some(decl) => Option(u64).Some(decl.bytes),
+    .None => if(is_target_windows(&context.base.target_info), Option(u64).Some(u64(WINDOWS_MAIN_STACK_SIZE)), Option(u64).None)
+  );
+  stack_size_lines := match(
+    own_stack,
+    .Some(bytes) =>
+      `  size_t __yo_main_stack = (size_t)${bytes}ULL;
   {
     const char* __yo_stack_mb = getenv("YO_MAIN_STACK_MB");
     if (__yo_stack_mb != NULL) {
@@ -920,30 +912,64 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
       if (__yo_mb > 0) __yo_main_stack = (size_t)__yo_mb * 1024 * 1024;
     }
   }
-  if (pthread_attr_init(&__yo_main_attr) == 0
-      && pthread_attr_setstacksize(&__yo_main_attr, __yo_main_stack) == 0
-      && pthread_create(&__yo_main_tid, &__yo_main_attr, __yo_main_thread_entry, NULL) == 0) {
-    pthread_attr_destroy(&__yo_main_attr);
+`,
+    .None => String.new()
+  );
+  own_thread := own_stack.is_some();
+  if(is_target_posix(&context.base.target_info), {
+    init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
+    thread_entry := if(
+      own_thread,
+      `
+static size_t __yo_main_stack_size;
+static void* __yo_main_thread_entry(void* __yo_unused_arg) {
+  (void)__yo_unused_arg;
+  static _Alignas(16) char __yo_signal_room[__YO_SIGNAL_STACK_SIZE];
+  __yo_stack_enter("the thread of main", __yo_main_stack_size, __yo_signal_room);
+  __yo_main_body();
+  return NULL;
+}
+`,
+      String.new()
+    );
+    run_body := if(
+      own_thread,
+      `${stack_size_lines}  // macOS takes whole pages of 16 KiB.
+  __yo_main_stack_size = (__yo_main_stack + 65535) / 65536 * 65536;
+  pthread_t __yo_main_tid;
+  if (__yo_thread_create_sized(&__yo_main_tid, __yo_main_stack_size, PTHREAD_CREATE_JOINABLE, __yo_main_thread_entry, NULL) == 0) {
     pthread_join(__yo_main_tid, NULL);
   } else {
-    __yo_main_thread_entry(NULL);
+    __yo_stack_enter_main();
+    __yo_main_body();
   }
-  return 0;
+`,
+      String.from("  __yo_stack_enter_main();\n  __yo_main_body();\n")
+    );
+    block :=
+      `
+// The program body. Not inline: what its frame held is no root of the leak
+// check that runs after it.
+__attribute__((noinline)) static void __yo_main_body(void) {
+  __yo_is_main_thread = true;
+${init_call}  // Call sync main
+  __yo_user_main${main_call_args};
+${thread_exit}${dbg_mark}}
+${thread_entry}
+int main(int argc, char** argv) {
+${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
+  __yo_argv = (uint8_t**)argv;
+  __yo_args = (Slice_uint8_t_u42_){ .data = (uint8_t**)argv, .length = (size_t)argc };
+  __yo_stack_watch();
+${run_body}  return 0;
 }
 `;
     context.base.emitter.emit_string(&block);
   }, {
     init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
-    // WINDOWS gets the same configurable worker stack the POSIX arm uses.
-    // Without it `main` runs on the process default stack — 1 MB on Windows —
-    // and YO_MAIN_STACK_MB is silently a no-op there, so the self-hosted
-    // compiler's comptime recursion SEGVs within seconds (rc=139, no C
-    // emitted). See issues/fixed/windows-no-main-worker-stack-rc139.md. WASM keeps
-    // the direct call: it has no threads.
     if(is_target_windows(&context.base.target_info), {
       block :=
         `
-// Worker entry - DWORD WINAPI, the Windows analogue of POSIX void*(void*).
 static DWORD WINAPI __yo_main_thread_entry(LPVOID __yo_unused_arg) {
   (void)__yo_unused_arg;
   __YO_THREAD_FPU_INIT();
@@ -960,8 +986,7 @@ ${thread_exit}${dbg_mark}  return 0;
 // No-ops when the pages are already UTF-8 (a parent Yo process switched them)
 // or when the process has no console (redirected/piped runs read 0).
 // WIN32_LEAN_AND_MEAN keeps <wincon.h> out of <windows.h>, hence the explicit
-// include; the four functions are kernel32, the module CreateThread above
-// already links against.
+// include; the four functions are kernel32, which every program links against.
 // issues/fixed/windows-console-non-ascii-mojibake-under-legacy-code-page.md
 #include <wincon.h>
 static UINT __yo_win_console_out_cp = 0;
@@ -987,23 +1012,13 @@ static void __yo_win_console_cp_exit(void) {
   if (__yo_win_console_in_cp != 0) SetConsoleCP(__yo_win_console_in_cp);
 }
 
-// Main wrapper - runs the program body on a worker thread (default 1 GiB
-// stack, overridable via YO_MAIN_STACK_MB), mirroring the POSIX wrapper.
 int main(int argc, char** argv) {
 ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
   __yo_argv = (uint8_t**)argv;
   __yo_args = (Slice_uint8_t_u42_){ .data = (uint8_t**)argv, .length = (size_t)argc };
   __yo_win_console_cp_enter();
 
-  size_t __yo_main_stack = (size_t)1024 * 1024 * 1024; // 1 GiB
-  {
-    const char* __yo_stack_mb = getenv("YO_MAIN_STACK_MB");
-    if (__yo_stack_mb != NULL) {
-      long __yo_mb = atol(__yo_stack_mb);
-      if (__yo_mb > 0) __yo_main_stack = (size_t)__yo_mb * 1024 * 1024;
-    }
-  }
-  // The flag makes the size a reservation, as pthread_attr_setstacksize's is.
+${stack_size_lines}  // The flag makes the size a reservation, as pthread_attr_setstacksize's is.
   // Without it Windows commits all of the stack when the program starts.
   HANDLE __yo_main_thread = CreateThread(
       NULL, (SIZE_T)__yo_main_stack, __yo_main_thread_entry, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);

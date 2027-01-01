@@ -48,7 +48,7 @@
 { is_consume_release, scope_variables } :: import("../../expr-info.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../types/definitions.yo");
-{ t_bool, t_i32, t_usize, t_comptime_string, t_str } :: import("../../types/creators.yo");
+{ t_bool, t_i32, t_i64, t_usize, t_comptime_string, t_str } :: import("../../types/creators.yo");
 {
   can_optimize_as_nullable_pointer,
   is_bool_type,
@@ -65,7 +65,7 @@
   unique_box_payload_type
 } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ get_size_of_type, integer_layout, pointer_operand_pointee, type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ get_size_of_type, integer_layout, integer_value_fits_type, pointer_operand_pointee, type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 {
   LocalId,
@@ -781,10 +781,19 @@ _compares_by_index :: (fn(ty : &TypeValue, op : PrimOp, ensures(!by_index || !is
     .None => false
   )
 });
+/// The kind of the cast at `node` from a value of type `from` to `to`.
+_kind_of_cast :: (fn(lx : &Lower, node : &AstExpr, from : &TypeValue, to : &TypeValue, ensures(r.is_ok() == _cast_kind(from, to).is_some())) -> (r : Result(CastKind, Stop)))(
+  match(_cast_kind(from, to), .Some(kind) => .Ok(kind), .None => .Err(lx.unlowered(node)))
+);
+/// Whether `value` is a value of the number type `ty`: a float type has each.
+_has_value :: (fn(ty : &TypeValue, value : i64, ensures(has || integer_layout(&step_base(ty)).is_some())) -> (has : bool))(
+  integer_value_fits_type(value < i64(0), if(value < i64(0), u64(-(value + i64(1))) + u64(1), u64(value)), &step_base(ty)).unwrap_or(true)
+);
 /// An enum to a number: the value its variant was declared with. The form's
 /// `discriminant` is the variant's INDEX; where the two agree on every
 /// variant the index is converted, and otherwise each variant has an arm that
-/// assigns its value.
+/// assigns its value. A discriminant is an `i64`, and one that is no value of
+/// `to` converts as any `i64` does: `u8(e)` of 300 is 44.
 _enum_to_number :: (
   fn(lx : &mut Lower, node : &AstExpr, place : PlaceId, discs : &ArrayList(i64), to : &TypeValue, want : Want, requires((usize(place) < lx.b.body.places.len()) && (lx.scopes.len() > usize(0))), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
@@ -795,7 +804,7 @@ _enum_to_number :: (
   });
   if(by_index, {
     index := _store(lx, node, &t_usize(), Rvalue.Discriminant(place : place));
-    kind := match(_cast_kind(&t_usize(), to), .Some(k) => k, .None => return(.Err(lx.unlowered(node))));
+    kind := try(_kind_of_cast(lx, node, &t_usize(), to));
     return(lx.deliver_rvalue(node, Rvalue.Cast(kind : kind, operand : Operand.Copy(place : index), ty : Rc.clone(to)), want));
   });
   tok := ast_expr_token(node);
@@ -816,9 +825,14 @@ _enum_to_number :: (
   while(v < discs.len(), v = (v + usize(1)), {
     lx.patch(arms(v));
     _arm := lx.open_region(RegionKind.Arm, node);
-    number := _number(lx, node, to, `${discs(v)}`);
+    value := discs(v);
+    number := if(
+      _has_value(to, value),
+      Rvalue.Use(operand : _number(lx, node, to, `${value}`)),
+      Rvalue.Cast(kind : try(_kind_of_cast(lx, node, &t_i64(), to)), operand : _number(lx, node, &t_i64(), `${value}`), ty : Rc.clone(to))
+    );
     store_why := lx.node_prov(node);
-    _s := lx.assign(out_at, Rvalue.Use(operand : number), store_why);
+    _s := lx.assign(out_at, number, store_why);
     lx.leave_scopes(lx.scopes.len() - usize(2));
     jump_why := lx.node_prov(node);
     _j := lx.jump(end, jump_why);
@@ -1022,6 +1036,26 @@ _apply_ptr_read :: (
   value := if(type_requires_explicit_copy(&ty), Operand.Move(place : at), Operand.Copy(place : at));
   match(want, .Value => .Ok(Lowered.Value(operand : value)), _ => lx.deliver_rvalue(node, Rvalue.Use(operand : value), want))
 });
+/// `__yo_return_self(r)`: the bytes of `r.*`. The value behind `r` stays, and
+/// the code that asks answers for the two that share what the bytes own. So a
+/// type that is not `Copy` is read as `__yo_ptr_read` reads it, through a raw
+/// pointer.
+_apply_ref_read :: (
+  fn(lx : &mut Lower, node : &AstExpr, operands : &ArrayList(Operand), want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  r := try(_nth(lx, node, operands, usize(0)));
+  ty := try(lx.type_of(node));
+  if(is_unit_type(&ty), {
+    return(.Ok(lx.deliver_unit(node, want)));
+  });
+  held := try(_place_of(lx, node, r));
+  at := try(_through_references(lx, node, held));
+  value := if(type_requires_explicit_copy(&ty), {
+    pointer := _store(lx, node, &Rc.new(TypeValueNode.Pointer(Rc.clone(ty))), Rvalue.AddrOf(place : at));
+    Operand.Move(place : lx.b.project(pointer, Step.DerefRaw))
+  }, Operand.Copy(place : at));
+  match(want, .Value => .Ok(Lowered.Value(operand : value)), _ => lx.deliver_rvalue(node, Rvalue.Use(operand : value), want))
+});
 /// `__yo_ptr_write(p, v)` over a lowered value: a store to `p.*raw` that
 /// saves and drops no old value.
 _apply_ptr_write :: (
@@ -1198,6 +1232,7 @@ apply_builtin :: (
         .Ok(Lowered.Value(operand : Operand.Copy(place : at)))
       },
       .PtrRead => _apply_ptr_read(lx, node, operands, want),
+      .RefRead => _apply_ref_read(lx, node, operands, want),
       .Path => .Err(lx.unlowered(node)),
       .CaptureField => .Err(lx.unlowered(node))
     ),
@@ -1574,7 +1609,7 @@ _lower_lending :: (
 });
 /// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
 /// `Reach.Head(kind)` with `kind` one of `Const(SizeOf | AlignOf | TypeId)`,
-/// `Place(StrByte | PtrRead)`, `Stmt(Drop | DropInPlace | Consume | PtrWrite)`,
+/// `Place(StrByte | PtrRead | RefRead)`, `Stmt(Drop | DropInPlace | Consume | PtrWrite)`,
 /// `AddrOf(_)`, `Prim(_, _)`, `Len`, `Cast(_)` but the three `Dyn` casts, `As`,
 /// `Runtime(_)`, `Transparent` and `Asm`.
 ///

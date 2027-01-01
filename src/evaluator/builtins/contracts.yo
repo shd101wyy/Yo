@@ -11,71 +11,12 @@
 //! into runtime `assert(...)` / `comptime_assert(...)` calls wrapping the body
 //! (wired from calls/function-type.yo). The runtime assert callee is the
 //! dependency-free `cond(pred => (), true => __yo_panic(msg))` guard — see `_build_assert_call`.
+{ replace } :: import("std/mem");
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { StringBuilder, eprintln } :: import("std/fmt");
-{
-  AstExpr,
-  AstExprNode,
-  ExprId,
-  ast_expr_token,
-  ast_expr_text,
-  ast_expr_id,
-  ast_expr_to_string,
-  ast_expr_as_written,
-  ast_call_args_unmarked,
-  ast_expr_is_fn_call,
-  ast_expr_is_fn_call_of,
-  ast_expr_is_atom,
-  BF_YO_CLAUSE_SCOPE,
-  an_invariant_reads_old,
-  mentions_old,
-  BF_REQUIRES,
-  BF_ENSURES,
-  BF_INVARIANT,
-  BF_DECREASES,
-  BF_REFINE,
-  BF_ASSUMED,
-  BF_LAW,
-  BF_GHOST,
-  BF_LOGIC,
-  BF_LEMMA,
-  BF_OLD,
-  BF_FORALL,
-  BF_EXISTS,
-  BF_IMPLIES,
-  BF_YIELDS,
-  BF_ACCEPTS,
-  BF_COMPLETES,
-  BK_BEGIN,
-  BK_GENERIC,
-  BK_TUPLE,
-  BK_FN,
-  BK_UNSAFE_FN,
-  BF_COMPTIME_ASSERT,
-  BF_PANIC,
-  BF_RUNTIME,
-  BK_COND,
-  BK_WHILE,
-  BK_RETURN,
-  BK_BREAK,
-  BK_ASSIGN,
-  BK_COLON,
-  BK_MATCH,
-  ast_expr_is_atom_of,
-  ast_expr_is_atom_and_operator,
-  is_builtin_call_head_name,
-  BF_UNSAFE,
-  is_function_literal,
-  BF_ADDRESS_OF,
-  BK_BORROW_MUT,
-  alloc_global_expr_id,
-  clone_expr_fresh_ids,
-  make_err_expr,
-  rewrite_projection_tails,
-  is_mut_binding
-} :: import("../../expr.yo");
-{ ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
+{ AstExpr, AstExprNode, ExprId, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, ast_expr_as_written, ast_call_args_unmarked, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_is_atom, BF_YO_CLAUSE_SCOPE, an_invariant_reads_old, mentions_old, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BK_BEGIN, BK_GENERIC, BK_TUPLE, BK_FN, BK_UNSAFE_FN, BF_COMPTIME_ASSERT, BF_PANIC, BF_RUNTIME, BK_COND, BK_WHILE, BK_RETURN, BK_BREAK, BK_ASSIGN, BK_COLON, BK_MATCH, ast_expr_is_atom_of, ast_expr_is_atom_and_operator, is_builtin_call_head_name, BF_UNSAFE, is_function_literal, BF_ADDRESS_OF, BK_BORROW_MUT, alloc_global_expr_id, clone_expr_fresh_ids, make_err_expr, rewrite_projection_tails, is_mut_binding } :: import("../../expr.yo");
+{ ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, new_environment, make_environment, make_frame_of_list, variable_list, variable_list_of_runs, slices_without, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, resolve_pending_definition, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
@@ -116,7 +57,7 @@
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, scope_variables, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -151,7 +92,9 @@ _evaluate_contract_marker :: (
     // name with no binding is an ordinary error (E0401).
     prev_ghost_flag := ctx.spec_context;
     ctx.spec_context = SpecContext.Spec;
+    prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(&cur_env)));
     result := evaluate_expression_raw(&arg, &cur_env, ctx);
+    ctx.clause_env = prev_clause_env;
     ctx.spec_context = prev_ghost_flag;
     evaluated := try(result);
     match(
@@ -2645,7 +2588,9 @@ evaluated_for_verify :: (
   calls_before := pending_clause_calls();
   prev_expected := ctx.expected_type.clone();
   ctx.expected_type = .None;
+  prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(env)));
   out := evaluate_expression_raw(p, env, ctx);
+  ctx.clause_env = prev_clause_env;
   ctx.expected_type = prev_expected;
   ctx.spec_context = prev_ghost_flag;
   calls := take_clause_calls(calls_before);
@@ -2728,11 +2673,8 @@ bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots :
     bind_clause_name(env, &names(i), &t_slot_pointee(&slot), &slot, tok);
   });
 });
-/// The diagnostic evaluation of a `decreases` measure. A lexicographic
-/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
-/// parser): each component is evaluated for its ExprInfo and the call node
-/// is kept, so the verifier reads the components back.
-evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
+/// `evaluated_measure_for_verify`, in the clause's own environment.
+_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
   if(!ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None), {
     return(evaluated_spec_for_verify(dm, env, ctx));
   });
@@ -2741,6 +2683,16 @@ evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mu
     _ := try(evaluated_spec_for_verify(c, env, ctx));
   });
   .Ok(Rc.clone(dm.*))
+});
+/// The diagnostic evaluation of a `decreases` measure. A lexicographic
+/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
+/// parser): each component is evaluated for its ExprInfo and the call node
+/// is kept, so the verifier reads the components back.
+evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
+  prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(env)));
+  out := _evaluated_measure_for_verify(dm, env, ctx);
+  ctx.clause_env = prev_clause_env;
+  out
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass, or for the `unchecked` count of a build (PROOF_KERNEL K0).
@@ -5028,9 +4980,9 @@ _variance_scope_id :: (fn(func_id : &FuncId, ensures(r.text().len() == (func_id.
 /// changes. The return label binds as one extra synthetic PARAMETER (the
 /// walk binds params to fresh symbolic Vars BEFORE the body — an
 /// in-body label reference would otherwise be unbound). The trait's
-/// predicates must use the impl's parameter and label SPELLINGS; a
-/// mismatch fails loudly in the walk (`unbound runtime name '<p>'`),
-/// which is the honest diagnostic for now. INHERITED contracts are
+/// predicates are read in the impl's spelling: a name of the trait's
+/// signature (`member_ty`) stands for the impl's at that position
+/// (`inherited_contract_clauses`). INHERITED contracts are
 /// skipped: a literal that declares no clause of its own carries the
 /// trait's clauses (the lambda origin-copy's own nodes, or
 /// `inherited_contract_clauses`' renaming of them), so both implications
@@ -5040,6 +4992,7 @@ register_impl_variance_task :: (
   fn(
     trait_id : &String,
     label : &String,
+    member_ty : &Option(TypeValue),
     func_id : &FuncId,
     name_tok : &Token,
     fn_ty : &TypeValue,
@@ -5100,9 +5053,14 @@ register_impl_variance_task :: (
     },
     _ => ()
   );
-  ret_label := hook_func_return_label(func_id.clone());
+  // The trait's clauses in the impl's spelling.
+  of_trait := match(
+    inherited_contract_for(trait_id, label, member_ty, ast_expr_id(&_synth_atom(label, TokenKind.Identifier, name_tok))),
+    .Some(ic) => inherited_contract_clauses(&ic, &p_names, &hook_func_return_label(func_id.clone())),
+    .None => return(.Ok(()))
+  );
   match(
-    ret_label,
+    &of_trait.return_label,
     .Some(rl) => {
       p_names.push(rl.clone());
       p_slots.push(fn_result_slot(fn_ty));
@@ -5182,12 +5140,12 @@ register_impl_variance_task :: (
     .None => ()
   );
   // Evaluate every predicate once with the params + label bound as unknowns
-  // in the scoped frame above; the names must match the impl's.
+  // in the scoped frame above.
   bind_clause_names(&pred_env, &p_names, &p_slots, name_tok);
   t_scope := Option(FuncId).Some(_variance_scope_id(func_id));
   own_scope := Option(FuncId).None;
-  ev_t_reqs := try(_evaluated_clauses(&__t_reqs, &t_scope, &pred_env, ctx));
-  ev_t_enss := try(_evaluated_clauses(&__t_enss, &t_scope, &pred_env, ctx));
+  ev_t_reqs := try(_evaluated_clauses(&of_trait.requires, &t_scope, &pred_env, ctx));
+  ev_t_enss := try(_evaluated_clauses(&of_trait.ensures, &t_scope, &pred_env, ctx));
   ev_i_reqs := try(_evaluated_clauses(&__i_reqs, &own_scope, &pred_env, ctx));
   ev_i_enss := try(_evaluated_clauses(&__i_enss, &own_scope, &pred_env, ctx));
   // The assert block: one assert per obligation.
@@ -5590,6 +5548,19 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
 requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, false)
 );
+/// Why the call `call` of `assert` cannot run, by the rule of an `ensures`: its
+/// predicate or its message mentions something verification-only. It is one check:
+/// no part of it runs then.
+why_assert_cannot_run :: (fn(call : &AstExpr, table : &ExprInfoTable, ensures(!ast_expr_is_atom(call) || why.is_none())) -> (why : Option(String)))(
+  match(
+    call,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      for(args, a => match(_why_unrun(a, table, true), .Some(why) => return(.Some(why)), .None => ()));
+      .None
+    },
+    Rc(.Atom(..)) => .None
+  )
+);
 /// E0956 for the first of `requires_exprs` that carries a message and cannot
 /// run (`checkable`, empty for a `lemma` or a law, which never does): nothing
 /// would print it.
@@ -5680,50 +5651,56 @@ ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> 
 _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
   (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_ACCEPTS) || (name.* == BF_COMPLETES) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
+/// Is `e` a call of the program's own function `exists`, and not the quantifier?
+/// Its first argument is no `name : x` then, or its head has a value: the
+/// quantifier's is never evaluated. An `ensures` is asked about before it is
+/// evaluated, and a call with a label counts as the quantifier until then.
+is_call_of_own_exists :: (fn(e : &AstExpr, table : &ExprInfoTable, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.FnCall(_, head, Rc(args), _, _)) =>
+      (ast_expr_is_atom_of(&head.*, BF_EXISTS) && (!match(args.get(usize(0)), .Some(first) => ast_expr_is_fn_call_of(first, ":", Option(usize).Some(usize(2))), .None => false) || expr_info_table_get(table, ast_expr_id(&head.*)).is_some())),
+    Rc(.Atom(..)) => false
+  )
+);
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
+  _why_unrun(pred, table, allow_old).is_none()
+);
+/// Why `pred` cannot run: the first verification-only thing it mentions.
+_why_unrun :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool, ensures(match(&why, .Some(w) => !w.is_empty(), .None => true))) -> (why : Option(String)))(
   match(
     pred,
     Rc(.Atom(..)) => match(
       expr_info_table_get(table, ast_expr_id(pred)),
       .Some(ai) => match(
         ai.value(),
-        .Some(Rc(.FuncVal(afv, _))) => !is_erased_fn(afv.*.func_id.clone()),
-        // A ghost binding has no storage. Only a loop's `invariant` can name one:
-        // a signature's clause stands outside the body that binds it.
-        _ => match(find_variable_in_env(&ai.env(), &ast_expr_text(pred).*), .Some(v) => !v.*.is_ghost_binding(), .None => true)
+        .Some(Rc(.FuncVal(afv, _))) => if(is_erased_fn(afv.*.func_id.clone()), .Some(_never_runs(&ast_expr_text(pred).*)), .None),
+        // A ghost binding has no storage. A loop's `invariant` and an `assert` can
+        // name one: a signature's clause stands outside the body that binds it.
+        _ => match(
+          scope_variables(ast_expr_id(pred), &ai.env(), &ast_expr_text(pred).*).last().cloned(),
+          .Some(v) => if(v.*.is_ghost_binding(), .Some(`\`${ast_expr_text(pred).*}\` is a ghost name`), .None),
+          .None => .None
+        )
       ),
-      .None => true
+      .None => .None
     ),
     Rc(.FnCall(_, head, Rc(args), _, _)) => {
       if(ast_expr_is_atom(&head.*), {
         hn := ast_expr_text(&head.*).*.clone();
-        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn), {
-          return(false);
-        });
-        // A `logic` function or a `lemma` defined anywhere in this module,
-        // forced yet or not.
-        if(is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
-          return(false);
+        // The last: a `logic` function or a `lemma` defined anywhere in this
+        // module, forced yet or not.
+        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || (_is_ghost_only_builtin(&hn) && !is_call_of_own_exists(pred, table)) || is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
+          return(.Some(_never_runs(&hn)));
         });
       });
-      if(!_contract_clause_runs(&head.*, table, allow_old), {
-        return(false);
-      });
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        match(
-          args.get(i).cloned(),
-          .Some(a) => if(!_contract_clause_runs(&a, table, allow_old), {
-            return(false);
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      true
+      match(_why_unrun(&head.*, table, allow_old), .Some(w) => return(.Some(w)), .None => ());
+      for(args, a => match(_why_unrun(a, table, allow_old), .Some(w) => return(.Some(w)), .None => ()));
+      .None
     }
   )
 );
+_never_runs :: (fn(name : &String, ensures(!why.is_empty())) -> (why : String))(`\`${name.*}\` never runs`);
 /// `VerifyTask.requires_enforced` for a task's requires, mirroring what
 /// `wrap_function_body_with_contracts` splices: in every mode a
 /// runtime-checkable requires is asserted at entry, and nothing in erased
@@ -6905,6 +6882,8 @@ export(
   evaluated_spec_for_verify,
   body_is_a_definition,
   requires_is_runtime_checkable,
+  why_assert_cannot_run,
+  is_call_of_own_exists,
   reject_message_of_unrun_requires,
   requires_names_runtime_value,
   requires_runtime_names,

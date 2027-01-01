@@ -78,6 +78,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 - 关联类型没有默认值：每个 `impl` 给出自己的类型。
 - 常量的默认值对每个类型都是同一个值，因此不能写 `Self`。函数的默认实现可以。
+- 泛型 `impl` 的常量可以读取该 `impl` 的参数，每个类型有自己的值：`impl(generic(T : Type), Shelf(T), …)` 中的 `LIMIT : size_of(T)`。
 - 不允许任何 `impl` 改变的常量不是成员。请在 trait 旁边用 `::` 定义它。
 
 用其他方式写的成员，例如 `LIMIT := usize(8)` 或 `Item ?= i32`，是错误 E0646。
@@ -174,7 +175,7 @@ export(main);
 
 ### trait 的 `where` 子句与关联类型
 
-trait 要先声明关联类型，再声明引用它的成员（先写 `Item : Type`，再写 `next : (fn(...) -> Option(Self.Item))`）。它的 `where` 子句可以借助自身的投影去约束**另一个**类型，`IntoIterator` 的 `where(Self.IntoIter <: Iterator(Item := Self.Item))` 就是如此。但不能把 `Self` 本身的关联类型绑定到 `Self` 自己的投影上：
+trait 要先声明关联类型，再声明引用它的成员（先写 `Item : Type`，再写 `next : (fn(...) -> Option(Self.Item))`）。它的 `where` 子句可以借助自身的投影去约束**另一个**类型，`IntoIterator` 的 `where(Self.IntoIter <: Iterator(Item :: Self.Item))` 就是如此。但不能把 `Self` 本身的关联类型绑定到 `Self` 自己的投影上：
 
 ```yo
 Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)));
@@ -183,7 +184,7 @@ Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)))
 Peekable :: trait(
   Item : Type,
   peek : (fn(self : Self) -> Option(Self.Item)),
-  where(Self <: Source(Item := Self.Item))
+  where(Self <: Source(Item :: Self.Item))
 );
 ```
 
@@ -203,7 +204,7 @@ Pullable :: trait(
   Item : Type,
   Iter : Type,
   source : (fn(self : Self) -> Self.Iter),
-  where(Self.Iter <: Source(Item := Self.Item))
+  where(Self.Iter <: Source(Item :: Self.Item))
 );
 ```
 
@@ -282,6 +283,12 @@ use_t2(point); // 20
 常量和关联类型遵循同样的规则：在 `where(T <: T1)` 之下，`T.K` 是 `T1` 的 `K`；在 `T1` 的默认实现里，
 或在它的 `impl` 里，`Self.K` 也是如此。在类型上，`Point.K` 是该类型自己的常量，否则是它的各个 trait
 一致给出的那个值；如果其中两个给出不同的值，就是 E0616，此时用 `(Point <: T1).K` 指明 trait。
+
+类型自己的方法优先于 trait 的同名方法：在上面两个 impl 之外再写 `impl(Point, get_number : ...)`，
+`p.get_number()`、`Point.get_number(p)` 与 `Self.get_number(self)` 调用的都是它，
+`(Point <: T1).get_number(p)` 调用 trait 的那个。`impl` 内部的函数体看到的候选与外部代码相同，
+与成员的书写位置无关：在 `T2` 为 `Point` 写的 impl 里，`self.get_number()` 是 E0616，
+`(Self <: T2).get_number(self)` 是该 impl 的成员。
 
 ## trait 作为接口：处理器与契约
 
@@ -406,12 +413,12 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 
 **重要提示**：每个返回路径必须返回一个具体类型，而不是恰好实现了相同 trait 的不同类型。
 
-最常见的情形是迭代器。返回 `Impl(Iterator(Item := T))` 的函数把函数体写成一个 `gen` 块，
+最常见的情形是迭代器。返回 `Impl(Iterator(Item :: T))` 的函数把函数体写成一个 `gen` 块，
 不需要结构体，也不需要 `Iterator` 的 impl（[GENERATORS.md](./GENERATORS.md)）；std 的
 `HashMap.keys()`、`HashMap.values()`、`Regex.find_iter` 和 `error_chain` 都是这样写的。
 
 `Impl(...)` 是整个结果，而不是结果的一部分：只有这样，调用者才知道它的类型。
-`-> Option(Impl(Tr))`、`-> Result(Impl(Iterator(Item := T)), E)` 和
+`-> Option(Impl(Tr))`、`-> Result(Impl(Iterator(Item :: T)), E)` 和
 `-> Tuple(Impl(Fn() -> i32), i32)` 是错误 E0644。在另一个类型内部，请写出有名字的类型：
 
 ```yo
@@ -431,7 +438,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-迭代器写作 `Box(Dyn(Iterator(Item := T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
+迭代器写作 `Box(Dyn(Iterator(Item :: T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
 `q : Option(Impl(Tr))` 是 E0644，而 `generic(T : Type), q : Option(T), where(T <: Tr)` 接收同样的值。
 参数可以是对它的引用 `v : &Impl(Tr)`，结果则不可以，`-> &Impl(Tr)` 是 E0644：把收到的引用交还的函数要写出类型的名字，
 `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`。局部变量 `(o : Option(Impl(Tr))) = v` 和值 `ArrayList(Impl(Tr)).new()`

@@ -62,6 +62,7 @@
   BF_ADDRESS_OF,
   is_mut_binding,
   ast_rewritten_node,
+  owner_deref_object,
   ast_expr_strip_unsafe,
   ast_transparent_node,
   transparent_operand_id,
@@ -82,7 +83,7 @@
 { get_value_of_some_type_from_env, get_trait_type_from_env, convert_comptime_type_to_runtime_type_with_expected } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
 { constant_object_key, is_constant_data } :: import("../constant-object.yo");
-{ EvalContext, LoopBodyCtx, LoopFlowSnapshot, CompileTimeValueAt, copy_trait_blockers_via_hook, in_ghost_context, bindings_sig_text } :: import("./context.yo");
+{ EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, CompileTimeValueAt, copy_trait_blockers_via_hook, in_ghost_context, bindings_sig_text } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
   format_error_message,
@@ -98,7 +99,8 @@
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation, raise_unowned_violation, raise_outlives_violation } :: import("../types/flowability.yo");
-{ E_RUNTIME_CONSTANT, E_IMPL_HOLDS_ITSELF, suggest_name, Span, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
+{ E_WRITE_IN_CLAUSE, E_RUNTIME_CONSTANT, E_IMPL_HOLDS_ITSELF, suggest_name, Span, collect_repairs, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
+{ borrow_facts_on } :: import("./loans/rejections.yo");
 { AnyError } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path, module_text }
 :: import("../utils.yo");
@@ -108,11 +110,11 @@
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type, is_f32_type, is_void_type, is_type_hierarchy_type } :: import("../types/guards.yo");
 { get_func_type, get_func_param_comptime, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { specialized_base_of } :: import("./builtins/contracts.yo");
-{ are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
+{ are_types_compatible, are_types_compatible_exact, are_types_identical, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { t_ptr } :: import("../types/creators.yo");
 { type_to_string, type_to_string_for_message, type_answers_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell, opaque_types_text, is_open_impl_type, held_open_impl, some_type_id, resolution_chain_end } :: import("../types/utils.yo");
+{ pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell, opaque_types_text, is_open_impl_type, type_contains_some_type_deep, held_open_impl, some_type_id, resolution_chain_end } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, self_lend_operand_mode } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -1477,22 +1479,22 @@ _gbc_arith_trait_name :: (fn(op : &String) -> Option(String))(
   )
 );
 /// The bound that provides the operator `op` on the type variable `t`, as a
-/// signature writes it (`Add(T)(Output := T)`, `Eq(T)`); `unary` for a prefix
+/// signature writes it (`Add(T)(Output :: T)`, `Eq(T)`); `unary` for a prefix
 /// operator. A shift's count type is the author's: no suggestion.
 _gbc_operator_bound :: (fn(op : &String, t : &String, unary : bool) -> Option(String))(
   cond(
     unary => cond(
-      (op.* == "-") => Option(String).Some(`Neg(Output := ${t.*})`),
-      (op.* == "neg") => Option(String).Some(`Neg(Output := ${t.*})`),
+      (op.* == "-") => Option(String).Some(`Neg(Output :: ${t.*})`),
+      (op.* == "neg") => Option(String).Some(`Neg(Output :: ${t.*})`),
       (op.* == "!") => Option(String).Some(String.from("LogicalNot")),
-      (op.* == "~") => Option(String).Some(`BitNot(Output := ${t.*})`),
+      (op.* == "~") => Option(String).Some(`BitNot(Output :: ${t.*})`),
       true => Option(String).None
     ),
     ((op.* == "==") || (op.* == "!=")) => Option(String).Some(`Eq(${t.*})`),
     ((op.* == "<") || (op.* == ">") || (op.* == "<=") || (op.* == ">=")) => Option(String).Some(`Ord(${t.*})`),
     true => match(
       _gbc_arith_trait_name(op),
-      .Some(n) => Option(String).Some(`${n}(${t.*})(Output := ${t.*})`),
+      .Some(n) => Option(String).Some(`${n}(${t.*})(Output :: ${t.*})`),
       .None => Option(String).None
     )
   )
@@ -1559,7 +1561,7 @@ _gbc_arg_text :: (fn(a : &TypeValue, env : &Option(Environment)) -> String)({
   )
 });
 /// A parameterized trait's application as its constructor call wrote it
-/// (`Same(Q)`, `Eq(K)`, `Add(T)(Output := T)`): the constructor's name, the
+/// (`Same(Q)`, `Eq(K)`, `Add(T)(Output :: T)`): the constructor's name, the
 /// type arguments the mint recorded (`register_trait_ctor_head`,
 /// `register_trait_type_args`) and the associated-type constraints. `env`
 /// resolves a type variable a call bound (the callee's `Q` to the caller's
@@ -1585,7 +1587,7 @@ _gbc_applied_text :: (fn(tr : &TypeValue, env : Option(Environment)) -> Option(S
           while(ap_j < ap_al.len(), {
             match(
               (ap_al.*.*.items.get(ap_j).cloned(), ap_at.*.*.items.get(ap_j).cloned()),
-              (.Some(ap_l), .Some(ap_t)) => ap_assoc.push(`${ap_l} := ${_gbc_arg_text(&ap_t, &env)}`),
+              (.Some(ap_l), .Some(ap_t)) => ap_assoc.push(`${ap_l} :: ${_gbc_arg_text(&ap_t, &env)}`),
               _ => ()
             );
             ap_j = (ap_j + usize(1));
@@ -1601,10 +1603,10 @@ _gbc_applied_text :: (fn(tr : &TypeValue, env : Option(Environment)) -> Option(S
     _ => Option(String).None
   )
 );
-/// A trait a `Dyn` lists, as its source writes it: `Iterator(Item := i32)`,
-/// `Coroutine(i64)`, `Coroutine(i64)(Yield := i64)`. Each label of `open`
+/// A trait a `Dyn` lists, as its source writes it: `Iterator(Item :: i32)`,
+/// `Coroutine(i64)`, `Coroutine(i64)(Yield :: i64)`. Each label of `open`
 /// the trait does not bind is appended as `Label := …`, the binding a
-/// diagnostic asks the writer to add (`Coroutine(i64)(Yield := …, Return := …)`).
+/// diagnostic asks the writer to add (`Coroutine(i64)(Yield :: …, Return :: …)`).
 trait_written_text :: (fn(tr : &TypeValue, open : &ArrayList(String)) -> String)(
   match(
     tr,
@@ -1625,14 +1627,14 @@ trait_written_text :: (fn(tr : &TypeValue, open : &ArrayList(String)) -> String)
       while(j < tw_al.len(), j = (j + usize(1)), {
         match(
           (tw_al.*.*.items.get(j).cloned(), tw_at.*.*.items.get(j).cloned()),
-          (.Some(l), .Some(t)) => binds.push(`${l} := ${_gbc_arg_text(&t, &Option(Environment).None)}`),
+          (.Some(l), .Some(t)) => binds.push(`${l} :: ${_gbc_arg_text(&t, &Option(Environment).None)}`),
           _ => ()
         );
       });
       (k : usize) = usize(0);
       while(k < open.len(), k = (k + usize(1)), {
         if(!tw_al.*.*.items.contains(&open(k)), {
-          binds.push(`${open(k)} := …`);
+          binds.push(`${open(k)} :: …`);
         });
       });
       if(binds.len() > usize(0), {
@@ -2184,14 +2186,12 @@ check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)
 /// The form of a `where(...)` clause, checked where the clause is first read
 /// (a function or type constructor's signature, a trait, an impl header, a
 /// derive) before any reader filters its entries (VERDICTS-84 §4): it holds
-/// one bound `L <: R`, and a second one is E0957. A trait and a derive read a
-/// list too (`lists`) while the seed reads one `where(...)` there: std writes
-/// theirs so until v0.2.95. An `L : R` entry is E0624
+/// one bound `L <: R`, and a second one is E0957. An `L : R` entry is E0624
 /// with the repair `:` -> `<:` (`where` takes no labels, so the rewrite is the
 /// only reading); any other entry is the form error. The impl and derive readers used to skip
 /// such an entry, which registered the impl without the bound
 /// (issues/fixed/2026-11-25-a-colon-spelled-where-bound-on-an-impl-or-derive-is-silently-dropped.md).
-check_where_clause_form :: (fn(where_expr : &AstExpr, lists : bool) -> Result(unit, AnyError))({
+check_where_clause_form :: (fn(where_expr : &AstExpr) -> Result(unit, AnyError))({
   entries := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
@@ -2199,9 +2199,7 @@ check_where_clause_form :: (fn(where_expr : &AstExpr, lists : bool) -> Result(un
   );
   match(
     entries.get(usize(1)),
-    .Some(second) => if(!lists, {
-      return(.Err(second_item_error(second, BK_WHERE, "bound")));
-    }),
+    .Some(second) => return(.Err(second_item_error(second, BK_WHERE, "bound"))),
     .None => ()
   );
   (i : usize) = usize(0);
@@ -5227,14 +5225,6 @@ global_require_mut :: (fn(gv : &Variable, tok : &Token, how : &String, ctx : &Ev
 /// through a `ref` handle the binding holds or through a borrow it is does
 /// not write the binding and is not listed.
 (g_audit_mut_bindings : bool) = debug_knob(`YO_AUDIT_MUT_BINDINGS`).is_some();
-/// `yo fix` repairs every E0917 of a file in one evaluation: a site that has
-/// a repair is recorded (`emit_deferred_error`) and the evaluation goes on. It
-/// stopped at the first one, and `fix` gives up after ten passes
-/// (issues/fixed/2026-12-31-fix-marks-one-binding-a-pass-and-stops-after-ten.md).
-(mut(g_mut_repairs_collect) : bool) = false;
-set_mut_repairs_collect :: (fn(v : bool) -> unit)({
-  g_mut_repairs_collect = v;
-});
 // ---------------------------------------------------------------------------
 // Decision 43 N1f/N3: a closure that is `FnMut` by its captures at an `Fn` slot
 // ---------------------------------------------------------------------------
@@ -5423,8 +5413,7 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
     return(.Ok(()));
   });
   repaired := with_primary_repair_at_token(&err, &v.*.*.token, &`mut(${name})`, &`declare \`${name}\` as \`mut(${name})\``);
-  if(g_mut_repairs_collect, {
-    repaired.diagnostics.iter().for_each(d => emit_deferred_error(d));
+  if(collect_repairs(&repaired.diagnostics), {
     return(.Ok(()));
   });
   try(raise_flow_violation(&repaired, ctx));
@@ -5483,7 +5472,38 @@ place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalConte
   // `s(i)` with `s := xs.as_mut()`: the element of what the reference refers to.
   if(crossed_index_mut && match(&root, .Some(v) => variable_holds_reference_value(v), .None => false), Option(Variable).None, root)
 });
-/// E0908: a write of `place` that goes through a `&` reference field
+/// `e` where `place` is the node `e.*`; `.None` for any other place. The `*` of a
+/// reference field or a reference binding is a mark on the read itself
+/// (`is_reference_deref_site`), and no node.
+_starred_object :: (fn(place : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(place))) -> (r : Option(AstExpr)))(
+  match(
+    place,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => if(
+      ast_expr_is_fn_call_of(place, BF_DOT, Option(usize).Some(usize(2))) && match(parts.get(usize(1)), .Some(star) => ast_expr_is_atom_of(star, "*"), .None => false),
+      parts.get(usize(0)).cloned(),
+      Option(AstExpr).None
+    ),
+    Rc(.Atom(..)) => Option(AstExpr).None
+  )
+);
+/// E0908 for a write at `tok` through the place `held`, a `&` reference that an element, a
+/// part, a payload or a call's result holds.
+raise_write_through_shared_reference :: (fn(held : &AstExpr, tok : &Token, ctx : &EvalContext, ensures(raised.is_err() || borrow_facts_on())) -> (raised : Result(unit, AnyError)))({
+  text := _place_text(held);
+  raise_unowned_violation(
+    &with_code(
+      format_error_message_with_help(
+        tok,
+        `Cannot write through \`${text}\`: it is a \`&\` reference, a read-only borrow of the place it refers to.`,
+        Option(String).Some(`hold a \`&mut\` reference there to write through it, or copy the value into a local first (\`q := ${text}.*;\`) and write the copy`)
+      ),
+      E_WRITE_THROUGH_BORROW
+    ),
+    ctx
+  )
+});
+/// E0908: a write of `place` that goes through a `&` reference: any `.*` of a
+/// `&T` on the path, up to a raw pointer or a `ref` object, and a `&` reference field
 /// (`v.at.* = x`, `v.at.f = x` or `&mut v.at` with `at : &(T, p)`, decision
 /// 43 step 2 N1e-2). The field lends the place it refers to read-only, as a
 /// `&T` parameter does; a `&mut` field lends it writable. `lent_by_marker`:
@@ -5491,11 +5511,11 @@ place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalConte
 /// receiver or a reference passed whole); when the place is the field
 /// itself, the message says that the lend is of the reference field.
 reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Token, lent_by_marker : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
-  if(g_reference_field_reads.with(_c_len_2) == usize(0), {
-    return(.Ok(()));
-  });
   (cur : AstExpr) = ast_rewritten_node(&ast_expr_strip_borrow_marker(place));
   (rw_top : bool) = true;
+  // What a raw pointer or a `ref` object's handle leads to is another place.
+  (behind_handle : bool) = false;
+  (by_owner : bool) = owner_deref_object(&ast_expr_strip_borrow_marker(place)).is_some();
   while(!ast_expr_is_atom(&cur), {
     match(
       reference_field_read_type(ast_expr_id(&cur)),
@@ -5534,6 +5554,31 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
       }),
       .None => ()
     );
+    match(
+      _starred_object(&cur),
+      .Some(object) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object)),
+        .Some(held) => match(
+          t_refine_inner(&held.ty()),
+          // A name that holds the reference is the rule of its binding
+          // (`place_root_require_writable`).
+          Rc(.Reference(_, false, _)) => if(!behind_handle && (!ast_expr_is_atom(&object) || is_reference_deref_site(&ast_expr_token(&object))), {
+            return(raise_write_through_shared_reference(&object, tok, ctx));
+          }),
+          Rc(.Pointer(_)) => {
+            behind_handle = true;
+          },
+          _ => ()
+        ),
+        .None => ()
+      ),
+      .None => ()
+    );
+    // A call that gives a `&` place (`first(&l).*`), and no owner's `.*`, which
+    // a write turns into its `deref_mut`.
+    if(!behind_handle && !by_owner && match(projection_call_mode_of(&cur, ctx), .Some(gives_mut) => !gives_mut, .None => false), {
+      return(raise_write_through_shared_reference(&cur, tok, ctx));
+    });
     rw_top = false;
     (rw_next : AstExpr) = match(
       Rc.clone(cur),
@@ -5544,6 +5589,9 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
       ),
       Rc(.Atom(..)) => Rc.clone(cur)
     );
+    // A field of a `ref` object is in the object, behind its handle.
+    behind_handle = (behind_handle || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rw_next)), .Some(held) => is_reference_struct_type(&held.ty()), .None => false));
+    by_owner = owner_deref_object(&rw_next).is_some();
     cur = ast_rewritten_node(&rw_next);
   });
   .Ok(())
@@ -5564,6 +5612,65 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
     .None => .Ok(())
   )
 );
+/// The variable of `env` with the id `id`.
+_variable_of_id :: (fn(env : &Environment, id : usize, ensures(match(&r, .Some(v) => (v.*.*.id() == id), .None => true))) -> (r : Option(Variable)))({
+  (fi : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    frame := match(env.frame_at(fi), .Some(f) => f, .None => continue);
+    (vi : usize) = usize(0);
+    while(vi < frame.variables_len(), vi = (vi + usize(1)), {
+      match(frame.variable_at(vi), .Some(v) => if(v.*.id() == id, return(.Some(v))), .None => ());
+    });
+  });
+  .None
+});
+/// E0959: `place` is assigned or lent `&mut` in a `requires`, `ensures`,
+/// `invariant` or `decreases`, and its root is bound outside the clause. A
+/// clause states a fact: whether it runs is the compiler's choice (a
+/// `decreases` never does, a proved clause need not), so a write in it would
+/// change the program by that choice. The clause's own locals are written
+/// freely, and so are those of a function it calls. `place` may be a target
+/// not evaluated yet; an element step is then left to the call after it.
+reject_write_in_clause :: (fn(place : &AstExpr, tok : &Token, how : &String, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  outer := match(&ctx.clause_env, .Some(e) => Rc.clone(e), .None => return(.Ok(())));
+  (cur : AstExpr) = ast_rewritten_node(&ast_expr_strip_borrow_marker(place));
+  while(!ast_expr_is_atom(&cur), {
+    next := match(
+      Rc.clone(cur),
+      Rc(.FnCall(_, wc_callee, Rc(wc_args), wc_infix, _)) => cond(
+        ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))) => wc_args.get(usize(0)).cloned(),
+        (!wc_infix && (_is_subscript_place(&cur, ctx) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&wc_callee)), .Some(ci) => is_array_type(&ci.ty()), .None => false))) => Option(AstExpr).Some(Rc.clone(wc_callee)),
+        true => Option(AstExpr).None
+      ),
+      Rc(.Atom(..)) => Option(AstExpr).None
+    );
+    cur = match(next, .Some(n) => ast_rewritten_node(&n), .None => return(.Ok(())));
+  });
+  name := ast_expr_token(&cur).*.value.*.clone();
+  (root : Variable) = match(find_variable_in_env(env, name.clone()), .Some(v) => v, .None => return(.Ok(())));
+  while(_variable_of_id(&outer, root.*.id()).is_none(), {
+    // A binding of a `&mut` match, or `y := &mut place`, writes its root.
+    lent_from := match(variable_inout_borrow_root_id(&root), .Some(id) => _variable_of_id(env, id), .None => return(.Ok(())));
+    root = match(lent_from, .Some(v) => v, .None => return(.Ok(())));
+  });
+  // The binding outside the clause, named when the write goes through another.
+  outside := root.*.name.clone();
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            &`Cannot ${how} \`${name}\` in a contract clause: \`${outside}\` is bound outside the clause, and a clause changes nothing.`,
+            Option(String).Some(`write \`${outside}\` in a statement of its own, or let the clause write a local that it declares`)
+          ),
+          E_WRITE_IN_CLAUSE
+        )
+      )
+    )
+  )
+});
 /// Decision 47 step 2: the place `place` (`x`, `x.f`, `x(i)`) is written at
 /// `tok`, by a field or element store, an exclusive lend or a `&mut self`
 /// call. The binding at its root is written unless the place reaches its
@@ -5577,6 +5684,7 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
 /// `lent_by_marker`: the place is lent by a written `&mut`
 /// (`reject_write_through_shared_reference_field`).
 place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_ok : bool, lent_by_marker : bool, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  try(reject_write_in_clause(place, tok, how, env, ctx));
   try(reject_write_through_shared_reference_field(place, tok, lent_by_marker, ctx));
   root := place_root_binding(place, env, ctx);
   try(place_root_require_writable(&root, tok, how, env, ctx));
@@ -6231,7 +6339,8 @@ reset_sibling_flow_state :: (fn(env : &Environment, prev_arm : &Option(AstExpr))
     );
   });
 });
-/// Does a `match` arm pattern anywhere in `e` bind `name`?
+/// Does a `match` arm pattern anywhere in `e` bind `name`? The guard of an arm
+/// (`(p && (g))`) reads names and binds none.
 _pattern_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
@@ -6247,9 +6356,16 @@ _pattern_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
                 Rc.clone(a),
                 Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(
                   arm_args.get(usize(0)).cloned(),
-                  .Some(pat) => if(_atom_named_in(&pat, name.clone()), {
-                    return(true);
-                  }),
+                  .Some(guarded) => {
+                    pat := match(
+                      &guarded,
+                      Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(&guarded, "&&", Option(usize).Some(usize(2))), parts.get(usize(0)).cloned(), Option(AstExpr).None),
+                      Rc(.Atom(..)) => Option(AstExpr).None
+                    ).unwrap_or(guarded);
+                    if(_atom_named_in(&pat, name.clone()), {
+                      return(true);
+                    });
+                  },
                   .None => ()
                 ),
                 Rc(.Atom(..)) => ()
@@ -8420,6 +8536,21 @@ adopt_byte_pointer_literal :: (fn(e : &AstExpr, ty : &TypeValue, env : &Environm
     )
   );
 });
+/// Whether `ty` names one of the type `variables`.
+names_type_variable_of :: (fn(ty : &TypeValue, variables : &ArrayList(TypeValue), ensures(!r || !variables.is_empty())) -> (r : bool))(
+  !variables.is_empty() && get_all_some_types(ty).iter().any(t => variables.iter().any(v => are_types_identical(t, v)))
+);
+/// Whether an arm of type `arm` says what the arms before it, which join at
+/// `joined`, left open: a bare `.None` took the type of its slot, `Option(B)`,
+/// while `B` is being solved, and this arm is an `Option(i32)`.
+arm_solves_slot :: (fn(joined : &TypeValue, arm : &TypeValue, slot : &Option(ExpectedTypeCtx), ensures(!r || slot.is_some())) -> (r : bool))(
+  match(
+    slot,
+    .Some(s) => (!is_type_variable(joined) && !type_contains_some_type_deep(arm) && names_type_variable_of(joined, &get_all_some_types(&s.ty))),
+    .None => false
+  )
+);
+export(names_type_variable_of, arm_solves_slot);
 /// Give a `never`-typed expression the type of the context it flows into
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.6). The type checker has already
 /// accepted it there — `never` flows into every type — and codegen needs a
@@ -13700,9 +13831,11 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
       // joins (R-COMP; over-approximation is sound — §4's propagation) — an
       // ATOM component too (`.Some(x)`'s payload is the for-element binding,
       // whose registered places are the collection's; R-READ answers atoms).
+      // The parameters of a closure literal are no component: they have no value
+      // where the literal stands.
       oc_ft := projection_call_callee_type(&stripped, ctx);
       if(oc_ft.is_none(), {
-        (ci : usize) = usize(0);
+        (ci : usize) = if(_lb_is_arrow_literal(&stripped), usize(1), usize(0));
         while(ci < fc_args.len(), {
           match(
             fc_args.get(ci).cloned(),
@@ -14173,7 +14306,8 @@ _origin_bound_names_into :: (
     env : &Environment,
     out : &mut ArrayList(OriginRootPlace),
     // No name, nothing unbound; and `out` only grows.
-    ensures((names.len() > usize(0)) || r, out.len() >= old(out.len()))
+    ensures((names.len() > usize(0)) || r),
+    ensures(out.len() >= old(out.len()))
   ) -> (r : bool)
 )({
   (all_bound : bool) = true;
@@ -21364,7 +21498,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, reference_depth, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, CallParams, call_params, fn_params, method_call_receiver, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance, param_is_static_reference);
+export(raise_write_through_shared_reference, RepointHidden, reference_depth, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, CallParams, call_params, fn_params, method_call_receiver, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance, param_is_static_reference);
 export(with_declared_origins, method_call_fn_type, type_argument_is_invariant, _unlabeled_value);
 export(reference_crossed_at, place_is_behind_reference);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
@@ -21477,4 +21611,4 @@ export(
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names, ctor_over_variables);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, set_mut_repairs_collect, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, reject_write_in_clause, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);

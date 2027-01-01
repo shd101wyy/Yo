@@ -17,7 +17,7 @@
 { TypeValue, t_slot_pointee, t_slot_is_borrow, t_refine_inner, SharedList, shared_list } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name, bump_trait_impl_epoch } :: import("../types/utils.yo");
-{ is_function_type, type_decl_module, is_primitive_type, declares_extern_type } :: import("../types/guards.yo");
+{ is_function_type, type_decl_module, is_primitive_type, declares_extern_type, get_adopted_extern_c_type, register_adopted_extern_c_type, type_decl_id } :: import("../types/guards.yo");
 { type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 { TypeMark } :: import("../types/compatibility.yo");
@@ -30,6 +30,9 @@
   ast_expr_id,
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
+  AstExprNode,
+  clone_expr_fresh_ids,
+  alloc_global_expr_id,
   ast_expr_is_atom,
   ast_expr_is_atom_and_operator,
   ast_expr_to_string,
@@ -62,7 +65,8 @@
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
-{ Token } :: import("../token.yo");
+{ Token, is_operator_char } :: import("../token.yo");
+{ default_member_trait, type_id_or_empty } :: import("./values/type-trait-methods.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
 { printed_code_hash, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text, line_of_row } :: import("../utils.yo");
@@ -398,7 +402,9 @@ DefaultCopyInfo :: struct(
   /// The specialization in progress when the copy's evaluation began, `""`
   /// for none. A specialization the body asks for is another one, so the two
   /// tell which of them is innermost (`enclosing_instance`).
-  under : String
+  under : String,
+  /// The id of the trait that has the default.
+  trait_id : String
 );
 derive(DefaultCopyInfo, Clone);
 // ---------------------------------------------------------------------------
@@ -629,6 +635,12 @@ EvalContext :: (
     /// contracted executable function, because nothing can cite a law
     /// (SPEC_AND_PROOF.md §4.2). A function body never inherits it.
     is_law_clause : bool,
+    /// The environment the clause being evaluated stands in: a `requires`,
+    /// `ensures`, `invariant` or `decreases` writes none of its bindings
+    /// (`reject_write_in_clause`). `.None` outside a clause and in an `assert`,
+    /// a statement, which may write. A closure written in the clause is part of
+    /// it; the body of a function the clause calls is not.
+    clause_env : Option(Environment),
     /// The argument of the `ghost(...)` statement being evaluated: when the
     /// call arm reaches that call, a callee that is not a lemma is reported as
     /// the statement's form error rather than as the callee's. An id, not a
@@ -724,6 +736,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_inside_io_async_call : false,
     spec_context : SpecContext.Exec,
     is_law_clause : false,
+    clause_env : Option(Environment).None,
     ghost_statement_call : Option(ExprId).None,
     ghost_binding_call : Option(ExprId).None,
     is_evaluating_generic_impl_specialization : false,
@@ -1616,9 +1629,15 @@ ModuleWalkData :: struct(
   impls : ArrayList(PendingDef),
   /// index in begin_exprs → its entry (the walker's per-statement check).
   by_index : HashMap(usize, PendingDef),
+  /// The names that a `c_include` of the module declares as types, each with its
+  /// C spelling. A Yo type of one of them is laid out by the header.
+  header_types : HashMap(String, String),
   /// The statement that the walker is at; those above it have run or are in
   /// `defs`.
-  reached : RefCell(usize)
+  reached : RefCell(usize),
+  /// A member's label → the places in `impls` of the statements that declare it.
+  /// Filled at the first question (`force_members_declared_later`).
+  declaring : RefCell(Option(HashMap(String, ArrayList(usize))))
 );
 impl(
   ModuleWalkData,
@@ -1630,11 +1649,12 @@ impl(
   begin_expr_at : (fn(self : &Self, i : usize) -> Option(AstExpr))(self.begin_exprs.with(xs => xs.get(i).cloned())),
   /// A copy of the statement list (the AST nodes are shared handles).
   begin_exprs_snapshot : (fn(self : &Self) -> ArrayList(AstExpr))(self.begin_exprs.with(_vh_mwd_be_begin_exprs_snapshot)),
-  set_begin_expr : (fn(self : &Self, i : usize, e : AstExpr) -> unit)(
+  set_begin_expr : (fn(self : &Self, i : usize, e : AstExpr) -> unit)({
+    _ := self.declaring.replace(.None);
     self.begin_exprs.with_mut(xs => {
       xs(i) = Rc.clone(e);
     })
-  ),
+  }),
   has_ctx : (fn(self : &Self) -> bool)(self.ctx.with(_vh_mwd_ctx_has_ctx)),
   /// A fresh copy of the walk's context (`copy_eval_context`), if it kept one.
   ctx_copy : (fn(self : &Self) -> Option(EvalContext))(
@@ -2398,6 +2418,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     spec_context : ctx.spec_context,
     is_law_clause : ctx.is_law_clause,
+    clause_env : ctx.clause_env.clone(),
     ghost_statement_call : ctx.ghost_statement_call,
     ghost_binding_call : ctx.ghost_binding_call,
     function_return_impl_concrete_type : ctx.function_return_impl_concrete_type.clone(),
@@ -3075,6 +3096,139 @@ _impl_receiver :: (fn(e : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call(e
     Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
+/// The type that the `c_include` member `member` declares, `Name : Type` or
+/// `Name : c_type("<C spelling>")`: its name and its C spelling.
+header_type_member :: (fn(member : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call(member))) -> (r : Option(Tuple(String, String))))({
+  if(!ast_expr_is_fn_call_of(member, BK_COLON, .Some(usize(2))), {
+    return(.None);
+  });
+  pair := match(member, Rc(.FnCall(_, _, Rc(pair), _, _)) => pair.clone(), Rc(.Atom(..)) => return(.None));
+  name := ast_expr_token(&pair(usize(0))).*.value.*.clone();
+  said := Rc.clone(pair(usize(1)));
+  if(ast_expr_is_atom(&said), {
+    return(if(ast_expr_token(&said).*.value.* == "Type", .Some((name.clone(), name)), .None));
+  });
+  if(!ast_expr_is_fn_call_of(&said, "c_type", .Some(usize(1))), {
+    return(.None);
+  });
+  quoted := match(&said, Rc(.FnCall(_, _, Rc(args), _, _)) => ast_expr_token(&args(usize(0))).*.value.*.clone(), Rc(.Atom(..)) => return(.None));
+  if((quoted.len() > usize(2)) && quoted.starts_with("\""), .Some((name, quoted.substring(usize(1), quoted.len() - usize(1)))), .None)
+});
+/// The types that the `c_include`s among the module-level statements `stmts`
+/// declare, by their names.
+_header_types_of :: (fn(stmts : &ArrayList(AstExpr), ensures(!stmts.is_empty() || r.is_empty())) -> (r : HashMap(String, String)))({
+  mut(found) := HashMap(String, String).new();
+  for(stmts, stmt => {
+    said := match(
+      stmt,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(stmt, BK_CONST, .Some(usize(2))), Rc.clone(args(usize(1))), Rc.clone(stmt.*)),
+      Rc(.Atom(..)) => Rc.clone(stmt.*)
+    );
+    if(ast_expr_is_fn_call_of(&said, BK_C_INCLUDE, .None), {
+      match(
+        &said,
+        Rc(.FnCall(_, _, Rc(members), _, _)) => for(
+          members,
+          member => match(
+            header_type_member(member),
+            .Some((name, c_name)) => {
+              _before := found.insert(name, c_name);
+            },
+            .None => ()
+          )
+        ),
+        Rc(.Atom(..)) => ()
+      );
+    });
+  });
+  found
+});
+/// The definition `def` of the walk `walk` is evaluated. A Yo type that a
+/// `c_include` of the module says a header lays out is the header's from here
+/// on, wherever the `c_include` stands: its size, the addresses of its fields
+/// and its derived impls are asked before the walk reaches the statement, which
+/// then adds the header's name.
+note_type_of_a_header :: (fn(walk : &ModuleWalk, def : &PendingDef) -> unit)({
+  c_name := match(walk.*.*.header_types.get(&def.*.*.name).cloned(), .Some(found) => found, .None => return(()));
+  variable := match(def.*.*.variable(), .Some(found) => found, .None => return(()));
+  ty := match(variable.*.value().get(usize(0)), .Some(Rc(.TypeVal(found))) => Rc.clone(found), _ => return(()));
+  if(get_adopted_extern_c_type(&ty).is_none(), {
+    match(type_decl_id(&ty), .Some(id) => register_adopted_extern_c_type(&id, &c_name, &String.new()), .None => ());
+  });
+});
+/// The statements of a module as they are evaluated: an `impl` that holds several
+/// parts, the type's own members (`name : value`) and trait entries, is an `impl`
+/// for each part, with the binders, clauses and the receiver of the whole. A member
+/// is found by a lookup before its position when its impl is pending or in
+/// flight, and an impl evaluates one trait entry at a time: a call in an
+/// earlier part found another trait's member, or none.
+module_statements :: (fn(begin_exprs : &ArrayList(AstExpr), ensures(r.len() >= begin_exprs.len())) -> (r : ArrayList(AstExpr)))({
+  mut(r) := ArrayList(AstExpr).new();
+  for(begin_exprs, e => _push_impl_parts(e, &mut r));
+  r
+});
+_push_impl_parts :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), ensures(out.len() > old(out.len()))) -> unit)({
+  if(!ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, .None), {
+    out.push(Rc.clone(e.*));
+    return(());
+  });
+  receiver := match(_impl_receiver(e), .Some(r) => ast_expr_id(&r), .None => ast_expr_id(e));
+  match(
+    e,
+    Rc(.FnCall(id, head, Rc(args), infix, tok)) => {
+      // Each part: the positions of its arguments. The own members are one.
+      mut(parts) := ArrayList(ArrayList(usize)).new();
+      (own : Option(usize)) = Option(usize).None;
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(!_is_shared_impl_argument(&args(i), receiver), {
+          is_member := ast_expr_is_fn_call_of(&args(i), BK_COLON, .Some(usize(2)));
+          match(
+            if(is_member, own, Option(usize).None),
+            .Some(p) => parts(p).push(i),
+            .None => {
+              if(is_member, {
+                own = Option(usize).Some(parts.len());
+              });
+              mut(part) := ArrayList(usize).new();
+              part.push(i);
+              parts.push(part);
+            }
+          );
+        });
+      });
+      if(parts.len() < usize(2), {
+        out.push(Rc.clone(e.*));
+        return(());
+      });
+      (p : usize) = usize(0);
+      while(p < parts.len(), p = (p + usize(1)), {
+        mut(part_args) := ArrayList(AstExpr).new();
+        (j : usize) = usize(0);
+        while(j < args.len(), j = (j + usize(1)), {
+          cond(
+            _is_shared_impl_argument(&args(j), receiver) => part_args.push(if(p == usize(0), Rc.clone(args(j)), clone_expr_fresh_ids(&args(j)))),
+            parts(p).contains(&j) => part_args.push(Rc.clone(args(j))),
+            true => ()
+          );
+        });
+        // The first part is the node that stands in the source.
+        out.push(
+          cond(
+            (p == usize(0)) => Rc.new(AstExprNode.FnCall(id.*, Rc.clone(head.*), Rc.new(part_args), infix.*, tok.clone())),
+            true => Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), clone_expr_fresh_ids(&head.*), Rc.new(part_args), infix.*, tok.clone()))
+          )
+        );
+      });
+    },
+    Rc(.Atom(..)) => out.push(Rc.clone(e.*))
+  );
+});
+/// Is `arg` of an `impl` with the receiver node `receiver` no part of its own: the
+/// receiver, `generic(...)`, `duck(...)` or `where(...)`?
+_is_shared_impl_argument :: (fn(arg : &AstExpr, receiver : ExprId, ensures(r || (ast_expr_id(arg) != receiver))) -> (r : bool))(
+  (ast_expr_id(arg) == receiver) || ast_expr_is_fn_call_of(arg, BK_GENERIC, .None) || ast_expr_is_fn_call_of(arg, BK_DUCK, .None) || ast_expr_is_fn_call_of(arg, BK_WHERE, .None)
+);
 /// Classify one module-level statement. `.Some(def)` for a deferrable
 /// statement, `.None` for an ordered one (imports, pragmas, runtime
 /// globals, destructurings, bare expressions, exports).
@@ -3496,7 +3650,9 @@ begin_module_walk :: (
       defs : defs.clone(),
       impls : impls,
       by_index : by_index,
-      reached : RefCell(usize).new(usize(0))
+      header_types : _header_types_of(begin_exprs),
+      reached : RefCell(usize).new(usize(0)),
+      declaring : RefCell(Option(HashMap(String, ArrayList(usize)))).new(.None)
     )
   );
   // Phase 3 (§6): record each definition's source hash as of THIS walk. A
@@ -3926,6 +4082,7 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
       if(!def.*.*.is_impl && def.*.*.variable().is_none(), {
         def.*.*.set_variable(module_frame_variable(walk, def.*.*.name.clone()));
       });
+      note_type_of_a_header(walk, def);
     },
     .Some(msg) => {
       def.*.*.set_state(PendingDefState.Failed);
@@ -4099,6 +4256,18 @@ resolve_pending_definition :: (fn(name : &String, module_path : &String) -> Pend
     )
   )
 );
+/// Evaluate the definition of the type `name` of the module at `module_path`
+/// when it stands below the `c_include` that names it. Returns the failure.
+define_type_of_a_header :: (fn(name : &String, module_path : &String, ensures(r.is_none() || !name.is_empty())) -> (r : Option(String)))({
+  walk := match(_active_walk_for(module_path), .Some(found) => found, .None => return(.None));
+  for(
+    &walk.*.defs,
+    def => if((def.*.*.name == name.*) && !def.*.*.is_impl && def.*.*.members().is_empty() && match(def.*.*.state(), .Unforced => true, _ => false), {
+      return(force_pending_def(&walk, def));
+    })
+  );
+  .None
+});
 /// Outcome of a method/trait-miss impl forcing (§4.4).
 PendingImplOutcome :: enum(NoneForced, Forced, Error(msg : String));
 /// Does the `impl(...)` statement `expr` declare a member labelled `label`:
@@ -4315,17 +4484,21 @@ force_pending_trait_impls_for_type_name :: (fn(head : &TypeHead, trait_name : &S
 /// `force_pending_impls_for_type_name` forces none of the type's others, so
 /// this forces those that declare a member of `wanted`, and else the type's
 /// derives, which register whole impls.
-force_pending_supertrait_impls :: (fn(head : &TypeHead, wanted : &TypeValue, ensures(!head.name.is_empty() || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
-  if(head.name.is_empty(), {
+force_pending_supertrait_impls :: (fn(head : &TypeHead, wanted : &TypeValue, ensures(!head.name.is_empty() || !head.builtin.is_empty() || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
+  // A built-in type is named by what it is written with, and not all of its
+  // impls are forced (`force_pending_impls_for_type_name`).
+  is_builtin := head.name.is_empty();
+  if(is_builtin && head.builtin.is_empty(), {
     return(PendingImplOutcome.NoneForced);
   });
-  (outcome : PendingImplOutcome) = force_pending_impls_for_type_name(head, Option(String).None);
+  by_name := TypeHead(name : if(is_builtin, head.builtin.clone(), head.name.clone()), module : if(is_builtin, .None, head.module.clone()), builtin : head.builtin.clone());
+  (outcome : PendingImplOutcome) = if(is_builtin, PendingImplOutcome.NoneForced, force_pending_impls_for_type_name(&by_name, Option(String).None));
   labels := match(wanted, Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
   (i : usize) = usize(0);
   while((i < labels.len()) && match(&outcome, .NoneForced => true, _ => false), i = (i + usize(1)), {
-    outcome = _force_pending_impls_pass(head, Option(String).Some(labels(i).clone()), false, Option(String).None);
+    outcome = _force_pending_impls_pass(&by_name, Option(String).Some(labels(i).clone()), false, Option(String).None);
   });
-  match(&outcome, .NoneForced => _force_pending_impls_pass(head, Option(String).None, true, Option(String).None), _ => outcome)
+  match(&outcome, .NoneForced => if(is_builtin, outcome, _force_pending_impls_pass(&by_name, Option(String).None, true, Option(String).None)), _ => outcome)
 });
 /// `force_pending_trait_impls_for_type_name` for a check that runs once the
 /// impl in flight is registered whole: an impl of its own type further down
@@ -4816,6 +4989,144 @@ impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &Stri
     found
   })
 );
+/// Where the type's own member `label` of an in-flight impl of `receiver` stands:
+/// the newest such impl, and the field in it. A trait's member is not one.
+impl_in_flight_own_member :: (fn(receiver : &TypeValue, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(Tuple(usize, usize))))({
+  (receiver_key : Option(String)) = Option(String).None;
+  (i : usize) = impl_in_flight_len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    at := g_impls_in_flight.with({ i, label : &label.* }(xs) => xs(i).fields.iter().position(f => (!f.is_inner && (f.label == label.*))));
+    match(
+      at,
+      .Some(field_idx) => {
+        key := receiver_key.clone().unwrap_or(type_key(receiver));
+        in_flight := g_impls_in_flight.with({ i }(xs) => Rc.clone(xs(i).receiver_ty));
+        if(type_key(&in_flight) == key, {
+          return(Option(Tuple(usize, usize)).Some((i, field_idx)));
+        });
+        receiver_key = Option(String).Some(key);
+      },
+      .None => ()
+    );
+  });
+  Option(Tuple(usize, usize)).None
+});
+/// The labels of the members that the `impl(...)` statement `expr` declares, as
+/// `_impl_expr_declares` reads them. Those of a `derive(...)` are its traits'; the
+/// operators of `Eq` and `Ord` are asked for by nobody
+/// (`force_members_declared_later`).
+_impl_expr_labels :: (fn(expr : &AstExpr, of_derive : bool, ensures(labels.is_empty() || ast_expr_is_fn_call(expr))) -> (labels : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  parts := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
+  if(of_derive, {
+    for(parts.iter().skip(usize(1)), part => {
+      name := _impl_arg_trait_name(part);
+      cond(
+        (name == "Clone") => out.push(String.from("clone")),
+        (name == "Hash") => out.push(String.from("hash")),
+        (name == "Default") => out.push(String.from("default")),
+        (name == "Debug") => {
+          out.push(String.from("debug_fmt"));
+          out.push(String.from("debug_string"));
+        },
+        true => ()
+      );
+    });
+    return(out);
+  });
+  for(parts.iter().skip(usize(1)), part => {
+    members := cond(
+      ast_expr_is_fn_call_of(part, BK_COLON, Option(usize).Some(usize(2))) => {
+        mut(one) := ArrayList(AstExpr).new();
+        one.push(Rc.clone(part.*));
+        one
+      },
+      true => match(part, Rc(.FnCall(_, _, Rc(inner), _, _)) => inner.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
+    );
+    for(
+      &members,
+      m => match(
+        m,
+        Rc(.FnCall(_, _, Rc(sides), _, _)) => if(ast_expr_is_fn_call_of(m, BK_COLON, Option(usize).Some(usize(2))), {
+          out.push(ast_expr_token(&sides(usize(0))).*.value.*.clone());
+        }),
+        Rc(.Atom(..)) => ()
+      )
+    );
+  });
+  out
+});
+/// Is the `impl(...)` statement `expr` of one of the traits `names`?
+_names_trait_of :: (fn(expr : &AstExpr, names : &ArrayList(String), ensures(!r || !names.is_empty())) -> (r : bool))(names.iter().any({ expr }(n) => _impl_expr_names_trait(expr, n)));
+_is_unforced :: (fn(def : &PendingDef, ensures(!r || match(def.*.*.state(), .Failed => false, _ => true))) -> (r : bool))(match(def.*.*.state(), .Unforced => true, _ => false));
+/// The running module's walk and the places in its `impls` of the statements that
+/// declare `label`, when one of them is not evaluated yet.
+_places_declaring :: (fn(label : &String, ensures(r.is_none() || (g_module_walks.with(_c_len_1) > usize(0)))) -> (r : Option(Tuple(ModuleWalk, ArrayList(usize)))))({
+  // `Ord` and `ComptimeOrd` both give `<`: the operands choose, not the impls.
+  if(label.chars().next().map(c => is_operator_char(c)).unwrap_or(true), {
+    return(.None);
+  });
+  walk := match(g_module_walks.with(xs => xs.last().cloned()), .Some(w) => w, .None => return(.None));
+  if(walk.*.declaring.with(d => d.is_none()), {
+    mut(index) := HashMap(String, ArrayList(usize)).new();
+    for(
+      usize(0) .. walk.*.impls.len(),
+      i => for(_impl_expr_labels(&walk.*.impls(i).*.expr(), walk.*.impls(i).*.is_derive()), l => {
+        mut(places) := index.remove(&l).unwrap_or(ArrayList(usize).new());
+        places.push(i);
+        _ := index.insert(l, places);
+      })
+    );
+    _ := walk.*.declaring.replace(.Some(index));
+  });
+  places := match(
+    walk.*.declaring.with({ label : &label.* }(d) => match(d, .Some(index) => index.get(label).cloned(), .None => .None)),
+    .Some(p) => p,
+    .None => return(.None)
+  );
+  if(places.iter().any({ walk : &walk }(i) => _is_unforced(&walk.*.*.impls(i.*))), Option(Tuple(ModuleWalk, ArrayList(usize))).Some((walk, places)), .None)
+});
+/// Whether an impl that is not evaluated yet, of any type, declares `label` in the
+/// module that is being evaluated: asked before `force_members_declared_later`.
+declared_later :: (fn(label : &String, ensures(!r || (g_module_walks.with(_c_len_1) > usize(0)))) -> (r : bool))(_places_declaring(label).is_some());
+/// Force the impls of `receiver` that declare the member `label` and stand, not
+/// yet evaluated, in the module `at` that is being evaluated. A lookup that found
+/// one member asks this: another impl further down may give the type a method of
+/// its own, which hides a trait's, or a second trait's, which makes the call
+/// ambiguous, and the answer must not depend on which impl stands first. Not
+/// asked while an impl in flight gives the type's own member, which is known.
+/// `known`: the traits of the members found, by id. Another instance of one of
+/// them (`Index(usize)` beside `Index(Range(usize))`) is left: the arguments
+/// choose between those.
+///
+/// An impl below a binding that is still to run is left: it cannot be evaluated
+/// before (`_stands_below_an_open_binding`).
+force_members_declared_later :: (fn(receiver : &TypeValue, label : &String, known : &ArrayList(String), at : &String, ensures((g_module_walks.with(_c_len_1) > usize(0)) || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
+  (walk, places) := match(_places_declaring(label), .Some(p) => p, .None => return(.NoneForced));
+  by_type := type_head_of(receiver);
+  head := if(by_type.name.is_empty(), TypeHead(name : by_type.builtin.clone(), module : .None, builtin : by_type.builtin.clone()), by_type);
+  if(head.name.is_empty() || (canonical_module_path(&walk.*.module_path) != canonical_module_path(at)) || impl_in_flight_own_member(receiver, label).is_some(), {
+    return(.NoneForced);
+  });
+  constructors := ArrayList(String).new();
+  for(known, id => match(lookup_trait_ctor_fid(id).and_then(fid => type_binding_name(&fid)), .Some(name) => constructors.push(name), .None => ()));
+  another := _name_is_another_type(&walk, &_find_def_by_name(&walk.*.defs, &head.name, false), &head);
+  (outcome : PendingImplOutcome) = .NoneForced;
+  for(&places, i => {
+    def := Rc.clone(walk.*.impls(i.*));
+    if(_is_unforced(&def) && def.*.is_impl_of(&head.name) && !(another && _names_own_type(&def)) && !_names_trait_of(&def.*.expr(), &constructors) && !_stands_below_an_open_binding(&walk, &def), {
+      match(
+        force_pending_def(&walk, &def),
+        .Some(msg) => return(.Error(msg)),
+        .None => {
+          outcome = .Forced;
+        }
+      );
+    });
+  });
+  outcome
+});
 /// The index of the DIRECT field at impl argument `top_index`, if that
 /// argument is a pending colon pair.
 impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(usize))(
@@ -4935,10 +5246,21 @@ enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing
 _specialization_id :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
   match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.text().clone(), .None => String.new())
 );
-/// Mark `ctx` as evaluating the copy `copy_id` of a trait default.
-enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, ensures(ctx.default_copy.is_some())) -> unit)({
+/// The id of the trait whose default member `ctx` evaluates for a type: a copy that
+/// an `impl` took, or an instance of a generic impl's. `""` in any other body.
+trait_of_default_in_progress :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || ctx.default_copy.is_some() || (id.len() == usize(0)))) -> (id : String))({
+  spec := _specialization_id(ctx);
+  match(&ctx.default_copy, .Some(dc) => if(dc.under == spec, return(dc.trait_id.clone())), .None => ());
+  match(
+    &ctx.currently_specializing_function,
+    .Some(sf) => match(default_member_trait(&sf.original_func_id), .Some(of) => type_id_or_empty(&of), .None => String.new()),
+    .None => String.new()
+  )
+});
+/// Mark `ctx` as evaluating the copy `copy_id` of a default of the trait `trait_id`.
+enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, trait_id : String, ensures(ctx.default_copy.is_some())) -> unit)({
   under := _specialization_id(ctx);
-  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under));
+  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under, trait_id : trait_id));
 });
 /// Creates a fresh evaluation context for function body evaluation.
 /// Whether the expression being evaluated is ghost (a spec or a proof): the
@@ -5121,6 +5443,7 @@ create_function_body_evaluation_context :: (
     // A function body is never a law's clause, nor the argument of a ghost
     // statement or binding.
     is_law_clause : false,
+    clause_env : ctx.clause_env.clone(),
     ghost_statement_call : Option(ExprId).None,
     ghost_binding_call : Option(ExprId).None,
     is_in_function_call_checking_phase : ctx.is_in_function_call_checking_phase,
@@ -5176,6 +5499,7 @@ export(
   stored_stmt_hash,
   stored_def_count,
   classify_pending_def,
+  module_statements,
   PathCollection,
   path_collection_new,
   LoadModuleResult,
@@ -5281,6 +5605,7 @@ export(
   RunTimeRegion,
   CompileTimeValueAt,
   enclosing_instance,
+  trait_of_default_in_progress,
   enter_default_copy,
   begin_module_walk,
   module_walk_key,
@@ -5302,6 +5627,9 @@ export(
   finished_walk_expr_info_count,
   walk_pending_def_at,
   force_pending_def,
+  header_type_member,
+  define_type_of_a_header,
+  note_type_of_a_header,
   force_pending_count,
   def_key,
   def_key_module,
@@ -5346,6 +5674,7 @@ export(
   truncate_forcing_depths,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
+  impl_in_flight_own_member,
   impl_in_flight_clone_at,
   impl_in_flight_header_at,
   impl_in_flight_field_clone_at,
@@ -5362,6 +5691,8 @@ export(
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   force_pending_impls_for_type_name,
+  force_members_declared_later,
+  declared_later,
   force_pending_supertrait_impls,
   force_pending_impls_of_trait,
   force_pending_trait_impls_for_type_name,

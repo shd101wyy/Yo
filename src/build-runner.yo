@@ -19,7 +19,7 @@ _(env : warm_dbg_env) :: import("std/env");
 // Imported under an alias: `args` collides with the `args` parameter/field used
 // throughout this file (`run_step.args`). Same rename form main.yo uses for `env`.
 { args : proc_args } :: import("std/env");
-{ exists, read, write_string } :: import("std/fs/file");
+{ copy, exists, read, write_string } :: import("std/fs/file");
 { read_dir, DirEntry, symlink, remove_file } :: import("std/fs/dir");
 { glob_match } :: import("std/glob");
 { platform, Platform } :: import("std/process");
@@ -1076,10 +1076,11 @@ _collect_linked_yo_library_names :: (fn(registry : &BuildRegistry, artifact : &B
 /// transitively (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.5.3). A
 /// shared library is found by the loader at RUN time, so its directory travels
 /// with the program as an rpath — otherwise the program builds and then dies
-/// with "image not found". Windows resolves DLLs by directory, so it gets no
-/// rpath. Fills each library's directory and link name, and in `files_out`
-/// the library file itself (`<dir>/lib<name><shared_ext>`) — what the
-/// consumer's stamp hashes, since a link name says nothing about the bytes.
+/// with "image not found". Windows has no rpath: it looks in the program's own
+/// directory, where `_bring_dlls` puts a copy. Fills each library's directory
+/// and link name, and in `files_out` the library file itself
+/// (`<dir>/lib<name><shared_ext>`) — what the consumer's stamp hashes, since a
+/// link name says nothing about the bytes.
 _collect_linked_shared_libs :: (
   fn(
     registry : &BuildRegistry,
@@ -1143,6 +1144,24 @@ _collect_linked_shared_libs :: (
       );
     });
   });
+});
+/// Put a copy of each DLL of `files` into `dir`, the directory of a program that
+/// links them, unless the same bytes are there already.
+_bring_dlls :: (fn(files : &ArrayList(String), dir : &String, io : Io) -> Impl(Future(Result(unit, AnyError))))({
+  owned_files := files.clone();
+  owned_dir := dir.clone();
+  io.async({ owned_files, owned_dir }(e : Io) => {
+    for(&owned_files, f => {
+      from := Path.new(f.as_str());
+      to := Path.new(owned_dir.as_str()).join(Path.new(from.file_name().unwrap_or(f.clone()).as_str()));
+      wanted := e.await(_cache_read_file(f.clone(), e));
+      there := e.await(_cache_read_file(to.to_string(), e));
+      if(wanted.is_some() && (wanted != there), {
+        _bytes := try(e.await(copy(&from, &to, e)));
+      });
+    });
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 // Build DAG
@@ -2494,6 +2513,9 @@ compile_artifact :: (
     link_inputs.extend(shared_files.clone());
     link_entries := e.await(_file_stamp_entries(&link_inputs, e));
     manifest_entries.extend(link_entries);
+    if(is_target_windows(&eff_ti_lib) && !is_lib, {
+      try(e.await(_bring_dlls(&shared_files, &output_dir, e)));
+    });
     stamp_raw := try(
       e.await(
         artifact_input_stamp(
@@ -2689,8 +2711,8 @@ run_executable :: (
     st := try(e.await(cmd.status(e)));
     _cd_back := set_current_dir(Path.new(prev_dir.as_str()));
     if(st.success(), .Ok(Result(unit, String).Ok(())), {
-      code := st.code().unwrap_or(i32(-1));
-      .Ok(Result(unit, String).Err(`Executable exited with code ${code}`))
+      how := match(st.code(), .Some(code) => `exited with code ${code}`, .None => `was ended by signal ${st.signal()}`);
+      .Ok(Result(unit, String).Err(`Executable ${how}`))
     })
   })
 });

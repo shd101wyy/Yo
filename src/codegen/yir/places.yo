@@ -6,11 +6,11 @@
 //! writes nothing, whatever stands after it.
 { String } :: import("std/string");
 { TypeValue } :: import("../../types/definitions.yo");
-{ cell_handle_view, is_dyn_cell_type, is_dyn_type, is_unit_type } :: import("../../types/guards.yo");
+{ cell_handle_view, get_adopted_extern_c_type, is_array_type, is_dyn_cell_type, is_dyn_type, is_unit_type } :: import("../../types/guards.yo");
 { type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ MemberName, type_shape } :: import("../../layout/shape.yo");
-{ Body, PlaceId, LocalId, Step } :: import("../../yir/body.yo");
+{ MemberName, can_optimize_as_simple_enum, type_shape } :: import("../../layout/shape.yo");
+{ Body, PlaceId, LocalId, Step, c_object_of } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
@@ -57,6 +57,23 @@ refat :: (fn(n : &mut Dyn(CNames), code : &String, from : &TypeValue, to : &Type
   });
   .Ok(`((${wanted}){ .ptr = (void*)${code}.ptr, .len = ${code}.len })`)
 });
+/// The local `l` is an object or a macro of a header.
+_of_header :: (fn(body : &Body, l : LocalId, ensures(!r || (body.c_objects.len() > usize(0)))) -> (r : bool))(match(c_object_of(body, l), .Some(.CHeader(_, _)) => true, _ => false));
+/// C converts a value to the C type of `ty` with a cast: it has none to a
+/// record.
+_has_cast :: (fn(ty : &TypeValue, ensures(!r || !is_unit_type(ty))) -> (r : bool))(
+  match(&type_shape(ty), .Scalar(_) => true, .Same(inner) => recur(&step_base(inner)), _ => can_optimize_as_simple_enum(ty))
+);
+/// The value of `at`. C computes with an object of a header at the type that
+/// the header says, and puts the text of a macro where its name stands: the
+/// value is converted to the C type of the type that the program gives it.
+place_value :: (fn(n : &mut Dyn(CNames), at : &CPlace, ensures(match(&r, .Ok(code) => (code.len() >= at.code.len()), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  cond(
+    !at.foreign => .Ok(at.code.clone()),
+    _has_cast(&step_base(&at.ty)) => .Ok(`((${try(c_type_with_bytes(n, &at.ty))})(${at.code}))`),
+    true => .Ok(`(${at.code})`)
+  )
+);
 /// What the pointer `code` points at, a value of type `next`.
 _through :: (fn(code : String, next : &TypeValue, ensures(at.fat == !type_is_sized(next))) -> (at : CPlace))(
   if(type_is_sized(next), CPlace(code : `(*${code})`, ty : Rc.clone(next), fat : false), CPlace(code : code, ty : Rc.clone(next), fat : true))
@@ -86,6 +103,12 @@ _cell_payload :: (fn(n : &mut Dyn(CNames), base : &TypeValue, code : &String, ne
     }
   )
 });
+/// The array `member` of a header's struct as the array `ty` of the program.
+/// C's own is `T a[N]` and the program's a struct around `T data[N]`: the bytes
+/// are the same ones, and the header's checker compares the sizes.
+header_array :: (fn(n : &mut Dyn(CNames), member : &String, ty : &TypeValue, requires(is_array_type(&step_base(ty))), ensures(match(&r, .Ok(code) => (code.len() > member.len()), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  .Ok(`(*(${try(c_type_with_bytes(n, ty))}*)&${member})`)
+);
 /// Field `i` of `at`, of type `next`.
 _field :: (fn(n : &mut Dyn(CNames), at : &CPlace, base : &TypeValue, i : usize, next : &TypeValue, ensures(match(&r, .Ok(found) => (at.fat || !found.fat), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
   if(is_its_part(base), {
@@ -99,7 +122,11 @@ _field :: (fn(n : &mut Dyn(CNames), at : &CPlace, base : &TypeValue, i : usize, 
     return(.Ok(CPlace(code : `(&${at.code}.${member})`, ty : Rc.clone(next), fat : false)));
   });
   if(!at.fat, {
-    return(.Ok(CPlace(code : `${at.code}.${member}`, ty : Rc.clone(next), fat : false)));
+    of_header := get_adopted_extern_c_type(base).is_some();
+    if(of_header && is_array_type(&step_base(next)), {
+      return(.Ok(CPlace(code : try(header_array(n, &`${at.code}.${member}`, next)), ty : Rc.clone(next), fat : false)));
+    });
+    return(.Ok(CPlace(code : `${at.code}.${member}`, ty : Rc.clone(next), fat : false, foreign : of_header)));
   });
   whole := try(c_type_with_bytes(n, base));
   inside := `((${whole}*)${at.code}.ptr)->${member}`;
@@ -119,11 +146,11 @@ _payload :: (fn(n : &mut Dyn(CNames), at : &CPlace, base : &TypeValue, v : usize
   .Ok(CPlace(code : `${at.code}${data}.${n.member(base, &variant)}.${n.member(base, &label)}`, ty : Rc.clone(next), fat : false))
 });
 /// The element of `at` at the index the local `l` holds.
-_index :: (fn(p : &Printer, n : &mut Dyn(CNames), at : &CPlace, l : LocalId, next : &TypeValue, requires(usize(l) < p.locals.len()), ensures(match(&r, .Ok(found) => !found.fat, .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+_index :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, at : &CPlace, l : LocalId, next : &TypeValue, requires((usize(l) < p.locals.len()) && (p.locals.len() <= body.locals.len())), ensures(match(&r, .Ok(found) => !found.fat, .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
   index := match(
     &p.locals(usize(l)),
     .Var(name) => name.clone(),
-    .At(code) => code.clone(),
+    .At(code) => try(place_value(n, &CPlace(code : code.clone(), ty : Rc.clone(body.locals.index(usize(l)).ty), fat : false, foreign : _of_header(body, l)))),
     .Nothing => return(.Err(_step(String.from("an index without a value")))),
     .Outside => return(.Err(_step(String.from("an index outside the function"))))
   );
@@ -134,13 +161,20 @@ _index :: (fn(p : &Printer, n : &mut Dyn(CNames), at : &CPlace, l : LocalId, nex
   .Ok(CPlace(code : `((${element}*)${at.code}.ptr)[(size_t)${index}]`, ty : Rc.clone(next), fat : false))
 });
 /// One step from `at`, to a value of type `next` that has bytes.
-_stepped :: (fn(p : &Printer, n : &mut Dyn(CNames), at : &CPlace, step : Step, next : &TypeValue, ensures(match(&r, .Ok(answer) => (answer.code.len() > usize(0)), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+_stepped :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, at : &CPlace, step : Step, next : &TypeValue, ensures(match(&r, .Ok(answer) => (answer.code.len() > usize(0)), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
   base := step_base(&at.ty);
+  if(at.foreign, {
+    inside := match(step, .Field(_) => true, .Payload(_, _) => true, .Index(_) => true, _ => false);
+    code := if(inside, `(${at.code})`, try(place_value(n, at)));
+    mut(found) := try(recur(p, n, body, &CPlace(code : code, ty : Rc.clone(at.ty), fat : at.fat), step, next));
+    found.foreign = (found.foreign || inside);
+    return(.Ok(found));
+  });
   match(
     step,
     .Field(i) => _field(n, at, &base, usize(i), next),
     .Payload(v, i) => _payload(n, at, &base, usize(v), usize(i), next),
-    .Index(l) => if(usize(l) < p.locals.len(), _index(p, n, at, l, next), .Err(_step(String.from("an index the body does not have")))),
+    .Index(l) => if((usize(l) < p.locals.len()) && (p.locals.len() <= body.locals.len()), _index(p, n, body, at, l, next), .Err(_step(String.from("an index the body does not have")))),
     .DerefRef(_) => .Ok(_through(at.code.clone(), next)),
     .DerefRaw => .Ok(_through(at.code.clone(), next)),
     .DerefOwn(handle) => match(handle, .Box => _box_payload(n, &at.code, next), .Rc => _cell_payload(n, &base, &at.code, next), .Arc => _cell_payload(n, &base, &at.code, next))
@@ -187,14 +221,14 @@ place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, req
     .Nothing => return(.Err(_step(String.from("a step on a value without bytes")))),
     .Outside => return(.Err(unprinted(Why.Object, `${match(&local.name, .Some(name) => name.clone(), .None => String.from("a value"))} has no variable`)))
   );
-  mut(at) := CPlace(code : code, ty : Rc.clone(local.ty), fat : !type_is_sized(&step_base(&local.ty)));
+  mut(at) := CPlace(code : code, ty : Rc.clone(local.ty), fat : !type_is_sized(&step_base(&local.ty)), foreign : _of_header(body, row.local));
   for(row.first_step .. (row.first_step + row.step_count), s => {
     step := body.steps(usize(s));
     next := match(step_type(body, &at.ty, step), .Ok(t) => t, .Err(message) => return(.Err(unprinted(Why.Form, message))));
     at = match(
       if(s == row.first_step, kept.clone(), Option(String).None),
       .Some(name) => CPlace(code : name, ty : next, fat : false),
-      .None => try(_stepped(p, n, &at, step, &next))
+      .None => try(_stepped(p, n, body, &at, step, &next))
     );
   });
   .Ok(.Some(at))
@@ -248,4 +282,4 @@ address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, r
   });
   address_of(n, &at, is_whole_local(p, body, id))
 });
-export(is_its_part, field_member, payload_members, refat, place, is_whole_local, address_of, address);
+export(is_its_part, field_member, header_array, payload_members, refat, place, place_value, is_whole_local, address_of, address);

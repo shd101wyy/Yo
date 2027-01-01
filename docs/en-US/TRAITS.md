@@ -80,6 +80,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 - An associated type has no default: each `impl` gives its own.
 - A constant's default is one value for every type, so it does not name `Self`. A function's may.
+- A constant of a generic `impl` may read the parameters of the `impl`, and each type has its own value: `LIMIT : size_of(T)` in `impl(generic(T : Type), Shelf(T), …)`.
 - A constant that no `impl` may change is no member. Define it with `::` beside the trait.
 
 A member that is written another way, `LIMIT := usize(8)` or `Item ?= i32`, is error E0646.
@@ -180,7 +181,7 @@ export(main);
 
 ### Associated types in a trait's `where` clause
 
-A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item := Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:
+A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item :: Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:
 
 ```yo
 Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)));
@@ -189,7 +190,7 @@ Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)))
 Peekable :: trait(
   Item : Type,
   peek : (fn(self : Self) -> Option(Self.Item)),
-  where(Self <: Source(Item := Self.Item))
+  where(Self <: Source(Item :: Self.Item))
 );
 ```
 
@@ -209,7 +210,7 @@ Pullable :: trait(
   Item : Type,
   Iter : Type,
   source : (fn(self : Self) -> Self.Iter),
-  where(Self.Iter <: Source(Item := Self.Item))
+  where(Self.Iter <: Source(Item :: Self.Item))
 );
 ```
 
@@ -318,6 +319,14 @@ A constant and an associated type follow the same rule: under `where(T <: T1)`,
 it. On a type, `Point.K` is the type's own constant, else the one its traits
 agree on; where two of them give it different values it is E0616, and
 `(Point <: T1).K` names the trait.
+
+A type's own method comes before a trait's of the same name: with
+`impl(Point, get_number : ...)` beside the two above, `p.get_number()`,
+`Point.get_number(p)` and `Self.get_number(self)` call that one, and
+`(Point <: T1).get_number(p)` the trait's. A body inside an `impl` reads the same
+candidates as code outside it, wherever the members stand: in `T2`'s impl for
+`Point`, `self.get_number()` is E0616, and `(Self <: T2).get_number(self)` is
+the member of that impl.
 
 ## A trait as an interface: handlers and contracts
 
@@ -453,13 +462,13 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 **Important**: Each return path must return a concrete type, not different types that happen to implement the same trait.
 
 The common case is an iterator. A function that returns
-`Impl(Iterator(Item := T))` writes its body as a `gen` block, with no struct
+`Impl(Iterator(Item :: T))` writes its body as a `gen` block, with no struct
 and no `Iterator` impl ([GENERATORS.md](./GENERATORS.md)); std's
 `HashMap.keys()`, `HashMap.values()`, `Regex.find_iter` and `error_chain` are
 written so.
 
 `Impl(...)` is the whole result, never a part of it: only then does a caller
-know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item := T)), E)`
+know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item :: T)), E)`
 and `-> Tuple(Impl(Fn() -> i32), i32)` are error E0644. Inside another type,
 write a type that has a name:
 
@@ -480,7 +489,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
+An iterator is `Box(Dyn(Iterator(Item :: T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
 `q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
 A parameter may be a reference to one, `v : &Impl(Tr)`. A result may not, `-> &Impl(Tr)` is E0644: a function that gives back
 a reference it was given names the type, `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`.

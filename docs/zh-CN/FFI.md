@@ -137,19 +137,22 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
 | --- | --- |
 | 函数 | 参数个数（可变参数函数的固定参数）、每个传入 C 的参数、从 C 传出的结果 |
 | 全局量或常量（`EOF : int`） | 从 C 传出的值 |
-| 由 `Name : Type` 采纳的 Yo 结构体 | 每个字段，双向；数组字段检查元素类型和大小 |
+| 由 `Name : Type` 采纳的 Yo 结构体 | 每个字段，双向；数组字段（`T a[N]`，即 Yo 的 `Array(T, N)`）检查元素类型和大小 |
 
 - 更宽的结果可以通过：C 的 `int` 声明为 `i64` 或 `f64`。`-> unit` 可以用于任何结果；`bool` 可以
   用于 `int`，读取的是 C 的真假值。
 - 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
   浮点类型都会被拒绝。
 - 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
-  可以通过。函数指针必须完全匹配，而接受 `const` 指针的 C 回调（如 `qsort` 的）没有 Yo 写法：
-  绑定你自己头文件中的一个包装函数，让它的回调接受 `void *`。
+  可以通过。函数指针必须完全匹配：接受 `const` 指针的 C 回调
+  要用写明 `const` 的 `c_type` 来声明（见[下文](#带-const-参数的回调)）。
 - 被采纳结构体的位域可以读取（`f.high`）、写入（`f.high = v`），也可以用 `&f.high` 借给不保留引用的
   调用，该调用得到的是一份副本。位域没有地址，因此 `&mut f.high` 以及被保留的 `&f.high` 是错误
   E0968：请修改你自己的变量，再把它写回。位域比它的 Yo 类型窄时，gcc 会拒绝编译该结构体（E0638），
-  clang 则接受。
+  clang 则接受。对应 `int` 的 `bool` 字段遵循同样的规则：读到的是该整数的真值，而它没有作为 `bool` 的地址。
+- 值在任何位置都具有声明的类型。`flags : u64` 对应 C 的 `unsigned` 时，`flags << u64(32)` 按 64 位移位；
+  `mode : bool` 对应值为 2 的 `int` 时，`mode == true` 成立。宏是一个值，无论其文本含有哪些运算符：
+  对 `#define TOTAL 200 - 1`，`TOTAL % i32(10)` 是 9。
 - 头文件要求为常量的参数（例如 intrinsic 的立即数操作数）写作 `comptime(name) : T`：
 
   ```yo
@@ -159,6 +162,28 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
     _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
   );
   ```
+
+### 带 `const` 参数的回调
+
+在 C 中，`int (*)(const void *, const void *)` 与 `int (*)(void *, void *)` 是两个不同的类型。用 `c_type` 为
+`const` 类型命名，再指向它：
+
+```yo
+{ const_void, qsort } :: c_include(
+  "<stdlib.h>",
+  const_void : c_type("const void"),
+  qsort : (fn(base : *void, n : usize, size : usize, compare : (fn(a : *const_void, b : *const_void) -> i32)) -> unit)
+);
+
+ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
+  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  x := unsafe((*i32)(a).*);
+  y := unsafe((*i32)(b).*);
+  cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
+});
+```
+
+同样，`c_type("const uint8_t")` 是 `const uint8_t *` 所指的类型。
 
 检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
 未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
@@ -180,6 +205,15 @@ C 可变参数位置上的整数按其 Yo 类型对应的 C 类型传递：`usiz
 - 把 Yo 结构体采纳为 C 结构体（`Point : Type`，而 `Point` 已经是一个 Yo `struct`）会把该
   Yo 类型降低为 C 名字且不生成自己的定义；布局以头文件的定义为准。这样的字段就是已有的类型
   本身，所以 glob 会保留已有的 `Point` 绑定，而不是重新绑定它（那会被禁止遮蔽规则拒绝）。
+- Yo 结构体可以只写出 C 的一部分字段；没有写出的字段在 Yo 构造的值中为零。`size_of(Point)` 与
+  `align_of(Point)` 就是 C 自己的值，因此集合或 `Box` 会留出 C 所需的空间。与 `size_of(int)` 一样，只有
+  C 编译器知道它们：不能用它们构成数组类型的长度或其他编译期值。
+- `c_include` 可以写在该结构体、它的派生和它的使用之前或之后。请把它写在定义该结构体的模块里：如果该模块已经
+  用过这个大小，而另一个模块再来采纳该类型，这次采纳就是错误 E0638。
+- 派生的 `Clone` 复制 C 的整个值，包括 Yo 结构体没有写出的字段。`Eq`、`Ord`、`Hash` 与 `Debug` 只读取写出的
+  字段，`Default` 则让其余字段为零。
+- 枚举以同样的方式采纳：`Heat :: enum(Cold = 1, Warm = 7)`。变体的名字可以与 C 的常量不同，因此请给每个
+  变体写出头文件中对应常量的数值：没有任何检查会比较它们。
 
 ## 指针
 

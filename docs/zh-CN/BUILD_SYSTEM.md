@@ -130,7 +130,7 @@ test_step.depend_on(tests);
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
 | `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
-共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。
+共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。Windows 在程序所在目录查找库，因此 `yo build` 会把所链接的每个 `.dll` 复制一份到 `yo-out/<target>/bin/`。
 
 ### `TestSuite`
 
@@ -696,7 +696,7 @@ cond(
 );
 ```
 
-交叉编译时，`platform` 和 `arch` 返回的是**目标**平台而非宿主平台。
+交叉编译时，`platform` 和 `arch` 返回的是**目标**平台而非宿主平台。在 `build.yo` 自身中，它们是宿主平台的：构建文件在宿主上运行，与 `--target` 无关。
 
 ## `yo build` 参考
 

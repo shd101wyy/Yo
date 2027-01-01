@@ -87,6 +87,12 @@ clamp :: (
 A second item in a clause is E0957. `decreases(M1, M2)` is one measure, compared
 lexicographically, so it is written once.
 
+A clause changes nothing. A `requires`, `ensures`, `invariant` or `decreases`
+that assigns a place bound outside it, or lends it `&mut`, is E0959: whether the
+clause runs must not change what the program does. A local that the clause
+declares may be written, and so may the locals of a function that it calls. An
+`assert` is a statement, not a clause, and may write.
+
 ### A message on a `requires`
 
 A `requires` that fails is the caller's mistake, so it may say what was asked.
@@ -587,7 +593,7 @@ the parameters the generator captures as themselves, and anything else through
 
 ```yo
 below :: (
-  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item :: i32)))
 )(
   gen({ limit }() => {
     mut(i) := i32(0);
@@ -631,7 +637,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));
@@ -718,6 +724,33 @@ step such as `ghost(xs.push(v))` would state a length the program never has. A g
 name. A value that changes across a loop is stated by an `invariant` over the
 loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
+
+`forall` and `exists` take one or more binders `name : Type` and then the condition.
+`forall` is a reserved name. `exists` is an ordinary one (`std/fs/file` exports a
+function `exists`): in a clause and in an `assert`, `exists(...)` is the quantifier
+when its first argument is a binder, and a call of the program's `exists` otherwise.
+
+An `assert` may read a ghost name, quantify or call a `logic` function. It is then
+specification as a whole and nothing of it runs, also where a part of its condition
+could; the run counts it `unchecked` and names the `assert` and the reason. Write two
+asserts to keep the part that runs:
+
+```yo
+{ assert } :: import("std/assert");
+
+bump :: (fn(x : i32) -> i32)({
+  ghost(before := x);
+  y := (x + i32(1));
+  assert(y == (before + i32(1)));
+  assert(y > i32(0));
+  y
+});
+```
+
+```text
+contracts: 1 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/bump.yo:3 assert@6:3: `before` is a ghost name
+```
 
 ### std's trusted contracts: `assumed()`
 
@@ -817,8 +850,10 @@ function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
 `decreases` measure, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
-unchecked too. Each of these is type-checked, and the run counts it and
-names the first five by function (file and line) and clause:
+unchecked too. An `assert` in a body follows the same rule, and one that
+reads a ghost name cannot run either. Each of these is type-checked, and the run counts it and
+names the first five by function (file and line) and clause, an `assert` by its own place and
+the reason too:
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
@@ -902,6 +937,23 @@ stop it. Where a `panic` stands because the place cannot be reached, write
 A proof is about one call in one thread. The prover takes nothing for granted about a value
 that another thread may write, such as an atomic or what a `Mutex` guards, and it believes
 nothing of a C function's result. State what you need there as a check that runs.
+
+A proof takes almost nothing from `unsafe(...)` code on trust about names. Such code may keep a pointer in a private
+field or a global, make two `&mut` of one place, or copy a `&mut` out of memory and write through it later: after
+a call that may do so, the prover knows nothing of any place whose address was ever taken. An allocator is such code: one that is given as
+`alloc : .Some(a)`, or the root module's `global_allocator`, runs at each creation and at each release of a block. So are
+the initializer of a `thread_local`, which runs at the first use on each thread, and a name of a C header, which may be a macro. A proof does rest
+on five promises that every `unsafe(...)` makes, and so does each C function and each `asm` it calls. Where one is broken, a
+`proved` line can be wrong:
+
+- it writes only memory that is alive, and inside the value or the block that the pointer was made for. A local that has
+  gone out of scope is not alive, and neither is a block that was freed. A `::` constant is never written;
+- a value it makes is a value of its type: a `bool` is `true` or `false`, an enum is one of its variants, a reference points at
+  a value of its type, a slice has as many elements as it says, and what a `Box` or an `Rc` owns is a block of the heap;
+- it writes nothing that another thread reads or writes at the same time, unless an atomic or a lock orders the two;
+- a signal handler writes nothing that the code it interrupts keeps, except through an atomic;
+- while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`
+  ([Memory safety](MEMORY_SAFETY.md)). This is the one promise about names. Code without `unsafe(...)` cannot break it.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a
@@ -1226,6 +1278,12 @@ checks a finished proof and trusts nothing that produced it. It reads the file
 [`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
 from Lean v4.38 on). The command reads no Yo source.
 The same kernel accepts the proofs that `--report` finds ([What is proved](#what-is-proved)).
+
+The kernel accepts all of [Mathlib](https://github.com/leanprover-community/mathlib4) at commit
+`59eeb892`: 573,487 theorems and 235,623 definitions, over the three axioms `propext`,
+`Classical.choice` and `Quot.sound`, in 78 minutes of CPU time and 5.5 GB. That shows that valid proofs
+pass. Whether an invalid one is refused is another question, and Yo's tests ask it with
+altered proofs and with files made to fool a kernel.
 
 ```bash
 yo kernel check Nat.ndjson

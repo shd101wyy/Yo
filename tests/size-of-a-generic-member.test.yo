@@ -1,0 +1,46 @@
+//! The size of a type that a member without `self` makes of the impl's parameter: each
+//! instance has its own, and the definition has none
+//! (issues/fixed/2027-01-01-the-size-of-a-type-that-is-not-known-is-printed-as-a-number.md).
+{ assert } :: import("std/assert");
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  Held(T),
+  alone : (fn() -> usize)(size_of(T)),
+  paired : (fn() -> usize)(size_of(Tuple(T, u8))),
+  alignment : (fn() -> usize)(align_of(Tuple(T, u8))),
+  padding : (fn() -> usize)({
+    whole := size_of(Tuple(T, u8));
+    parts := (size_of(T) + usize(1));
+    cond((whole > parts) => (whole - parts), true => usize(0))
+  }),
+  with_one : (fn(self : &Self, more : usize) -> usize)(size_of(Tuple(T, T)) * more)
+);
+Row :: (fn(comptime(N) : usize) -> comptime(Type))(struct(items : Array(u16, N)));
+impl(
+  generic(N : usize),
+  Row(N),
+  bytes : (fn() -> usize)(size_of(Array(u16, N))),
+  bytes_and_end : (fn() -> usize)(size_of(Row(N)) + usize(1)),
+  at_compile_time : (fn() -> usize)({
+    whole :: size_of(Row(N));
+    comptime_assert(whole > usize(0), "a row has bytes");
+    whole
+  })
+);
+Point :: struct(x : i64, y : i64);
+test("a member that is a size and no more", {
+  assert((Held(Point).alone() == usize(16)) && (Held(u8).alone() == usize(1)), "alone");
+  assert((Held(Point).paired() == usize(24)) && (Held(u8).paired() == usize(2)), "in a tuple");
+  assert((Held(Point).alignment() == usize(8)) && (Held(u8).alignment() == usize(1)), "the alignment");
+});
+test("a member that measures and does more", {
+  assert((Held(Point).padding() == usize(7)) && (Held(u8).padding() == usize(0)), "two sizes and a comparison");
+  held := Held(u32)(value : u32(1));
+  assert(held.with_one(usize(3)) == usize(24), "with a receiver");
+});
+test("a size over a number of the impl", {
+  assert((Row(usize(3)).bytes() == usize(6)) && (Row(usize(5)).bytes() == usize(10)), "an array");
+  assert((Row(usize(3)).bytes_and_end() == usize(7)) && (Row(usize(5)).bytes_and_end() == usize(11)), "the type itself");
+  assert((Row(usize(3)).at_compile_time() == usize(6)) && (Row(usize(5)).at_compile_time() == usize(10)), "as a constant");
+});

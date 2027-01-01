@@ -643,7 +643,7 @@ this section is the later one; the rows it amends say so.
 | --- | --- | --- | --- |
 | **KY** | Nothing. `src/verifier/yir/` turns each complete YIR body into obligations, one per `check`. Reached by internal tests only | Under Z3 (`YO_TEST_Z3=1`): no negative fixture of `tests/spec` has every check proved, and every valid fixture `vc.yo` proves is proved, or is listed with the fact KY lacks. The count over std's lowered bodies is published per kind of check and per reason for "not attempted" | done 2026-12-25, internal: under Z3, 2,146 of the 3,566 checks in std's lowered bodies are proved, 1,513 of them through no contracted callee's body |
 | **KR** | **The builds report.** `yo check`, `yo compile` and `yo build` end with one line, for example `contracts: 1,840 checks, 412 proved, 1,428 checked at run time; 57 clauses unchecked`. `yo check --report` (with `--format json` and `--explain <fn>`, K-D7's names) lists every check of the package with one status: `proved`, `runs`, `cannot run`. The binary is the same as without it. `yo test` proves nothing and keeps every check. A check whose obligation has a counter-example is not an error: the generator over-approximates, so `--explain` shows it as a counter-example of the obligation | Nets N1 to N6 of §11.6 hold; the proved set of `./std` and of `./src` has the same hash on the Linux box, the Mac and CI, cold and warm; cost published (cold, warm, memory), not a gate | v0.2.98; v0.2.97 if KY and KS both land by about 2027-01-10 |
-| **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | The repair of the false "proved" of 2026-12-29 is on develop (a callee writes through a raw pointer of its own, and the caller kept its facts about that place); one complete run on one commit, after that repair, in which every proved check still runs and none fails (the suites, the examples, the corpora, generated inputs); nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.99; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
+| **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | The repair of the false "proved" of 2026-12-29 is on develop (a callee writes through a raw pointer of its own, and the caller kept its facts about that place); one complete run on one commit, after that repair, in which every proved check still runs and none fails (the suites, the examples, the corpora, generated inputs); nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.100; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
 | **KE2** | **A proved `requires` is skipped by the call.** A function with a running `requires` is printed with a checked and an unchecked entry. A direct call whose `requires` are all proved under §11.5 calls the unchecked one. A function value, a `dyn` table, a closure, an exported symbol and every C caller name the checked one | KE's, and twin fixtures for each kind of indirect call | v0.3.1 |
 | **S6b** | **Erased by default**: `proved_checks` defaults to `erase` outside `yo test` (DEFAULT_ON_VERIFICATION S6b) | G1a, G1b and G2 as restated there: KE in two releases, and `yo test --props` (v0.3.1) run against kept twins with no proved check failing. On the commit that changes the default, net N4 is run whole and finds no wrong proof: the test suite, std's tests and the generated programs, and the planted fault is caught (2026-12-31, issue #3021) | not before v0.3.2 |
 | **K6**, then **S7** | Parity; a clause nothing runs must be proved, and `unchecked` ends; Z3 leaves CI. Then proved by default (PROVED_BY_DEFAULT S7) | §5's K6 row; PROVED_BY_DEFAULT's | K6 v0.3.4, S7 v0.3.8 ([`SERIES_0_3`](SERIES_0_3.md) §5) |
@@ -891,16 +891,108 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > 2. **A write to a local that was lent** may change what a reference that a callee returned points at (`_forget_made`). A
 >    reference that the function was handed cannot name the local.
 > 3. **A write through a raw pointer** may change all of these and every local whose address left (`forget_raw`).
-> 4. **A call that is not followed is a write as in 3 when it may make one.** It may, unless every body it can enter is at
->    hand and none of them writes through a raw pointer or to a `mut` global, makes a `&mut` of what one points at, drops a value with glue,
->    calls through a function value, a closure or a `Dyn`, calls an `extern` function, holds `asm` or suspends
->    (`_may_write_raw`). A `drop` with glue may too. Which value holds the pointer does not matter: it may lie in a private
->    field, in a `mut` global or in a capture.
+> 4. **A call that is not followed is a write as in 3, unless it is shown to write only what its arguments lent it**
+>    (`_may_write_raw`). It is shown when every body it can enter is at hand and every statement of those bodies is one that the table
+>    below lets through. The table lists what is harmless, and all else counts as a write as in 3 (v0.2.99; until then the list was one of
+>    writes, and a `&mut` that was copied out of memory was not on it:
+>    [the S1](../../issues/fixed/2027-01-01-a-check-is-proved-over-a-callee-that-copies-a-mut-reference-out-of-memory.md)).
+>    Which value holds the pointer does not matter: it may lie in a private field, in a `mut` global or in a capture. A `drop` with glue that stands in the
+>    walked body is a call too.
 > 5. **A `&mut` that a callee returned may have been made of a raw pointer**, so a write through it is a write as in 3.
 > 6. **The head of a loop** forgets what 1 to 5 say of any statement in it.
 >
-> So a proof trusts `unsafe(...)` for nothing about which names are one place. `tests/prove-yir/aliases.yo` and
-> `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
+> **What a call may do and still write only what it was lent** (rule 4; `_writes_only_lent` in `gen.yo`). Call a place *lent* when it is a part of a
+> parameter or of a local that the body made, or lies behind a `&mut` in one: its path has no step through a raw pointer, through a `&` or through memory
+> that a value owns, it begins in no global and no capture record, and no step reads a union. A type *lends* when a value of it may hold a `&mut`, a closure or a `Dyn`
+> (`reach_of`; a type that is not listed there lends).
+>
+> | A statement | is let through when |
+> | --- | --- |
+> | an assignment | the place it writes is lent, and its right side is let through |
+> | `ref &mut` | the place is lent |
+> | `ref &`, `addr_of`, `len`, `discriminant` | always. A pointer is only an address: a write through one has a raw step, wherever it stands |
+> | a value that is copied or moved: on its own, into an aggregate, as an argument, into a conversion | its type does not lend, or it comes out of a lent place, one that a `Box` or a handle in a lent place owns included. A constant always: it was made before the program ran and holds no address of a place in it |
+> | an operator | its result does not lend. The one that makes a slice reference of an address and a length does not pass, all-zero bytes do |
+> | a conversion | its result does not lend; or its operand does and it is one of the four that turn a pointer to a value into one to a view of the same value (`unsize`, and the three of a `Dyn`) |
+> | a call of a function | its arguments are let through and so is every statement of its body, which is asked for in the same way. A function without a body does not pass |
+> | an aggregate | it is a value where it stands. A literal of a counted (`ref`) type and a future of a function value are blocks of an allocator, which may be the program's |
+> | a call of the run time | it is one of two (`_runtime_is_quiet`; the table "The run time" below) |
+> | any statement | it names no `thread_local` and no name of C's, in whatever way, and loads or stores no value of a type that only C knows (`_runs_unseen`; "Names that run code" and "Other threads" below). This comes before all other rows |
+> | a call through a function value, a closure or a `Dyn`; `asm`; `suspend`; what the lowering left in the tree | never |
+> | `drop` | the type has no destructor to run |
+>
+> This is the one question that is asked about what a statement may write (v0.2.100). The walk asks it at each statement: one that is not let through forgets every place whose address was ever taken, before what the
+> statement itself writes and again after it. A call that is not walked asks it of every statement behind the call. A clause asks it of the statements of its range, which besides write no place but a local of their own. A loop does not ask: what a
+> turn writes is what the walk of the turn finds.
+> | `storage_dead`, `read`, `check`, a branch, a jump, `return` | always |
+>
+> *Why.* Follow the run of such a call, with every call that it makes. The claim: each `&mut` in a local of one of its frames was reachable from an argument of
+> the first call when it began, or names a local of one of these frames or memory that was allocated since. It holds at the start, and each row keeps it. A `&mut` gets into a local in three ways: it is made by
+> `ref &mut`, whose place is lent, so it names a part of a frame or of what an earlier `&mut` names; or it is a part of a value that is read,
+> which came from such a place; or an operator, a conversion or the run time made it, which the rows leave out but for a conversion to a view, and that names what its operand named. A callee's parameters get values that were let through, and its
+> result is a value of a frame. Now take a write. Its place is lent, so it is a part of a frame, or it lies behind a `&mut`, which the claim speaks of. A place that is neither was not
+> written. What the arguments lent is forgotten at the call in any case (`hand_over`), and so is what they own (rule 1).
+>
+> The claim uses no promise about names, since the table asks the statements and no type, but for `lends`, whose answer rests on the types of the fields.
+> No promise about when a borrow ended is used either: the writers of `tests/prove-yir/moved-loans.yo` all write through a `&mut` whose borrow had ended.
+>
+> **The run time: what each of its functions does in C, and why it passes or not** (rule 4; found by a reader on 2027-01-01). A name in YIR says nothing of the C behind
+> it. A statement calls the program in three places that it does not show: an *allocator* (the one given as `alloc : .Some(a)`, or the root module's `global_allocator`), and the
+> *destructor* of what a counted cell holds, and the *initializer* of a `thread_local`. They are the program's code and may write any place whose address was ever taken.
+>
+> | Run-time function | The C, and what it calls | Passes |
+> | --- | --- | --- |
+> | `cell-new`, `atomic-cell-new` | `__yo_new_<T>`: `__yo_rc_alloc_in`, which calls `alloc` of the given allocator, or `__yo_malloc`, which is `__yo_ga_alloc` and so the root module's `alloc` when there is one. Then it fills the new block | no |
+> | `rc-decr`, `rc-decr-atomic` | `__yo_decr_rc`, `__yo_decr_rc_atomic`, for a `Dyn` `__yo_dyn_release`. At the last count: `__yo_dispose_dispatch`, which is the destructor, and `__yo_rc_free`, which calls `free` of the allocator that placed the block. The atomic one is an acquire, too | no |
+> | `rc-incr`, `rc-incr-atomic` | adds one to the word of the count behind the address it is given, for a `Dyn` by its table (`__yo_dyn_retain`). It calls nothing, but it is a write through an address, and `unsafe` code may give it any | no |
+> | `rc-forget-payload` | sets the word of the type to 0 behind the address it is given | no |
+> | `gen-next`, `gen-drop`, `coro-resume`, `future-start` | run or end a body of the program | no |
+> | `getrandom`, `arc4random_buf`, `BCryptGenRandom`, `getentropy` | the system fills the buffer whose address it is given | no |
+> | `va-start` | writes the list it is given | no |
+> | `panic` | prints its message and calls `abort`. It does not return, so no state is after it | yes |
+> | `ms-sleep` | `usleep`, on Windows `Sleep`. It calls nothing, but a signal handler may run in it | no |
+> | `errno` | reads `errno`, the thread's own | yes |
+>
+> What other statements do in C was read in the same way (`src/codegen/yir/values.yo`, `casts.yo`, `ops.yo`). Two more allocate: the literal of a counted type (`_counted`), and a future of a function
+> value. The conversions of a `Dyn` read its table and call `payload_of`, which the compiler makes and which computes an address. A `drop` calls the destructor and the free (`has_drop_glue`,
+> the question by which the drop is printed). The rest are loads, stores and operators.
+>
+> **Names that run code** (by the same reader). In C a use of a `thread_local` is `(*<name>__tl_get())`, which runs the initializer when this thread uses it first, whatever the use is: a read, a write, a
+> `ref`, an `addr_of`, an operand of a check. A name of C's is written into the C as it is, and the preprocessor reads it first: it may be a macro that calls a function (`errno` and `stdout` are such in some C libraries). `_runs_unseen` asks for
+> every place that the statement touches (`stmt_accesses`, the one list that the validator and the loans pass read, too), and for a function of C's used as a value. Such a statement may write, for a call that is not walked, a clause, a loop's head and the walk itself; the walk
+> forgets before it and, for an assignment, again after it, because C does not say which part of an assignment comes first. Each reading of a name of C's is a value of its own, as of a `mut` global. An `extern` object counts as well, since some header
+> of the program may define its name. The run time's own objects (`__yo_…`) are no macros.
+>
+> *Other threads.* What another thread writes to a place of this program becomes visible here at an acquire. Without one it is a data race, which `unsafe` code promises not to make. So a fact about shared memory must not
+> live over an acquire. Each acquire that a body can make is a call without a body at hand (an operation of `<stdatomic.h>`, a lock, a join), a
+> `suspend`, `rc-decr-atomic`, or **a plain load of an atomic**: `i32(s.done)` over an `atomic_int` is one in C, with the strongest order, and nothing in YIR says so. The body knows such a type only as
+> one that C declares, so each load and store of a value of such a type counts (`_runs_unseen`). None of these passes. A struct that holds an atomic is copied without order, so whoever copies it while another thread writes it races. `rc-incr-atomic` is relaxed and orders nothing. A place whose address was never taken has no other thread.
+>
+> *Signal handlers.* A handler runs between any two instructions of the thread that it interrupts, and no statement shows it. So this is a promise (below): it writes nothing that the interrupted code keeps, but through an atomic. A
+> sleep is off the list all the same, since a handler that ends one is what a program would write.
+>
+> *A value that is known in parts* is handed to a callee part by part (`hand_over`), and that misses no `&mut`: a value has the form of its parts only when all parts of its type are there (an aggregate with as many operands as the type
+> has fields, an enum of a known variant with its payload, the one payload of a `Box`), and a part is again such a value, a reference to a known place, or an unknown value, for which its type
+> answers. A scalar alone is a term, and a scalar is a `bool` or an integer.
+>
+> *An enum without a tag.* C has an enum of two variants, one of them empty and the other with one pointer, as that pointer, and a null one is the empty variant (`can_optimize_as_nullable_pointer`; found by the third reader on 2027-01-01). So
+> `Option(*T).Some(p)` is `.None` when `p` is null, which is how a program takes what a C function returns. The variant of such a value is the answer of its pointer (`nullable_variant`, `_variant_by_pointer`): known when that is the address of a place
+> which lies behind no raw pointer, or was a reference, and otherwise a symbol of the pointer, the same one in every value that holds it; a store into the payload may change the variant. A payload that is never null keeps its variant:
+> a reference, a `Box`, a counted handle (the second promise).
+>
+> *A struct of C's.* `c_include("h", Name : Type)` puts the name of a C type on a Yo struct or enum, and the header decides the rest (`is_foreign_type`; the third reader, 2027-01-01). A field may be a bit-field, which keeps fewer bits than it is given; two fields
+> may be members of a union; one may be `volatile` or an atomic; the name of each may be a macro. The compiler checks that each field takes the values of its Yo type at run time (E0638), and no more. So such a value is never taken apart: what is read of a part
+> is a new symbol each time, a store into a part leaves the whole unknown, and naming a part counts as code that is not seen (`_reaches_into_c`, the first row of the table). An enum of C's has no known variant. A value of Yo's own that holds one keeps its other parts.
+> Of `size_of` of any type nothing is said, and `align_of` is at least 1.
+>
+> *A `&T` parameter.* C gets a copy of a small value or the caller's address, as `fn_param_is_ptr_borrow` chooses (VALUES_AND_OWNERSHIP, "Parameters"). The prover takes `r.*` in the callee for the caller's place, which is right for both as
+> long as nobody writes the place in between. That is a rule of the language: while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`, and a value with one in
+> its own storage goes by its address. Safe code cannot break it: a `mut` global or a `mut` `thread_local` is not lent to a call (E0916), a local that is lent is not written by another argument or a closure (E0910,
+> E0911), and a `RefCell` stops the run. `unsafe(...)` promises it. Without it `ensures(out == r.*.a)` of a callee that writes the place through a raw pointer speaks of the old value, and the caller would read it as the new one
+> (the example in MEMORY_SAFETY.md). The prover models neither choice, since a program that can tell them apart has no one meaning.
+>
+> So a proof trusts `unsafe(...)` for one thing about which names are one place, that rule, and for nothing about two `&mut` or about when a borrow ended. `tests/prove-yir/aliases.yo`, `moved-loans.yo` and
+> `two-names.yo` hold programs against each rule, `program-code.yo`, `own-heap.yo`, `names-that-run.yo` and `c-names.yo` such whose writes no statement shows; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
 > develop's 2,617 proved checks, and one more is proved: 2,513 of the 4,462 for which a proof is looked for. A contract that runs at the call wins part of them back (§11.4, Y2).
 
 **Loops: why each rule is sound** (v0.2.97). At the head of a loop the state has to describe the run before *every* turn.
@@ -913,9 +1005,9 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
    stay true. Where a value does change it gets a new symbol and the turn is walked again, until nothing more changes. So a write that reaches a
    place in the third turn only is found. The rule believes nothing about statements that the walk of straight code does not believe already:
    aliasing, cells, raw pointers and callees are handled where they are met. `break`, `return` and `try` leave the loop with what they wrote; they
-   are no way back, and `continue` is one. A place is also kept when the types of the loop's statements say that no turn can write it (the
-   rule before this one): both describe the same run, so a place that either keeps is unchanged. After 6 rounds, or 20,000
-   statements in the turns of one body, that older rule is taken alone. `through` gets every contracted callee of the turn, on every way.
+   are no way back, and `continue` is one. After 6 rounds, or 20,000 statements in the turns of one body, or when a turn holds a statement that the walk
+   cannot read, only the locals are kept that no statement of the loop stores in and whose address nobody has. (Until v0.2.100 a second list said from the types of the loop's statements what no turn can write.
+   It was one more answer to the question of rule 4, and on std it won nothing.) `through` gets every contracted callee of the turn, on every way.
 2. *Bounds of a counter.* A claim `a <= b` over integers that a turn changes and terms that no turn changes is **guessed** from the terms
    of the turn (`src/verifier/yir/guess.yo`; only `claim_term` in that file is trusted, which writes the claim and decides one between literals). It is a fact at the head only if
    the kernel accepts a proof that it holds at the entry and, for each way back, that it holds again. The proof of a way back may
@@ -941,8 +1033,8 @@ has no check, and nothing from what the rest of the callee's body does.
    the store of the result, and other such checks; a path that enters below the check does not count. Its range, the statements that are there for
    the check alone (rule V13), has to only read. So the state after step 2 describes the moment of the check, and the range is walked there
    with the arguments, the snapshots and a new symbol for the result. Its operand is a fact.
-4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it, never lends it as `&mut` and never
-   takes its address, and it holds no cell; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
+4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it and never lends it, as `&` or as `&mut`, nor
+   takes its address; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
    the result has the result. Any other is a new symbol: the clause is true of *some* value there, which is what the run had.
 5. *One range for all returns.* The builder makes a range anew for each return. `_same_range` compares them statement by statement, up to the names of
    temporaries and of the local that holds the result, and a clause whose ranges differ is not used. Without that, a range made for
@@ -1041,7 +1133,8 @@ a clause that cannot run and is not proved; the `ensures` of an `assumed()` func
 > erases a check on one.
 >
 > What every proof rests on is the same for all, so it is no part of a row: the kernel and the generator, the three axioms of Lean, the theorems of
-> the slice (K-D15), and that no `unsafe(...)` in the program writes outside the memory it was given. Which functions hold `unsafe(...)`,
+> the slice (K-D15), and five promises of the `unsafe(...)` code in the program, one of them about aliasing: it writes only memory that is alive, inside the
+> value or the block that the pointer was made for; what it makes is a value of its type; it takes part in no data race; a signal handler writes nothing that the interrupted code keeps, but through an atomic; and nobody writes a place while a function runs that was given a `&` to it, except what lies in an `UnsafeCell`. `FORMAL_VERIFICATION.md` ("What is proved") says them to a user. Which functions hold `unsafe(...)`,
 > `extern` or `assumed()` is what `yo audit` lists ([`SERIES_0_3`](SERIES_0_3.md) §2).
 
 SAFE_MODE_5B §5.1's rule 2 (a function is all or nothing) is replaced by this rule, and rules 1, 3, 4 and 5 stand.
@@ -1069,7 +1162,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 >
 > 1. **Nothing in them can end a run** (the note in §11.2), in them or in a function that they call.
 > 2. **Nothing in them changes what is there after the check**: no write through a pointer or to a `mut` global, no drop with glue, no
->    C function, no `asm`, no call through a function value. The same holds for a function that they call.
+>    C function, no `asm`, no call through a function value. Nor do they do in C what YIR does not show: name a
+>    `thread_local` (its first use runs the initializer) or a name of a C header (it may be a macro), load or store a value of a type
+>    that only C knows (an atomic's load is an acquire) or reach into a struct that a header defines. The same holds for a function that they call.
 > 3. **A check among them goes on its own verdict.** Where it stays, the outer check stays, whole.
 > 4. **The copy of an `old(...)`** goes when no check reads it any more and both its own statements and its drop pass 1 and 2. A
 >    clone that allocates does not pass.
@@ -1079,7 +1174,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
 >
 > *As built (2026-12-29, `src/verifier/erasable.yo`):* 1, 2 and 3 hold; what a closure captured counts as a global in 2, because
-> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report of
+> its next call finds it again. Each kind of statement is listed once, in `leaves_no_trace` (`src/yir/erase.yo`); what one does unseen
+> is the question `runs_unseen` (`src/yir/unseen.yo`), which the generator asks as well (2027-01-01,
+> `issues/fixed/2027-01-01-erasing-a-proved-check-takes-code-with-it-that-a-name-in-it-runs.md`). 4 is not built: every copy stays. The report of
 > a build that erases says why a proved check stays (`leave_out`, `src/verifier/prove.yo`).
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,

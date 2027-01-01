@@ -200,6 +200,10 @@ _thread_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &
 _extern :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, symbol : &String, declared : bool, args : OperandList, ensures(r.is_err() || (symbol.len() > usize(0)))) -> (r : Result(CValue, Unprinted)))({
   mut(code) := `${symbol.*}${try(_c_arguments(p, n, body, &f.sig, args, &f.name))}`;
   result := match(sig_result(&f.sig), .Some(slot) => step_base(&slot), .None => return(.Err(_form(`${f.name} is no function`))));
+  // A macro may be any expression: its value is the whole of it.
+  if(declared && !has_no_bytes(&result), {
+    code = `(${code})`;
+  });
   pointer := match(&result, Rc(.Pointer(_)) => Option(TypeValue).Some(Rc.clone(result)), _ => can_optimize_as_nullable_pointer(&result));
   // Yo has no pointer to `const`: the header may return one. The literal
   // takes what a `T const*` takes, so another pointee stays an error of C's.

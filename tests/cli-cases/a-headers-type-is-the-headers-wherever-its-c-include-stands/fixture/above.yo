@@ -1,0 +1,54 @@
+// The derives, a function that lends fields and a function that needs the size
+// stand above the `c_include` that says who lays the types out.
+{ println, Debug } :: import("std/fmt");
+{ hash_one } :: import("std/hash");
+Rec :: struct(high : u32, on : bool, ratio : f32);
+derive(Rec, Clone, Eq(Rec), Debug, Default);
+Heat :: enum(Cold = 1, Warm = 7);
+derive(Heat, Copy, Clone, Eq(Heat), Hash, Debug);
+Key :: struct(high : u32, on : bool);
+derive(Key, Copy, Clone, Eq(Key), Ord(Key), Hash, Debug);
+impl(Pair, n_of_first : (fn(self : &Self) -> u32)(self.first.high.clone()));
+Pair :: struct(first : Rec, n : i32);
+derive(Pair, Clone);
+same :: (fn(a : &Rec, b : &Rec) -> bool)(a == b);
+bytes :: (fn() -> usize)(size_of(Rec));
+c_include(
+  "\"rec.h\"",
+  Rec : Type,
+  Key : c_type("Rec"),
+  Pair : Type,
+  Heat : Type,
+  rec : (fn(high : u32, on : i32, hidden : u64) -> Rec),
+  pair : (fn(first : Rec, n : i32, hidden : u64) -> Pair),
+  hidden_of : (fn(r : Rec) -> u64),
+  hidden_of_pair : (fn(p : Pair) -> u64)
+);
+main :: (fn() -> unit)({
+  a := unsafe(rec(u32(5), i32(2), u64(77)));
+  b := a.clone();
+  eq := same(&a, &b);
+  println(`${b:?} same ${eq}`);
+  hidden := unsafe(hidden_of(b));
+  size := bytes();
+  println(`hidden ${hidden} size ${size}`);
+  d := Rec.default();
+  println(`default ${d:?}`);
+  p := unsafe(pair(a.clone(), i32(3), u64(78)));
+  q := p.clone();
+  high := q.n_of_first();
+  inner := unsafe(hidden_of(q.first.clone()));
+  outer := unsafe(hidden_of_pair(q));
+  println(`pair ${high} ${inner} ${outer}`);
+  k := Key(high : u32(4), on : true);
+  l := Key(high : u32(6), on : false);
+  less := (k < l);
+  copy := k;
+  hashes := (hash_one(&k) == hash_one(&copy));
+  println(`${k:?} less ${less} hashes ${hashes}`);
+  h := Heat.Warm;
+  i := h.clone();
+  warm := (h == i);
+  println(`${i:?} ${warm}`);
+});
+export(main);

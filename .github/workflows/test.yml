@@ -637,6 +637,9 @@ jobs:
   # A PR checks the examples of the Markdown files
   # it changed (~10-20 s per block); a develop push checks all of them. Links,
   # parity and the pack cap take seconds and always cover the whole tree.
+  # With stage 1, every complete program (`export(main);`) of the whole tree is
+  # also compiled to an executable (`--compile`, about two minutes), on a PR
+  # too: a compiler change breaks programs of pages it does not touch.
   #
   # BLOCKING: any finding fails the job, and the job is on merge-gate's needs.
   # A fragment that cannot stand alone is fenced ```yo ignore; the summary
@@ -694,19 +697,24 @@ jobs:
       - name: Run the docs checks
         run: |
           set -euo pipefail
+          COMPILE=()
           if [ -f yo-stage1 ]; then
             chmod +x yo-stage1
             YO_BIN="$PWD/yo-stage1"
+            COMPILE=(--compile)
+            # The C compiler of `yo compile` on Linux: stage 1's own toolchain.
+            # Fetched once here, not by the first of four compiles.
+            "$YO_BIN" toolchain install
           else
             YO_BIN="$(command -v yo)"
-            echo "::warning::no stage 1 (build cache miss): checking the examples with the seed $(yo --version)"
+            echo "::warning::no stage 1 (build cache miss): checking the examples with the seed $(yo --version), compiling none of the programs"
           fi
           SCOPE=()
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             SCOPE=(--changed HEAD^1)
           fi
           rc=0
-          python3 scripts/check-docs.py --yo "$YO_BIN" --jobs 4 "${SCOPE[@]}" > docs-checks.txt || rc=$?
+          python3 scripts/check-docs.py --yo "$YO_BIN" --jobs 4 "${SCOPE[@]}" "${COMPILE[@]}" > docs-checks.txt || rc=$?
           cat docs-checks.txt
           { echo '### Docs checks'; echo; echo '```text'; cat docs-checks.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
@@ -1559,6 +1567,20 @@ jobs:
           name: yo-stage1
       - name: Make the candidate executable
         run: chmod +x yo-stage1
+      # `yo check ./std`, `yo check ./src` and the suites read nothing under
+      # scripts/bench, and a benchmark is run by hand: without this one goes
+      # stale unseen. Compiled, not run, and without a C compiler.
+      - name: Every program under scripts/bench compiles
+        run: |
+          set -uo pipefail
+          programs=$(git ls-files 'scripts/bench/*.yo')
+          [ -n "$programs" ] || { echo "::error::no program found under scripts/bench"; exit 1; }
+          failed=0
+          for f in $programs; do
+            echo "== $f"
+            ./yo-stage1 compile "$f" --std-path ./std --skip-c-compiler -o /tmp/bench-check || failed=1
+          done
+          exit $failed
       - name: Run the I/O budgets (uring + epoll)
         run: |
           YO="$PWD/yo-stage1" YO_STD="$PWD/std" bash scripts/io-budget-check.sh
@@ -1642,6 +1664,9 @@ jobs:
       - name: G-E sink grep gate
         if: matrix.part == 'gates'
         run: bash scripts/check-origin-sinks.sh
+      - name: The answer of check does not depend on an order
+        if: matrix.part == 'gates'
+        run: python3 scripts/check-orders.py /tmp/yo-stage1 --jobs 4
       - name: G-A corpus (today)
         if: matrix.part == 'gates'
         run: JOBS=4 YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
@@ -1661,15 +1686,14 @@ jobs:
     # The ledgers of the lowered IR and of the loans pass
     # (plans/backlog/LOWERED_IR.md §14.4, CK1; plans/backlog/LOAN_FACTS_PASS.md
     # §8; tests/origins/facts/README.md). `tools` checks the two comparison
-    # tools against their own fixtures and always runs. The other legs run the
-    # tree binary under the knobs and are OFF until the repository variable
-    # YO_CI_YIR_LEDGERS is 1: before the builder's hook is on develop no line
-    # is printed and there is nothing to compare. They are reports
-    # (`continue-on-error`) until their gate is reached, and each then loses
-    # that line: `lower` at CK1's first item, `facts`
-    # at B2 (LOAN_FACTS_PASS §8.3), where its `--allow-no-verdict` goes too.
-    #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
-    #          or is counted under a reason of LOAN_FACTS_PASS §2
+    # tools against their own fixtures. `lower` is a gate: both always run. The
+    # `facts` legs run the tree binary under the knobs and are OFF until the
+    # repository variable YO_CI_YIR_LEDGERS is 1. They are reports
+    # (`continue-on-error`) until B2 (LOAN_FACTS_PASS §8.3), where
+    # `--allow-no-verdict` goes too.
+    #   lower  scripts/yir-lower-all.sh --pass: every body of ./std and ./src
+    #          lowers or is counted under a reason of LOAN_FACTS_PASS §2, and the
+    #          loan-facts pass alone accepts each and has a verdict on it
     #   facts  scripts/yir-facts-gate.sh: the pass's verdicts beside the
     #          checker's over tests/origins and the generators corpus, against
     #          tests/origins/facts/DISAGREEMENTS.tsv; then the counts of the
@@ -1702,25 +1726,24 @@ jobs:
           bash -n scripts/check-programs.sh
           bash -n scripts/yir-lower-all.sh
       - name: Download stage 1
-        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower' || (matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1')
         uses: actions/download-artifact@v8
         with:
           name: yo-stage1
       - name: Install the stage-1 binary
-        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower' || (matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1')
         run: |
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
       # `check ./src` reads src/doc/render-html.yo, which imports a dependency.
       - name: Fetch the project's Yo dependencies
-        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower'
         uses: ./.github/actions/install-deps
         with:
           yo: /tmp/yo-stage1
       - name: Every body of ./std and ./src lowers or is counted (CK1 item 1)
-        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
-        continue-on-error: true
-        run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --only std --only src
+        if: matrix.part == 'lower'
+        run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --pass --only std --only src
       - name: The pass beside the checker (stripe ${{ matrix.shard }}/${{ matrix.shards }})
         if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
         continue-on-error: true
@@ -2361,8 +2384,8 @@ jobs:
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
 
-      # YO_MAIN_STACK_MB: compiled Yo programs run main on a worker thread whose
-      # stack defaults to 1 GiB; the self-hosted compiler's deep comptime
+      # YO_MAIN_STACK_MB: the compiler declares a stack of 1 GiB for its main
+      # (`main_stack_size`, src/main.yo); its deep comptime
       # recursion needs more headroom (see the stack-ceiling note in AGENTS.md).
       - name: "Tier-1 gates via the self-hosted binary (`test` + corpus + check)"
         env:
@@ -3033,6 +3056,13 @@ jobs:
             --parallel 2 --bail --verbose --c-compiler emcc --profile \
             --shard ${{ matrix.shard }}/2
 
+      # The stack of a program that was built without options of its own.
+      - name: Deep calls without optimization
+        if: matrix.shard == 0
+        run: |
+          "$S1" compile tests/fixtures/deep-nesting.yo --target wasm32-unknown-emscripten -o /tmp/deep.js
+          node /tmp/deep.js | grep -x "128 levels"
+
   # The WASM build-system smoke, split out of the emscripten matrix so the
   # test shards start on stage 1 while this leg waits for the stage-2
   # candidate (phase 2 of plans/CI_ONE_HOUR.md).
@@ -3234,6 +3264,13 @@ jobs:
           "$S1" test ./tests --exclude tests/internal --exclude tests/cli-cases \
             --parallel 2 --bail --verbose --target wasm32-wasip1 --profile \
             --shard ${{ matrix.shard }}/2
+
+      # The test runner asks for 16 MiB of stack; a program has 1 MiB.
+      - name: Deep calls without optimization
+        if: matrix.shard == 0
+        run: |
+          "$S1" compile tests/fixtures/deep-nesting.yo --target wasm32-wasip1 -o /tmp/deep.wasm
+          wasmtime /tmp/deep.wasm | grep -x "128 levels"
 
   # ── The single required check ──────────────────────────────────────────────
   #

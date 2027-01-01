@@ -1,0 +1,107 @@
+//! A default member of a trait with a parameter, where the impl gives its own
+//! variable for the parameter: the default is built for the receiver's type
+//! (issues/fixed/2026-12-31-a-default-member-whose-type-is-the-impls-own-parameter-has-no-c-function.md).
+{ assert } :: import("std/assert");
+St :: (fn(comptime(I) : Type) -> comptime(Trait))(
+  trait(
+    first : (fn(self : &Self) -> I),
+    (again : (fn(self : &Self) -> I)) ?= (self -> self.first()),
+    (wrapped : (fn(self : &Self) -> Option(I))) ?= (self -> .Some(self.first())),
+    (local : (fn(self : &Self) -> I)) ?= (
+      self -> {
+        r := self.first();
+        r
+      }
+    ),
+    (size : (fn(self : &Self) -> usize)) ?= (self -> size_of(I))
+  )
+);
+Pk :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(generic(T : Type), where(T <: Copy), Pk(T), St(T)(first : (self -> self.value)));
+test("a default member returns the impl's own parameter", {
+  p := Pk(i32)(value : i32(9));
+  q := Pk(u8)(value : u8(7));
+  assert(p.again() == i32(9), "the parameter");
+  assert(q.again() == u8(7), "another instance");
+  assert(p.wrapped().unwrap() == i32(9), "a type over the parameter");
+  assert(q.local() == u8(7), "a local of the default");
+  assert((p.size() == usize(4)) && (q.size() == usize(1)), "the parameter in the body");
+});
+through_a_bound :: (fn(generic(X : Type), x : &X, where(X <: St(i32))) -> i32)(x.again() + x.local());
+test("a default member through a bound", {
+  assert(through_a_bound(&Pk(i32)(value : i32(9))) == i32(18), "again and local");
+});
+Two :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+impl(generic(A : Type, B : Type), where(A <: Copy), where(B <: Copy), Two(A, B), St(B)(first : (self -> self.b)));
+test("the second parameter of the impl", {
+  t := Two(u8, i64)(a : u8(1), b : i64(-5));
+  assert(t.again() == i64(-5), "again");
+  assert(t.size() == usize(8), "its size");
+});
+Tail :: (fn(comptime(N) : usize) -> comptime(Type))(struct(items : Array(u8, N)));
+impl(generic(N : usize), Tail(N), St(Array(u8, N))(first : (self -> self.items)));
+test("a number of the impl in the trait's parameter", {
+  t := Tail(usize(3))(items : [u8(1), u8(2), u8(3)]);
+  assert(t.again()(usize(2)) == u8(3), "an element");
+  assert(t.size() == usize(3), "its size");
+});
+Nest :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(generic(T : Type), where(T <: Copy), Nest(T), St(Option(T))(first : (self -> .Some(self.value))));
+test("a type over the impl's parameter for the trait's", {
+  n := Nest(i32)(value : i32(4));
+  assert(n.again().unwrap() == i32(4), "again");
+  assert(n.wrapped().unwrap().unwrap() == i32(4), "wrapped");
+});
+Capped :: (fn(comptime(K) : usize) -> comptime(Trait))(
+  trait((cap : (fn(self : &Self) -> usize)) ?= (self -> size_of(Array(u8, K))), (more : (fn(self : &Self) -> usize)) ?= (self -> (K + usize(1))))
+);
+impl(generic(N : usize), Tail(N), Capped(N)());
+test("a number of the impl for the trait's own number", {
+  assert(Tail(usize(3))(items : [u8(1), u8(2), u8(3)]).cap() == usize(3), "three");
+  assert(Tail(usize(1))(items : [u8(1),]).cap() == usize(1), "one");
+  assert(Tail(usize(3))(items : [u8(1), u8(2), u8(3)]).more() == usize(4), "the number itself");
+});
+// The impls name their variables as the trait does, for other types.
+Boxed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(generic(I : Type), where(I <: Copy), Boxed(I), St(Option(I))(first : (self -> .Some(self.value))));
+Triple :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(generic(I : Type), where(I <: Copy), Triple(I), St(Array(I, usize(3)))(first : (self -> [self.value, self.value, self.value])));
+test("the impl's variable has the name of the trait's parameter", {
+  p := Boxed(i32)(value : i32(9));
+  q := Boxed(u8)(value : u8(7));
+  assert((p.size() == size_of(Option(i32))) && (q.size() == size_of(Option(u8))), "the size of the option");
+  assert(Triple(u8)(value : u8(1)).size() == usize(3), "the size of an array");
+  assert((p.again().unwrap() == i32(9)) && (q.local().unwrap() == u8(7)), "the values");
+});
+Both :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Trait))(
+  trait(
+    one : (fn(self : &Self) -> A),
+    two : (fn(self : &Self) -> B),
+    (sizes : (fn(self : &Self) -> usize)) ?= (self -> ((size_of(A) * usize(10)) + size_of(B))),
+    (first_again : (fn(self : &Self) -> A)) ?= (self -> self.one())
+  )
+);
+Pair :: (fn(comptime(X) : Type, comptime(Y) : Type) -> comptime(Type))(struct(x : X, y : Y));
+impl(generic(A : Type, B : Type), where(A <: Copy), where(B <: Copy), Pair(A, B), Both(B, A)(one : (self -> self.y), two : (self -> self.x)));
+test("the names of the trait's parameters in the other order", {
+  p := Pair(i32, u8)(x : i32(900), y : u8(1));
+  q := Pair(u8, i64)(x : u8(3), y : i64(-4));
+  assert((p.sizes() == usize(14)) && (q.sizes() == usize(81)), "the sizes");
+  assert((p.first_again() == u8(1)) && (q.first_again() == i64(-4)), "the values");
+});
+// One text of the trait, several traits: each default calls the member of its own.
+Later :: St(i64);
+Marked :: (fn(comptime(K) : Type) -> comptime(Trait))(trait(mark : (fn(self : &Self) -> i32), (ten_marks : (fn(self : &Self) -> i32)) ?= (self -> (self.mark() * i32(10)))));
+impl(generic(T : Type), Boxed(T), Marked(u8)(mark : (_self -> i32(1))));
+impl(generic(T : Type), Boxed(T), Marked(i64)(mark : (_self -> i32(2))));
+Plain :: struct(x : i32);
+impl(Plain, Marked(u8)(mark : (self -> self.x)));
+impl(Plain, Marked(i64)(mark : (self -> (self.x + i32(1)))));
+by_u8 :: (fn(generic(X : Type), x : &X, where(X <: Marked(u8))) -> i32)(x.ten_marks());
+by_i64 :: (fn(generic(X : Type), x : &X, where(X <: Marked(i64))) -> i32)(x.ten_marks());
+test("two traits of one constructor on one type", {
+  b := Boxed(i32)(value : i32(0));
+  assert((by_u8(&b) == i32(10)) && (by_i64(&b) == i32(20)), "of a generic impl");
+  p := Plain(x : i32(4));
+  assert((by_u8(&p) == i32(40)) && (by_i64(&p) == i32(50)), "of a type");
+});

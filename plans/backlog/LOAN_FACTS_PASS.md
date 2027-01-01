@@ -242,8 +242,8 @@ of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone befo
 and the dispatch names three more heads by a literal with no constant: `->`, `=>` and `assert`. The script
 covers the constants and those three, or a closure literal would be in no list. A head that is not a builtin's
 is an ordinary call only when its callee evaluated to a function that is not a builtin; any other unknown head
-aborts. Six builtins have a constant and no caller (`__yo_noop`, `__yo_return_self`, `__yo_drop_array_element`,
-`__yo_drop_tuple_element`, `__yo_dyn_drop`, `__yo_sometype_drop`: the first two are declared in the prelude,
+aborts. Five builtins have a constant and no caller (`__yo_noop`, `__yo_drop_array_element`,
+`__yo_drop_tuple_element`, `__yo_dyn_drop`, `__yo_sometype_drop`: the first is declared in the prelude,
 the last four are named only by rejection tests): `kinds.yo` classes them "not written", which aborts if one
 is met, and they get no lowering.
 
@@ -1248,9 +1248,8 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    pass has no verdict keeps the checker's first rejection** and is never accepted unjudged (ruled 2026-12-26;
    `_no_verdict` in `yir-build/build.yo`). With `YO_BORROW_FACTS` or `YO_YIR` set each is named on standard error and
    counted (`[yir] pass: no verdict`); with neither, a user sees the checker's error and no line of ours. A body
-   that the checker accepts and the pass has no verdict on is E1301 where the evaluation ends (`note_no_verdict`;
-   2026-12-31: until then it was accepted, and a program that read freed memory with it,
-   `issues/fixed/2026-12-31-a-type-in-its-own-field-has-one-origin-too-many.md`). And
+   that the checker accepts and the pass has no verdict on is E1301 (`note_no_verdict`) under `YO_BORROW_FACTS=pass`
+   alone; for every user with the release in which the pass decides alone (v0.2.100). And
    `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. The same holds for a
    body the pass says nothing of: one the hook does not lower, or a literal in a body that no walk reached
    (`loan_bodies_unsettled`, asked when the outermost body ends). So does a body

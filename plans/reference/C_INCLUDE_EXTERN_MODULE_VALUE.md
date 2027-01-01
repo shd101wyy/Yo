@@ -236,3 +236,44 @@ ordered form never was.
   `comptime_expect_error` env leak above.
 - cli-diff scorecard: PASS 134; the seven goldens that hash the bundled
   `yo-syntax` cheatsheet re-recorded (only that path moved).
+
+## 7. The size of an adopted type (v0.2.100)
+
+`Big :: struct(a : u32)` with `c_include("\"big.h\"", Big : Type)` may name a part
+of C's fields. To v0.2.99 `size_of(Big)` was the sum of the named ones, 4, and a
+list of `Big` wrote C's 24 bytes into blocks of 4
+(`issues/fixed/2027-01-01-size-of-a-struct-adopted-from-c-counts-only-the-named-fields.md`).
+
+**Rule.** The size and the alignment of an adopted struct or enum, and of a type
+that holds one by value, are C's `sizeof` and `_Alignof`. The program has no
+number for them at compile time.
+
+**Why this one.** A struct with a field of type `int` has followed it since the C
+types came: the compiler does not say what an `int` is, `size_of` of the struct is
+unknown to the evaluator, and the C compiler or the LLVM backend's probe of the
+headers fills it in. So no second mechanism is needed, the C of `--emit-c` is right
+on any target, and a struct that is named in part works in every collection. The
+other way was to keep the number and let a `_Static_assert` confirm it. It refuses
+each struct with a private field (`struct stat`), and C has to be run to find out.
+
+**What it costs.** `Array(u8, size_of(Big))` is refused, as it is for a struct with
+an `int`.
+
+**Where the `c_include` stands.** Anywhere in the module that defines the type: the
+walk of the module reads the names that its `c_include`s declare as types first, and
+the definition of a type with such a name makes it the header's at once
+(`note_type_of_a_header`, `src/evaluator/context.yo`). A type of another module is
+the header's from the `c_include` on. When that module has read the size, it has a
+number already, and the `c_include` is refused (E0638, `_measured_already` in
+`src/evaluator/exprs/c-include.yo`).
+
+**What a derive does.** The derived `Clone` copies C's whole value, since a value
+built of the named fields has zero in the others. The other derived traits see the
+named fields alone.
+
+**An array field.** C's `T a[N]` is no value in C, and the program's `Array(T, N)` is a
+struct around `T data[N]` of the same bytes. The C printer reads and writes the field
+through a pointer to that struct (`header_array`, `src/codegen/yir/places.yo`).
+
+An adopted enum is printed by its numbers, `((Heat)7)`: C's constants have names
+of their own, and nothing compares the two lists.

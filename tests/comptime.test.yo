@@ -3170,9 +3170,12 @@ test("Test alignof", {
 test("Test comptime Ptr value", {
   // Test 1: Simple address-of and dereference
   {
-    val :: i32(42);
-    p :: unsafe(addr_of(val));
-    comptime_assert(unsafe(p.*) == i32(42));
+    read :: (fn() -> comptime(i32))({
+      val :: i32(42);
+      p :: unsafe(addr_of(val));
+      unsafe(p.*)
+    });
+    comptime_assert(read() == i32(42));
   };
   // Test 2: Pointer assignment
   {
@@ -3186,16 +3189,20 @@ test("Test comptime Ptr value", {
   };
   // Test 3: Multiple derefs
   {
-    val :: i32(5);
-    p1 :: unsafe(addr_of(val));
-    p2 :: unsafe(addr_of(p1));
-    comptime_assert(unsafe(p2.*.*) == i32(5));
+    read :: (fn() -> comptime(i32))({
+      val :: i32(5);
+      p1 :: unsafe(addr_of(val));
+      p2 :: unsafe(addr_of(p1));
+      unsafe(p2.*.*)
+    });
+    comptime_assert(read() == i32(5));
   };
   // Test 4: Another pointer value test
   {
     val :: i32(100);
     p :: unsafe(addr_of(val));
-    comptime_assert(unsafe(p.*) == i32(100));
+    // A body that runs reads no pointer at compile time.
+    comptime_expect_error(comptime_assert(unsafe(p.*) == i32(100)), "is not known at compile time");
   };
   // Test 5: Function that reads through pointer
   {
@@ -3578,7 +3585,7 @@ comptime_expect_error(BAD_TOML :: comptime_toml_parse("= no key"));
 // function literal nested in such a body, and a runtime function evaluated at
 // compile time, keep their runtime locals
 // (issues/fixed/colon-equals-is-accepted-in-a-compile-time-context.md).
-_ct_doubler :: (fn(comptime(T) : Type, where(T <: (Add(T)(Output := T), Copy))) -> comptime(Type))({
+_ct_doubler :: (fn(comptime(T) : Type, where(T <: (Add(T)(Output :: T), Copy))) -> comptime(Type))({
   S :: struct(value : T);
   impl(
     S,
