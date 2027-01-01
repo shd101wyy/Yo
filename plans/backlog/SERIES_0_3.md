@@ -124,7 +124,6 @@ answer to that question of VERDICTS-128.
   literal ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-3) only if its eval LH-E shows a gain; the surface ratchet,
   its baseline taken at v0.3.0 ([`AUSTRAL_ADOPTION_CANDIDATES`](AUSTRAL_ADOPTION_CANDIDATES.md) AU16).
 - *std:* [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P3 (owned number formatting and parsing; its two S2s are closed, and it is the first half of [`FREESTANDING`](FREESTANDING.md) F2).
-- *Build:* NA, the builtins for C sources and frameworks, `build.target`, and link options of `yo test` (VERDICTS-142 §A1).
 
 **Waits for** v0.2.98 and v0.2.99, which print from YIR, for KE; `yo test --timeout` (SK10, in v0.2.93) as the step
 budget of `--props`, and `Type.build` (in v0.2.89).
@@ -185,7 +184,6 @@ can wait for is that the generated-program job and the probing lanes find no hol
   - a borrowed `for` over an array (N16), tuples of five or more (N5), a computed generic value in a user type
     constructor (N6).
 - *Language:* ASYNC_GENERATORS AG-2 and AG-3.
-- *Build:* NB, `build.c_library` and `build.framework` ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §A1).
 - *std:* CE-1, `TaskScope`, `map_concurrent` and `retry` ([`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10). NO_LIBC_BY_DEFAULT P7 (Yo's own DNS resolver) left this release on 2027-01-01. Its two S2s are fixed by the helper thread, and it comes with LN2 if a program needs it (VERDICTS-141).
 
 **Waits for** KE and `--props` as above; for *Fewer rounds*, TD-1's ranking and the evals corpus (AGENT_ONLY_POSITION

@@ -60,15 +60,25 @@
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
 { t_unit, t_bool, t_comptime_string } :: import("../../types/creators.yo");
-{ host_target, parse_target } :: import("../../target.yo");
-{ format_error_message } :: import("../../error.yo");
+{ get_build_target, host_target, os_to_str, parse_target } :: import("../../target.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_C_LIBRARY_SOURCE, E_MODULE_LINKS_A_YO_LIBRARY } :: import("../../diagnostics.yo");
+{ cflag_inputs, source_fault } :: import("../../c-library.yo");
 { backend_option_of } :: import("../../backend.yo");
 { comptime_int_display } :: import("../../utils.yo");
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
-ArtifactKind :: enum(Executable, StaticLibrary, SharedLibrary);
+ArtifactKind :: enum(
+  Executable,
+  StaticLibrary,
+  SharedLibrary,
+  /// A static library made from C and Objective-C (`build.c_library`). It has
+  /// no root and no Yo in it: `c_sources` is what it is built from.
+  CLibrary
+);
 derive(ArtifactKind, Copy, Clone);
+derive(ArtifactKind, Eq(ArtifactKind));
 BuildArtifact :: struct(
   kind : ArtifactKind,
   name : String,
@@ -102,6 +112,8 @@ BuildArtifact :: struct(
   static_link : bool,
   linked_artifacts : ArrayList(String),
   linked_system_libs : ArrayList(String),
+  /// The macOS frameworks it links, resolved from `linked_system_libs`.
+  frameworks : ArrayList(String),
   /// The package this artifact belongs to: "" for the project being built,
   /// otherwise the DEPENDENCY's directory (its `root` and its `import`
   /// closure resolve against it) and the name the manifest gives it
@@ -125,7 +137,10 @@ BuildTestSuite :: struct(
   /// `yo test --backend` for the suite, empty when the build file names none.
   backend : String,
   /// Project-relative paths (files or directories) excluded from the walk.
-  exclude : ArrayList(String)
+  exclude : ArrayList(String),
+  /// What the test programs link, as an artifact has it: the libraries of the
+  /// modules that the suite's files import. It is registered nowhere.
+  program : BuildArtifact
 );
 derive(BuildTestSuite, Clone);
 BuildRunStep :: struct(
@@ -152,7 +167,9 @@ BuildSystemLibrary :: struct(
   fallback_include : String,
   fallback_lib : String,
   fallback_link : String,
-  defines : ArrayList(String)
+  defines : ArrayList(String),
+  /// A framework of macOS (`build.framework`), linked with `-framework <name>`.
+  framework : bool
 );
 derive(BuildSystemLibrary, Clone);
 DependencyArtifactRef :: struct(
@@ -161,19 +178,19 @@ DependencyArtifactRef :: struct(
 );
 derive(DependencyArtifactRef, Clone);
 /// A `build.module({ name })` declaration: the module's ROOT comes from the
-/// manifest's `[modules]` table; the entry exists to carry the system
-/// libraries the module links (`mod.link(sys)`).
+/// manifest's `[modules]` table; the entry exists to carry the libraries the
+/// module links (`mod.link(lib)`): C libraries, system libraries, frameworks.
 BuildModuleEntry :: struct(
   name : String,
-  linked_system_libraries : ArrayList(String)
+  linked_libraries : ArrayList(String)
 );
 derive(BuildModuleEntry, Clone);
 /// `dep.module("x").link(sys)`: the module of a dependency that this build file
-/// attaches a system library to.
+/// attaches a library to.
 DependencyModuleLink :: struct(
   dependency_name : String,
   module_name : String,
-  system_library_name : String
+  library_name : String
 );
 derive(DependencyModuleLink, Clone);
 BuildDocConfig :: struct(
@@ -248,99 +265,18 @@ impl(
       manifest_fields : HashMap(String, String).new()
     )
   ),
-  register_executable : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))({
+  _register_artifact : (fn(self : &mut Self, kind : ArtifactKind, artifact : &BuildArtifact, ensures(refused.is_some() || (self.artifacts.len() == (old(self.artifacts.len()) + usize(1))))) -> (refused : Option(String)))({
     match(Self._check_duplicate_artifact_name(self, artifact.name.clone()), .Some(m) => return(Option(String).Some(m)), .None => ());
     match(Self._check_name_taken(self, artifact.name.clone(), "an artifact"), .Some(m) => return(Option(String).Some(m)), .None => ());
-    self.artifacts.push(
-      BuildArtifact(
-        kind : ArtifactKind.Executable,
-        name : artifact.name.clone(),
-        root : artifact.root.clone(),
-        target : artifact.target.clone(),
-        optimize : artifact.optimize.clone(),
-        sanitize : artifact.sanitize.clone(),
-        emit_c_to : artifact.emit_c_to.clone(),
-        emit_chunks : artifact.emit_chunks,
-        backend : artifact.backend.clone(),
-        erase_proved_checks : artifact.erase_proved_checks,
-        link_libraries : artifact.link_libraries.clone(),
-        include_paths : artifact.include_paths.clone(),
-        library_paths : artifact.library_paths.clone(),
-        c_sources : artifact.c_sources.clone(),
-        c_flags : artifact.c_flags.clone(),
-        defines : artifact.defines.clone(),
-        strip : artifact.strip,
-        static_link : artifact.static_link,
-        linked_artifacts : artifact.linked_artifacts.clone(),
-        linked_system_libs : artifact.linked_system_libs.clone(),
-        package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone()
-      )
-    );
+    mut(entry) := artifact.clone();
+    entry.kind = kind;
+    self.artifacts.push(entry);
     Option(String).None
   }),
-  register_static_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))({
-    match(Self._check_duplicate_artifact_name(self, artifact.name.clone()), .Some(m) => return(Option(String).Some(m)), .None => ());
-    match(Self._check_name_taken(self, artifact.name.clone(), "an artifact"), .Some(m) => return(Option(String).Some(m)), .None => ());
-    self.artifacts.push(
-      BuildArtifact(
-        kind : ArtifactKind.StaticLibrary,
-        name : artifact.name.clone(),
-        root : artifact.root.clone(),
-        target : artifact.target.clone(),
-        optimize : artifact.optimize.clone(),
-        sanitize : artifact.sanitize.clone(),
-        emit_c_to : artifact.emit_c_to.clone(),
-        emit_chunks : artifact.emit_chunks,
-        backend : artifact.backend.clone(),
-        erase_proved_checks : artifact.erase_proved_checks,
-        link_libraries : artifact.link_libraries.clone(),
-        include_paths : artifact.include_paths.clone(),
-        library_paths : artifact.library_paths.clone(),
-        c_sources : artifact.c_sources.clone(),
-        c_flags : artifact.c_flags.clone(),
-        defines : artifact.defines.clone(),
-        strip : artifact.strip,
-        static_link : artifact.static_link,
-        linked_artifacts : artifact.linked_artifacts.clone(),
-        linked_system_libs : artifact.linked_system_libs.clone(),
-        package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone()
-      )
-    );
-    Option(String).None
-  }),
-  register_shared_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))({
-    match(Self._check_duplicate_artifact_name(self, artifact.name.clone()), .Some(m) => return(Option(String).Some(m)), .None => ());
-    match(Self._check_name_taken(self, artifact.name.clone(), "an artifact"), .Some(m) => return(Option(String).Some(m)), .None => ());
-    self.artifacts.push(
-      BuildArtifact(
-        kind : ArtifactKind.SharedLibrary,
-        name : artifact.name.clone(),
-        root : artifact.root.clone(),
-        target : artifact.target.clone(),
-        optimize : artifact.optimize.clone(),
-        sanitize : artifact.sanitize.clone(),
-        emit_c_to : artifact.emit_c_to.clone(),
-        emit_chunks : artifact.emit_chunks,
-        backend : artifact.backend.clone(),
-        erase_proved_checks : artifact.erase_proved_checks,
-        link_libraries : artifact.link_libraries.clone(),
-        include_paths : artifact.include_paths.clone(),
-        library_paths : artifact.library_paths.clone(),
-        c_sources : artifact.c_sources.clone(),
-        c_flags : artifact.c_flags.clone(),
-        defines : artifact.defines.clone(),
-        strip : artifact.strip,
-        static_link : artifact.static_link,
-        linked_artifacts : artifact.linked_artifacts.clone(),
-        linked_system_libs : artifact.linked_system_libs.clone(),
-        package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone()
-      )
-    );
-    Option(String).None
-  }),
+  register_executable : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.Executable, artifact)),
+  register_static_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.StaticLibrary, artifact)),
+  register_shared_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.SharedLibrary, artifact)),
+  register_c_library : (fn(self : &mut Self, artifact : &BuildArtifact, ensures(refused.is_some() || self.has_artifact(&artifact.name))) -> (refused : Option(String)))(self._register_artifact(ArtifactKind.CLibrary, artifact)),
   register_test : (fn(self : &mut Self, suite : BuildTestSuite) -> Option(String))({
     match(Self._check_name_taken(self, suite.name.clone(), "a test suite"), .Some(m) => return(Option(String).Some(m)), .None => ());
     self.test_suites.push(suite);
@@ -483,28 +419,14 @@ impl(
     self.doc_configs.push(config);
     Option(String).None
   }),
-  /// Attach a system library to a registered module. No-op when the module is
+  /// Attach a library to a registered module. No-op when the module is
   /// unknown or the library is already attached.
-  register_module_link : (fn(self : &mut Self, module_name : &String, system_library_name : &String) -> unit)({
+  register_module_link : (fn(self : &mut Self, module_name : &String, library_name : &String) -> unit)({
     // Module names are unique (`register_module` keeps the first), so at
     // most one entry matches.
     for(&mut self.modules, m => {
-      if(m.name == module_name.*, {
-        already := false;
-        j := usize(0);
-        k := m.linked_system_libraries.len();
-        while(j < k, {
-          if(m.linked_system_libraries(j) == system_library_name.*, {
-            already = true;
-          });
-          j = (j + usize(1));
-        });
-        cond(
-          already => (),
-          true => {
-            m.linked_system_libraries.push(system_library_name.clone());
-          }
-        );
+      if((m.name == module_name.*) && !m.linked_libraries.contains(library_name), {
+        m.linked_libraries.push(library_name.clone());
       });
     });
   }),
@@ -658,7 +580,8 @@ impl(
           self.artifacts(i).kind,
           .Executable => "executable",
           .StaticLibrary => "static_library",
-          .SharedLibrary => "shared_library"
+          .SharedLibrary => "shared_library",
+          .CLibrary => "c_library"
         );
         return(Option(String).Some(`Build error: Artifact "${name}" already registered as ${kind_str}. Use a unique name for each artifact.`));
       });
@@ -925,7 +848,7 @@ _reject_no_artifact :: (
       Box.new(
         format_error_message(
           ast_expr_token(expr),
-          `"${name}" is no artifact of this build file, so it ${what}. Write the call on what build.executable(...), build.static_library(...) or build.shared_library(...) returned.`
+          `"${name}" is no artifact of this build file, so it ${what}. Write the call on what build.executable(...), build.static_library(...), build.shared_library(...) or build.c_library(...) returned.`
         )
       )
     )
@@ -1035,6 +958,7 @@ _build_new_artifact :: (
     static_link : false,
     linked_artifacts : ArrayList(String).new(),
     linked_system_libs : ArrayList(String).new(),
+    frameworks : ArrayList(String).new(),
     package_dir : String.new(),
     package_name : String.new()
   )
@@ -1052,22 +976,81 @@ _build_erases_proved_checks :: (fn(args : &ArrayList(AstExpr), idx : usize, expr
 /// Attach `library_name` to `artifact_name`'s system-library list, if the
 /// artifact exists and does not already link it. Shared by `__yo_build_link`
 /// (system-library branch) and `__yo_build_link_system_library`.
-attach_system_library :: (
+_attach_system_library :: (
   fn(reg : &mut BuildRegistry, artifact_name : &String, library_name : &String, ensures(reg.artifacts.len() == old(reg.artifacts.len()))) -> unit
 )({
   for(&mut reg.artifacts, art => {
-    if(art.name == artifact_name.*, {
-      (attached : bool) = false;
-      for(&art.linked_system_libs, l => {
-        if(l.* == library_name.*, {
-          attached = true;
-        });
-      });
-      if(!attached, {
-        art.linked_system_libs.push(library_name.clone());
-      });
+    if((art.name == artifact_name.*) && !art.linked_system_libs.contains(library_name), {
+      art.linked_system_libs.push(library_name.clone());
     });
   });
+});
+/// The name that the build file of its own package gave `artifact`. One that a
+/// project took over with a module of a dependency is registered as
+/// `<package>/<name>`.
+own_artifact_name :: (fn(artifact : &BuildArtifact, ensures(artifact.name.ends_with(&name))) -> (name : String))({
+  prefix := `${artifact.package_name}/`;
+  if(!artifact.package_name.is_empty() && artifact.name.starts_with(&prefix), artifact.name.substring(prefix.len(), artifact.name.len()), artifact.name.clone())
+});
+/// E1515, here and in the build runner, which learns what `dep.artifact(...)` is.
+links_a_yo_library :: (fn(module_name : &String, library : &String, ensures(r.contains(library))) -> (r : String))(`the module "${module_name}" links "${library}", which is made from Yo: a module links C libraries, system libraries and frameworks`);
+LINK_THE_PROGRAM :: "link the library to the program that calls it, `app.link(...)`, or import the other module";
+/// Arg `idx`, a `comptime_list` of strings.
+_build_extract_strings :: (fn(args : &ArrayList(AstExpr), idx : usize, param : &(str, static), expr : &AstExpr, ctx : &EvalContext, ensures(r.is_err() || (idx < args.len()))) -> (r : Result(ArrayList(String), AnyError)))({
+  mut(out) := ArrayList(String).new();
+  refused := `Build function: expected a comptime_list of comptime_str for "${param}"`;
+  match(
+    _build_arg_value(args, idx, ctx),
+    .Some(Rc(.ComptimeListVal(elements))) => {
+      for(
+        elements.*.with(xs => xs.clone()),
+        element => match(
+          element,
+          Rc(.StrLit(raw)) => out.push(raw.substring(usize(1), raw.len() - usize(1))),
+          _ => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &refused)))))
+        )
+      );
+    },
+    _ => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &refused)))))
+  );
+  .Ok(out)
+});
+/// `build.c_library`: the nine arguments of `__yo_build_static_library`, whose
+/// root is empty. Its paths stay as the build file wrote them, and the runner
+/// puts the package's directory before them.
+_register_c_library :: (fn(args : &ArrayList(AstExpr), expr : &AstExpr, env : &Environment, ctx : &EvalContext, requires(args.len() == usize(9)), ensures(r.is_err() || g_build_registry.with(reg => !reg.artifacts.is_empty()))) -> (r : Result(AstExpr, AnyError)))({
+  name := try(_build_extract_string(args, usize(0), "name", expr, ctx));
+  mut(library) := _build_new_artifact(
+    &name,
+    &String.new(),
+    try(_build_extract_string(args, usize(2), "target", expr, ctx)),
+    try(_build_extract_string(args, usize(3), "optimize", expr, ctx)),
+    String.from("none"),
+    String.new(),
+    usize(0),
+    false
+  );
+  library.c_sources = try(_build_extract_strings(args, usize(5), "sources", expr, ctx));
+  library.include_paths = try(_build_extract_strings(args, usize(6), "include_dirs", expr, ctx));
+  library.defines = try(_build_extract_strings(args, usize(7), "defines", expr, ctx));
+  library.c_flags = _build_split_ws(try(_build_extract_string(args, usize(8), "c_flags", expr, ctx)));
+  if(library.c_sources.is_empty(), library.c_sources.push(String.new()));
+  for(
+    &library.c_sources,
+    source => match(
+      source_fault(source),
+      .Some(fault) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": ${fault.message}`, Option(String).Some(fault.help.clone())), E_C_LIBRARY_SOURCE))))),
+      .None => ()
+    )
+  );
+  match(
+    cflag_inputs(&library.c_flags).get(usize(0)),
+    .Some(file) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": \`${file}\` in c_flags is a file and no option`, Option(String).Some(String.from("name a .c or .m file under sources; what is compiled already is linked to the program with add_c_flags"))), E_C_LIBRARY_SOURCE))))),
+    .None => ()
+  );
+  reg_err := g_build_registry.with_mut({ library }(reg) => reg.register_c_library(&library));
+  match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
+  .Ok(_build_unit_result(expr, env, ctx))
 });
 /// Dispatch the `__yo_build_*` evaluator builtins to their comptime
 /// result.
@@ -1113,28 +1096,21 @@ evaluate_yo_build_functions :: (
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_TARGET_HOST, Option(usize).None), {
     return(.Ok(_build_string_result(expr, env, ctx, host_target().triple)));
   });
+  // The canonical spelling of a triple, or with "platform" its name in
+  // `Platform`. An empty triple is what this build is for (`build.target`).
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_TARGET_PARSE, Option(usize).None), {
-    if(args.len() != usize(1), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `__yo_build_target_parse expects 1 argument (triple), got ${args.len()}`
-              )
-            )
-          )
-        )
-      );
+    if((args.len() != usize(1)) && (args.len() != usize(2)), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_target_parse expects 1 or 2 arguments (triple, part), got ${args.len()}`)))));
     });
-    triple := try(_build_extract_string(&args, usize(0), "triple", expr, ctx));
-    parsed := match(
+    named := try(_build_extract_string(&args, usize(0), "triple", expr, ctx));
+    triple := if(named.is_empty(), get_build_target(), named);
+    part := try(_build_extract_string_or(&args, usize(1), "part", String.from("triple"), expr, ctx));
+    answer := match(
       parse_target(&triple),
-      .Ok(t) => t.triple.clone(),
-      .Err(_) => triple
+      .Ok(t) => if(part == "platform", String.from(os_to_str(t.os)), t.triple.clone()),
+      .Err(why) => if(part == "platform", return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &why))))), triple)
     );
-    return(.Ok(_build_string_result(expr, env, ctx, &parsed)));
+    return(.Ok(_build_string_result(expr, env, ctx, &answer)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_MANIFEST_FIELD, Option(usize).None), {
     try(_build_require_args(&args, usize(1), String.from("__yo_build_manifest_field expects 1 argument (field)"), expr));
@@ -1268,8 +1244,11 @@ evaluate_yo_build_functions :: (
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_STATIC_LIBRARY, Option(usize).None), {
     try(_build_require_args(&args, usize(2), String.from("__yo_build_static_library expects at least 2 arguments (name, root)"), expr));
+    if(args.len() == usize(9), {
+      return(_register_c_library(&args, expr, env, ctx));
+    });
     if(args.len() > usize(5), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_static_library takes at most 5 arguments (name, root, target, optimize, proved_checks), got ${args.len()}`)))));
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_static_library takes at most 5 arguments (name, root, target, optimize, proved_checks), or 9 (and sources, include_dirs, defines, c_flags) for a C library, got ${args.len()}`)))));
     });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
@@ -1313,7 +1292,7 @@ evaluate_yo_build_functions :: (
     try(_reject_no_artifact(&link_artifact, "links no library", expr));
     g_build_registry.with_mut({ link_artifact, link_library }(reg) => {
       if(reg.find_system_library(link_library.clone()).is_some(), {
-        attach_system_library(reg, &link_artifact, &link_library);
+        _attach_system_library(reg, &link_artifact, &link_library);
       }, {
         reg.register_link(&link_artifact, &link_library);
       });
@@ -1325,7 +1304,7 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(2), String.from("__yo_build_link_system_library expects 2 arguments (artifact_name, system_lib_name)"), expr));
     lsl_artifact := try(_build_extract_string(&args, usize(0), "artifact_name", expr, ctx));
     lsl_library := try(_build_extract_string(&args, usize(1), "system_lib_name", expr, ctx));
-    g_build_registry.with_mut({ lsl_artifact, lsl_library }(reg) => attach_system_library(reg, &lsl_artifact, &lsl_library));
+    g_build_registry.with_mut({ lsl_artifact, lsl_library }(reg) => _attach_system_library(reg, &lsl_artifact, &lsl_library));
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_TEST, Option(usize).None), {
@@ -1349,10 +1328,13 @@ evaluate_yo_build_functions :: (
       .Some(_) => Option(usize).Some(try(_build_extract_usize_or(&args, usize(7), "timeout", usize(0), expr, ctx))),
       .None => Option(usize).None
     );
+    suite_name := try(_build_extract_string(&args, usize(0), "name", expr, ctx));
+    suite_root := try(_build_extract_string(&args, usize(1), "root", expr, ctx));
+    suite_target := try(_build_extract_string_or(&args, usize(2), "target", host_triple.clone(), expr, ctx));
     new_entry := BuildTestSuite(
-      name : try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
-      root : try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
-      target : try(_build_extract_string_or(&args, usize(2), "target", host_triple.clone(), expr, ctx)),
+      name : suite_name.clone(),
+      root : suite_root.clone(),
+      target : suite_target.clone(),
       // `yo build --verbose` turns verbose on for every suite as well; this
       // is the build FILE's own setting, which used to be hard-coded here
       // while `BuildTestSuite` carried the fields and `run_test_suite`
@@ -1362,7 +1344,8 @@ evaluate_yo_build_functions :: (
       parallel : i32(try(_build_extract_usize_or(&args, usize(6), "parallel", usize(1), expr, ctx))),
       timeout : suite_timeout,
       backend : String.new(),
-      exclude : exclude_list
+      exclude : exclude_list,
+      program : _build_new_artifact(&suite_name, &suite_root, &suite_target, &String.from("debug"), &String.from("none"), &String.new(), usize(0), false)
     );
     reg_err := g_build_registry.with_mut({ new_entry }(reg) => reg.register_test(new_entry));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1422,8 +1405,14 @@ evaluate_yo_build_functions :: (
       fallback_include : try(_build_extract_string_or(&args, usize(1), "fallback_include", String.new(), expr, ctx)),
       fallback_lib : try(_build_extract_string_or(&args, usize(2), "fallback_lib", String.new(), expr, ctx)),
       fallback_link : try(_build_extract_string_or(&args, usize(3), "fallback_link", String.new(), expr, ctx)),
-      defines : _build_split_ws(try(_build_extract_string_or(&args, usize(4), "defines", String.new(), expr, ctx)))
+      defines : _build_split_ws(try(_build_extract_string_or(&args, usize(4), "defines", String.new(), expr, ctx))),
+      // `build.framework` is the one caller that gives a sixth argument.
+      framework : _build_extract_bool(&args, usize(5), ctx)
     );
+    clash := g_build_registry.with({ &new_entry }(reg) => reg.system_libraries.iter().any({ new_entry }(known) => ((known.name == new_entry.*.name) && (known.framework != new_entry.*.framework))));
+    if(clash, {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `"${new_entry.name}" names a system library and a framework in this build file`)))));
+    });
     g_build_registry.with_mut({ new_entry }(reg) => reg.register_system_library(new_entry));
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
@@ -1440,19 +1429,23 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(1), String.from("__yo_build_module expects 1 argument (name)"), expr));
     new_entry := BuildModuleEntry(
       name : try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
-      linked_system_libraries : ArrayList(String).new()
+      linked_libraries : ArrayList(String).new()
     );
     g_build_registry.with_mut({ new_entry }(reg) => reg.register_module(new_entry));
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_MODULE_LINK, Option(usize).None), {
-    try(_build_require_args(&args, usize(2), String.from("__yo_build_module_link expects at least 2 arguments (module_name, system_library_name)"), expr));
+    try(_build_require_args(&args, usize(2), String.from("__yo_build_module_link expects at least 2 arguments (module_name, library_name)"), expr));
     ml_module := try(_build_extract_string(&args, usize(0), "module_name", expr, ctx));
-    ml_library := try(_build_extract_string(&args, usize(1), "system_library_name", expr, ctx));
+    ml_library := try(_build_extract_string(&args, usize(1), "library_name", expr, ctx));
+    of_yo := g_build_registry.with({ &ml_library }(reg) => match(reg.find_artifact(&ml_library.*), .Some(found) => (found.kind != ArtifactKind.CLibrary), .None => false));
+    if(of_yo, {
+      return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), links_a_yo_library(&ml_module, &ml_library), Option(String).Some(String.from(LINK_THE_PROGRAM))), E_MODULE_LINKS_A_YO_LIBRARY)))));
+    });
     // The dependency the module is of, "" for a module of this package.
     ml_dependency := try(_build_extract_string_or(&args, usize(2), "dependency_name", String.new(), expr, ctx));
     if(ml_dependency.is_empty(), g_build_registry.with_mut({ ml_module, ml_library }(reg) => reg.register_module_link(&ml_module, &ml_library)), {
-      new_link := DependencyModuleLink(dependency_name : ml_dependency, module_name : ml_module, system_library_name : ml_library);
+      new_link := DependencyModuleLink(dependency_name : ml_dependency, module_name : ml_module, library_name : ml_library);
       g_build_registry.with_mut({ new_link }(reg) => reg.dependency_module_links.push(new_link));
     });
     return(.Ok(_build_unit_result(expr, env, ctx)));
@@ -1513,7 +1506,7 @@ export(
   DependencyArtifactRef,
   BuildModuleEntry,
   DependencyModuleLink,
-  attach_system_library,
+  own_artifact_name,
   BuildDocConfig,
   BuildDeclaredOption,
   ResolvedDep,
@@ -1524,5 +1517,7 @@ export(
   SavedBuildRegistry,
   swap_build_registry,
   restore_build_registry,
+  links_a_yo_library,
+  LINK_THE_PROGRAM,
   evaluate_yo_build_functions
 );
