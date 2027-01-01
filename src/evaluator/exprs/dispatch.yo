@@ -225,7 +225,7 @@ import("std/fmt");
   BF_COMPTIME_ARRAY_INDEX,
   ast_expr_is_local_borrow_mode_call
 } :: import("../../expr.yo");
-{ ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
+{ ast_expr_is_infix_op_fn_call, synthesized_call } :: import("../../expr.yo");
 { TokenKind } :: import("../../token.yo");
 { Environment, Variable } :: import("../../env.yo");
 { EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn } :: import("../context.yo");
@@ -237,7 +237,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
-{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend } :: import("../../expr-info.yo");
+{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend, new_expr_info, expr_info_set_lowered_to, record_lowering } :: import("../../expr-info.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
@@ -403,7 +403,8 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
   _is_verify_target,
   pending_clause_calls,
   take_clause_calls,
-  reject_calls_of_unrun_clause
+  reject_calls_of_unrun_clause,
+  why_assert_cannot_run
 } :: import("../builtins/contracts.yo");
 { evaluate_the } :: import("../builtins/the.yo");
 { evaluate_try, evaluate_try_match } :: import("../builtins/try.yo");
@@ -554,6 +555,9 @@ _check_evaluator_deadline :: (fn() -> Result(unit, AnyError))({
 /// bindings and the ghost-only quantifier builtins are legal inside it.
 /// Bracket the arguments with the ghost flag, then run the ORDINARY call
 /// path (std/assert's assert is an ordinary function).
+/// One that cannot run (it reads a ghost binding, quantifies or calls a
+/// `logic` function: `why_assert_cannot_run`) lowers to `()`, as the
+/// check of a loop's `invariant` does, and is counted `unchecked`.
 _evaluate_assert_ghost_args :: (
   fn(
     expr : &AstExpr,
@@ -561,11 +565,8 @@ _evaluate_assert_ghost_args :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  // The ghost bracket applies ONLY in verification targets: there the
-  // assert is a PROOF site (its runtime emission is suppressed). In a
-  // runtime-mode file the assert EXECUTES, so ghost bindings must stay
-  // unreadable there — the escape error fires instead (otherwise codegen
-  // would emit a runtime assert reading a name no C declaration carries).
+  // The ghost bracket applies in verification targets only: elsewhere ghost
+  // bindings stay unreadable, and the escape error says so.
   tok0 := ast_expr_token(expr);
   if(!_is_verify_target(&tok0.*.module_path.*), {
     return(.Ok(try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx))));
@@ -581,8 +582,23 @@ _evaluate_assert_ghost_args :: (
   calls := take_clause_calls(calls_before);
   if(may_run && out.is_ok(), {
     try(reject_calls_of_unrun_clause(expr, &calls, ctx));
+    if(why_assert_cannot_run(expr, &ctx.expr_info_table).is_some(), {
+      return(.Ok(try(_lower_to_unit(expr, env, ctx))));
+    });
   });
   out
+});
+/// `expr`, a statement that has no step at run time, evaluated as `()`.
+_lower_to_unit :: (
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError))
+)({
+  evaluated := try(evaluate_expression_raw(&synthesized_call(BK_TUPLE, ArrayList(AstExpr).new(), &ast_expr_token(expr)), env, ctx));
+  info := new_expr_info(env, t_unit());
+  info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_set_lowered_to(&info, Option(AstExpr).Some(Rc.clone(evaluated)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
+  record_lowering(ast_expr_id(expr), &evaluated);
+  .Ok(Rc.clone(expr.*))
 });
 /// `exists` is BOTH the ghost-only verification quantifier (V5,
 /// plans/backlog/FORMAL_VERIFICATION.md §6) and — historically — the name
