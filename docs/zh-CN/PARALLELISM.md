@@ -43,7 +43,7 @@ Yo 提供两种并行执行机制：
 
 `Thread` 是对操作系统线程的简单封装（Unix 上为 pthread，Windows 上为 Windows 线程）。
 
-在 Linux 和 macOS 上，`main` 运行在进程的主线程上，`Thread` 的栈是 2 MiB（[调用能有多深](./FUNCTIONS.md#调用能有多深)）。
+`main` 运行在进程的主线程上，`Thread` 的栈是 2 MiB（[调用能有多深](./FUNCTIONS.md#调用能有多深)）。
 
 ### API
 
