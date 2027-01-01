@@ -212,6 +212,8 @@
   deref_exempt_marks,
   is_uninstantiated_generic_fn,
   generic_fn_item_uninferred_error,
+  fn_item_comptime_parameter,
+  comptime_parameter_fn_bound_error,
   RepointHidden,
   note_repoint_hidden,
   repoint_hidden_of,
@@ -3370,6 +3372,13 @@ evaluate_initialization_assignment :: (
           gfi_val := match(&rhs_info_opt, .Some(gri) => gri.value(), .None => Option(EvalValue).None);
           if(!effective_is_compile_time_only && is_uninstantiated_generic_fn(&rt, &gfi_val), {
             return(.Err(dyn(Box.new(generic_fn_item_uninferred_error(ast_expr_token(&rhs), &rt, &ast_expr_to_string(&rhs))))));
+          });
+          if(!effective_is_compile_time_only, {
+            match(
+              fn_item_comptime_parameter(&rt, &gfi_val),
+              .Some(label) => return(.Err(dyn(Box.new(comptime_parameter_fn_bound_error(ast_expr_token(&rhs), &label, &ast_expr_to_string(&rhs)))))),
+              .None => ()
+            );
           });
           lhs_type = Rc.clone(rt);
           if(effective_should_convert_to_runtime, {
