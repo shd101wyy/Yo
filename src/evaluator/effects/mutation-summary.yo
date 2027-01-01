@@ -3510,10 +3510,9 @@ audit_rc_writes :: (fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable) -
 // `thread_local` globals are per-thread and fine.
 // ===========================================================================
 /// A memoized reach verdict and the body it was computed from (see `_MspMemo`).
-/// `drops`: the walk counted destructors (`d1_drop_accounting_needed` held
-/// when it started); a verdict taken without them is stale once a `Drop` impl
-/// outside std is registered (lazily, after the walk), and is
-/// re-walked.
+/// `drops`: the walk counted destructors (`_counts_drops` held when it
+/// started); a verdict taken without them is stale once a `Drop` impl outside
+/// std is registered (lazily, after the walk), and is re-walked.
 _GrMemo :: struct(body_id : ExprId, reach : Option(String), drops : bool);
 (g_gr_by_fid : RefCell(HashMap(FuncId, _GrMemo))) = RefCell(HashMap(FuncId, _GrMemo)).new(HashMap(FuncId, _GrMemo).new());
 // Cycle discipline. A recursive call to a function whose walk is in progress
@@ -3534,6 +3533,13 @@ _GrMemo :: struct(body_id : ExprId, reach : Option(String), drops : bool);
 // strongly connected component would otherwise be walked exponentially).
 (g_gr_in_progress : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
 (mut(g_gr_depth) : usize) = usize(0);
+/// Set while `summarize_function_bodies` walks a finished module.
+(mut(g_gr_last_look) : bool) = false;
+/// Does a walk count destructors? Once a `Drop` impl outside std is registered,
+/// and always at the last look at a module's bodies: their table goes after it, so
+/// no walk can count them later. That answer stays right, because the `Drop`
+/// impl of a type stands in the module that declares it (E0641).
+_counts_drops :: (fn() -> bool)(g_gr_last_look || d1_drop_accounting_needed());
 (mut(g_gr_low) : Option(usize)) = Option(usize).None;
 _GrPend :: struct(body_id : ExprId, low : usize, drops : bool);
 derive(_GrPend, Copy, Clone);
@@ -4367,7 +4373,7 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
     .None => ()
   );
   // A value of this node's type may die here (the Drop accounting block).
-  if(d1_drop_accounting_needed(), {
+  if(_counts_drops(), {
     match(
       _gr_node_drops(e, ctx),
       .Some(m) => {
@@ -4568,7 +4574,7 @@ function_reaches_non_send_global :: (
   body_id := ast_expr_id(body);
   match(
     g_gr_by_fid.with({ fid : &fid.* }(m) => m.get(fid.clone()).cloned()),
-    .Some(m) => if((m.body_id == body_id) && (m.drops || !d1_drop_accounting_needed()), {
+    .Some(m) => if((m.body_id == body_id) && (m.drops || !_counts_drops()), {
       return(m.reach.clone());
     }),
     .None => ()
@@ -4583,7 +4589,7 @@ function_reaches_non_send_global :: (
   );
   match(
     g_gr_pending.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()),
-    .Some(pe) => if((pe.body_id == body_id) && (pe.drops || !d1_drop_accounting_needed()), {
+    .Some(pe) => if((pe.body_id == body_id) && (pe.drops || !_counts_drops()), {
       _gr_note_low(pe.low);
       return(Option(String).None);
     }),
@@ -4598,7 +4604,7 @@ function_reaches_non_send_global :: (
     return(Option(String).Some(String.from("has a body that was never evaluated (a forward reference?) — a closure that runs on another thread may only call functions whose bodies are known")));
   });
   my_depth := g_gr_depth;
-  drops_on := d1_drop_accounting_needed();
+  drops_on := _counts_drops();
   g_gr_depth = (my_depth + usize(1));
   saved_low := g_gr_low;
   g_gr_low = Option(usize).None;
@@ -4615,7 +4621,7 @@ function_reaches_non_send_global :: (
   // plans/archive/VALUES_BY_DEFAULT.md §3.8).
   (mut(ctx) : _GrCtx) = _GrCtx(table : table.clone(), env : Rc.clone(env), send : get_trait_type_from_env(env, String.from("Sync")), fid : fid.clone(), trusted : trusted);
   r := _gr_walk(body, &mut ctx);
-  if(r.is_none() && d1_drop_accounting_needed(), {
+  if(r.is_none() && drops_on, {
     r = _gr_frame_drops(fid, &mut ctx);
   });
   fid_owned5 := fid.clone();
@@ -4692,6 +4698,7 @@ function_reaches_non_send_global :: (
 /// (`d1_note_thread_reach`). `compile` shares one table and never calls this.
 summarize_function_bodies :: (fn(values : &ArrayList(EvalValue), table : &ExprInfoTable, env : &Environment) -> unit)({
   (summarized : usize) = usize(0);
+  g_gr_last_look = true;
   (i : usize) = usize(0);
   while(i < values.len(), {
     match(
@@ -4714,6 +4721,7 @@ summarize_function_bodies :: (fn(values : &ArrayList(EvalValue), table : &ExprIn
     );
     i = (i + usize(1));
   });
+  g_gr_last_look = false;
   // `YO_DEBUG_BODY_SUMMARY=1`: per module, the functions offered and summarized.
   if(match(debug_knob(`YO_DEBUG_BODY_SUMMARY`), .Some(d) => (d.len() > usize(0)), .None => false), {
     eprintln(`[body-summary] ${module_text(&env.module_path().*)} offered=${values.len().to_string()} summarized=${summarized.to_string()} body-results-kept=${function_body_result_count().to_string()}`);
