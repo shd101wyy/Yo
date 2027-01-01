@@ -1,6 +1,6 @@
 # Generic inference ignores the phantom type arguments of structs
 
-**Severity:** S2 — a phantom struct index stops separating instantiations when it reaches a `generic(T)` function: `_PS(i32)` flows into `_PS(bool)` through an identity function, and a `T` known only from a struct's phantom argument is never checked against another argument's.
+**Severity:** S1 (raised from S2 on 2027-01-01: an invalid call is accepted without a word) — a phantom struct index stops separating instantiations when it reaches a `generic(T)` function: `_PS(i32)` flows into `_PS(bool)` through an identity function, and a `T` known only from a struct's phantom argument is never checked against another argument's.
 
 **Found:** 2026-10-01 (with its enum twin); split off 2026-10-03 when the enum
 half was fixed (`issues/fixed/generic-inference-ignores-phantom-type-arguments-of-enums.md`).
@@ -23,6 +23,24 @@ export(main);
 through a `generic` parameter misses it. `_ps_pick :: (fn(generic(T : Type),
 y : T, _p : _PS(T)) -> T)(y)` called as `_ps_pick(true, _PS(i32)(x : i32(1)))`
 is accepted too.
+
+Two units of measure are the program where it hurts. This prints `5` in v0.2.98 and v0.2.99:
+
+```yo
+{ println } :: import("std/fmt");
+Metre :: struct();
+Second :: struct();
+Quantity :: (fn(comptime(U) : Type) -> comptime(Type))(struct(value : i32));
+add :: (fn(generic(U : Type), a : Quantity(U), b : Quantity(U)) -> i32)(a.value + b.value);
+main :: (fn() -> unit)({
+  println(`${add(Quantity(Metre)(value : i32(2)), Quantity(Second)(value : i32(3)))}`);
+});
+export(main);
+```
+
+## Workaround
+
+A field of that type, `struct(value : i32, unit : U)`: then the call is E0601.
 
 ## Cause (measured)
 
