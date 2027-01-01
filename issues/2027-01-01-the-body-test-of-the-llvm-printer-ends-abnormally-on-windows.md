@@ -29,6 +29,8 @@ two other tests, `llvm-text-clang` and `llvm-values-clang`, pass on x64 and fail
   all. An x64 program under emulation is still held when it has ended; a program for arm64 is removed without an error.
 - With the right target one answer was left: an array of no element takes 4 bytes on the MSVC ABI, in C as in Yo, and the test
   expected none.
+- The handwritten program of `llvm-text-clang` said `signext` of a small integer on every system. On arm64 C widens one on macOS alone,
+  and a real program is printed so (`src/codegen/llvm/abi-aarch64.yo`).
 
 ## Repair
 
