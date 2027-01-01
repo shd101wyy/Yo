@@ -4,7 +4,7 @@
 appears only where something needs `X` of the type, away from the impl.
 
 - Found 2026-12-23 beside `issues/fixed/2026-12-22-an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it.md`.
-- Status: open. Present in v0.2.92.
+- Status: fixed 2026-12-30 (v0.2.99): `_check_associated_type_bounds` judges every bound on `Self` for a generic impl. Test: `tests/type-soundness.test.yo`.
 
 ## Reproducer
 
