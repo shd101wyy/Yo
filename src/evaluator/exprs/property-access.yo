@@ -987,7 +987,7 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
   });
   .Ok(nothing)
 });
-/// What is known of the function `receiver.label` before the lookups by name.
+/// What is known of the member `receiver.label` before the lookups by name.
 MemberAtHand :: enum(
   /// The type's own member, which hides every trait's.
   Own(member : MethodEntry),
@@ -1039,9 +1039,14 @@ _member_at_hand :: (
     .Some(m) => m,
     .None => return(.Registered)
   );
-  if(!is_function_type(&at_hand.ty) || at_hand.value.is_none(), {
-    return(.Registered);
-  });
+  // A constant or a type of the type's own is taken too. One whose value depends on
+  // the parameters has none yet for an instance whose parameters are known.
+  settled := match(
+    &at_hand.value,
+    .Some(v) => (is_function_type(&at_hand.ty) || (at_hand.source_trait_id.is_empty() && (!is_constant_of_instance(v) || known_instance(receiver).is_none()))),
+    .None => false
+  );
+  if(!settled, return(.Registered));
   cond(
     at_hand.source_trait_id.is_empty() => MemberAtHand.Own(member : at_hand),
     (!known.is_empty() || !find_methods_from_generic_impls(receiver, label, env).is_empty()) => .OneOfSeveral,
