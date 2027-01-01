@@ -1,5 +1,9 @@
 # Associated Types in Traits — Design & Implementation Plan
 
+**Status: LANDED.** A trait declares an associated type as a field (`Item : Type`), an `impl` gives it with `:`, and a bound fixes
+it with `::` (`I <: Iterator(Item :: A)`, E0645 for another spelling). The manual is `docs/en-US/TRAITS.md`. The text below is the
+plan as it was written; the wrapper pattern and the `:=` of its examples are not Yo today.
+
 ## Motivation
 
 Currently, traits with associated types in Yo use a **function wrapper** pattern:

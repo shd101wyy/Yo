@@ -1,10 +1,26 @@
 //! Prelude — automatically imported into every Yo source file.
 //!
 //! Provides core language primitives: traits (`Comptime`, `Runtime`, `Clone`,
-//! `Eq`, `Ord`, `Hash`, …), fundamental types (`Option`, `Result`, `Rc`,
-//! `Slice`, `Range`, `String`, …), operator traits (`Add`, `Sub`, …), type
+//! `Eq`, `Ord`, `Hash`, …), fundamental types (`Option`, `Result`, `Box`, `Rc`,
+//! `Arc`, `Range`, …), operator traits (`Add`, `Sub`, …), type
 //! reflection (`TypeInfo`), conversion (`Into`, `From`), the async runtime
-//! (`Io`, `Future`, `JoinHandle`).
+//! (`Io`, `Future`, `JoinHandle`). `String` and the collections are imported
+//! (`std/string`, `std/collections`).
+//!
+//! | Group | Names |
+//! | --- | --- |
+//! | Values | `Option`, `Result`, `Ordering`, `Range`, `RangeInclusive`, `MaybeUninit` |
+//! | Ownership | `Box`, `Rc`, `Weak`, `Arc`, `ArcWeak`, `UnsafeCell`, `Allocator` |
+//! | Properties of a type | `Copy`, `Clone`, `Drop`, `Default`, `Send`, `Sync`, `Escapable` |
+//! | Comparison | `Eq`, `Ord`, `Hash`, `Hasher` |
+//! | Operators | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl`, `Shr`, `LogicalNot` |
+//! | Access | `Index`, `IndexMut`, `Deref`, `DerefMut` |
+//! | Numbers | `Integer`, `SignedInteger`, `UnsignedInteger` |
+//! | Iteration | `Iterator`, `DoubleEndedIterator`, `IntoIterator`, `FromIterator` |
+//! | Conversion | `From`, `Into`, `TryFrom`, `TryInto` |
+//! | Tasks | `Io`, `Future` (in `Impl(Future(T))`), `JoinHandle`, `ScopedJoinHandle`, `BoxFuture`, `Coroutine` |
+//! | Compile time | `TypeInfo`, `SourceLocation`, `Pragma` |
+//! | Functions | `drop`, `drop_in_place`, and `unsafe.cast` |
 //!
 //! **Do NOT import `std/prelude`** — it is loaded automatically and an
 //! explicit import will produce a compile error.
@@ -13,29 +29,13 @@
 //!
 //! **The prelude is the one module whose surface is a language decision**, not
 //! a library one: every name here is in scope in every Yo file, so adding one
-//! can shadow a user's binding and removing one breaks every program. Treat
-//! additions as breaking changes in review even though the compiler will not
-//! call them that.
+//! can shadow a user's binding and removing one breaks every program.
 //!
 //! Broadly stable: the core traits (`Clone`, `Eq`, `Ord`, `Hash`, `Drop`,
 //! `Send`, the operator traits), `Option`, `Result`, `Rc`, `Range`,
 //! the numeric types and their inherent methods, and the async vocabulary
 //! (`Io`, `Future`, `JoinHandle`). These have Rust's names and meanings and
 //! are not expected to move.
-//!
-//! The byte-conversion battery is now ONE blanket impl, not ten copies.
-//! `to_be_bytes`, `to_le_bytes`, `from_be_bytes` and `from_le_bytes` return
-//! `Array(u8, T.BYTES)`, taking the length from the receiver's own associated
-//! constant, which value substitution in a type position made expressible
-//! (`plans/archive/VALUE_SUBSTITUTION_IN_TYPE_POSITIONS.md`). `usize` and
-//! `isize` therefore HAVE them now, which they could not before: their width
-//! is the target's, and `_USIZE_BYTES` derives it the way `usize.BITS`
-//! derives the bit width. `BYTES` is declared through the `ByteWidth` trait
-//! rather than inherently beside `BITS`, because an inherent associated
-//! constant did not resolve in a length position when this was declared
-//! (`issues/fixed/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`).
-//! This is additive for callers — same names, same meanings — but the methods
-//! are defined in a different place, so a doc link may move.
 // === Foundational traits ===
 // `Comptime` and `Runtime` are defined first because every other
 // type (including `Pragma` below) is type-checked against them.

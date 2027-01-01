@@ -1,10 +1,9 @@
 # CI in about an hour
 
-**Status: ACTIVE.**
+**Status: phases 1 and 2 with D1 and D2 LANDED** (`test.yml`, `native.yml`, `.github/actions/compiler-cache-key`); D3 to
+D6 are open. What CI runs where is in `.github/instructions/testing.instructions.md`. The text below is the record of
+2026-11-26.
 
-- **Phase 1** (identical coverage) is #2091. It was measured green at 129 min on its own PR battery.
-- **Phase 2 + D1 + D2** are implemented on the parked branch `wip/v0281-ci-phase2`, stacked on #2091 (§11).
-  It runs after #2091 merges.
 - **Decisions, recorded 2026-11-26:** D1 and D2 adopted; D3 after a validation battery; D4 and D5 measure
   first; D6 a one-shard trial; D7 deferred; D8 rejected (§7).
 

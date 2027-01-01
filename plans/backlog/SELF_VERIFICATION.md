@@ -1,8 +1,8 @@
 # Yo verifies Yo: the self-verification ladder
 
-**Status: SUSPENDED until [`PROOF_KERNEL`](PROOF_KERNEL.md) K6 (maintainer, 2026-12-21).** No command proves a Yo
-program between K0 and K6 (K-D2, K-D7), so no rung can be claimed. Until then a contract in `src/` is a run-time
-check: every clause that can run is asserted in every build of the compiler. The ladder resumes when `yo check`
+**Status: SUSPENDED until [`PROOF_KERNEL`](PROOF_KERNEL.md) K6 (maintainer, 2026-12-21).** Before K6 `--report` proves
+single checks, but no command says that a whole function is proved, so no rung can be claimed. Until then a contract in `src/` is a
+run-time check: every clause that can run is asserted in every build of the compiler. The ladder resumes when `yo check`
 and `yo build` prove on the kernel path. It is the `src/` lane of [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md):
 M3 and M4 are that plan's gate PD3. The campaign as written for Z3 is
 [`../archive/SELF_VERIFICATION.md`](../archive/SELF_VERIFICATION.md); the last section says what moved there.

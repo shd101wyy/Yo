@@ -1,51 +1,67 @@
-# 从 Yo 到 WebAssembly：集成指南
+# Yo 与 WebAssembly
 
-本指南讲的是如何把一个 Yo 库交付给 JavaScript：导出的 API 长什么样、哪块内存归谁所有、
-npm 包如何组织，以及 JavaScript 与 TypeScript 包装层如何与模块交互。
+本页讲的是把 Yo 编译为 WebAssembly：在浏览器、Node.js 或 WASI 运行时中运行的程序，以及供 JavaScript
+调用的库。大部分篇幅讲库：导出的函数长什么样、哪块内存归谁所有、npm 包如何组织，以及 JavaScript 与
+TypeScript 包装层如何与模块交互。
 
-- 安装 Emscripten 并编译第一个程序：[配置](#配置)。
-- 构建文件参考（`build.executable`、`target`、`add_c_flags`、`.html`/`.js` 输出规则、
-  `Platform.Emscripten` / `Platform.Wasi`）：[BUILD_SYSTEM.md](./BUILD_SYSTEM.md) 的
-  *交叉编译* 与 *WASM Emscripten 环境* 两节。
-
-下面的示例可用 Emscripten 4.0.12、Node.js 24 和 wasmtime 38 运行。
+示例可用 Emscripten 4.0.12、Node.js 24 和 wasmtime 38 运行。
 
 ## 配置
 
-对 WebAssembly，Yo 编译为 C，因此以它为目标需要安装 [Emscripten](https://emscripten.org/)
-并让 Yo 使用它：
+对 WebAssembly，Yo 写出 C，再由 [Emscripten](https://emscripten.org/) 编译。下面两个目标都要先安装
+Emscripten：
 
 ```bash
-# 安装 Emscripten（https://emscripten.org/docs/getting_started/downloads.html）
+# https://emscripten.org/docs/getting_started/downloads.html
 $ git clone https://github.com/emscripten-core/emsdk.git
 $ cd emsdk
 $ ./emsdk install latest
 $ ./emsdk activate latest
 $ source ./emsdk_env.sh
-
-# 将 Yo 程序编译为 WASM
-$ yo compile main.yo --cc emcc --optimize 2 -o app
-
-# 生成：app.html + app.js + app.wasm
-# 使用 Node.js 运行：
-$ node app.js
-
-# 或在浏览器中打开 app.html
 ```
 
-使用 `--cc emcc` 时，Yo 自动针对 `wasm32-unknown-emscripten` 目标。你也可以使用 `--target wasm32-unknown-emscripten`（会自动选择 `emcc`）。Emscripten 生成一个 `.html` 文件（浏览器外壳）、一个 `.js` 文件（运行时胶水代码）和一个 `.wasm` 文件（编译后的二进制文件）。
+然后编译一个程序，并用 Node.js 运行：
+
+```bash
+$ yo compile main.yo --target wasm32-unknown-emscripten --optimize 2 -o app
+$ node app.js
+```
+
+这会写出 `app.js`（加载模块的代码）、`app.wasm`（模块本身）和 `app.html`（运行它的页面）。要在浏览器中
+运行，加上 `--emcc-environment web`，并通过 Web 服务器打开 `app.html`，例如
+`python3 -m http.server`：浏览器不会从 `file://` 页面加载模块。
 
 ## 选择目标
 
 | 目标 | 命令 | 输出 | 运行环境 |
 | --- | --- | --- | --- |
-| `wasm32-unknown-emscripten` | `yo compile src/main.yo --cc emcc --optimize 2 -o app` | `app.html` + `app.js` + `app.wasm` | 浏览器，或 `node app.js` |
-| `wasm32-unknown-emscripten`，库 | 同上，改用 `-o api.js` 并加 `--cflags '-sMODULARIZE=1 ...'`（见下文） | `api.js` + `api.wasm` | 由 JavaScript 导入 |
-| `wasm32-wasip1` | `yo compile src/main.yo --target wasm32-wasip1 --optimize 2 -o app.wasm` | `app.wasm` | `wasmtime app.wasm` |
+| `wasm32-unknown-emscripten`，程序 | `yo compile src/main.yo --target wasm32-unknown-emscripten -o app` | `app.html` + `app.js` + `app.wasm` | `node app.js`，或浏览器 |
+| `wasm32-unknown-emscripten`，库 | 同上，改用 `-o api.js` 并加 `--cflags '-sMODULARIZE=1 ...'`（[见下文](#构建模块)） | `api.js` + `api.wasm` | 导入它的 JavaScript |
+| `wasm32-wasip1` | `yo compile src/main.yo --target wasm32-wasip1 -o app.wasm` | `app.wasm` | `wasmtime app.wasm` |
 
-`--cc emcc` 会选择 `wasm32-unknown-emscripten`，而 `--target wasm32-unknown-emscripten`
-会选择 `emcc`。`wasm32-wasip1` 也由 `emcc` 以独立模式构建，因此两个目标都需要安装 Emscripten。
-供 JavaScript 调用的库用 `wasm32-unknown-emscripten`；带 `main` 的独立程序用 WASI。
+只写 `--cc emcc` 而不写 `--target`，就是 `wasm32-unknown-emscripten`。供 JavaScript 调用的库用这个目标；
+带 `main` 的独立程序用 WASI。
+
+在 `build.yo` 中，目标是可执行文件的 `target` 字段（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md)）。
+
+### 各目标能做什么
+
+| | `wasm32-unknown-emscripten` | `wasm32-wasip1` |
+| --- | --- | --- |
+| `io.async`、`io.spawn`、`sleep`、通道 | 有 | 有 |
+| 标准输入和输出 | 有 | 有 |
+| 文件 | Node.js 中是真实文件；浏览器中是内存里的文件 | 无：`ENOSYS` |
+| 线程 | 有，是 Web Worker | 无：闭包立即在调用线程上运行 |
+| 套接字、DNS、HTTP、进程 | 无：`ENOSYS` | 无：`ENOSYS` |
+
+- 缺少的操作以错误结束，和其他 I/O 错误一样（少数几个会让 WASI 程序无法启动，见
+  [STD_SYS_MODULE.md](./STD_SYS_MODULE.md#webassembly)）。
+- 浏览器只在[跨源隔离](https://developer.mozilla.org/zh-CN/docs/Web/API/Window/crossOriginIsolated)的页面上允许
+  线程。在两个目标上，`available_parallelism()` 都是 1。
+- 程序的内存是 16 MiB，并且不会增长，所以数据多或线程多的程序会把它用完。在 Emscripten 上，
+  `--cflags '-sALLOW_MEMORY_GROWTH=1'` 让它可以增长。在两个目标上，`--cflags '-sINITIAL_MEMORY=64MB'`
+  都能一开始就给它更多内存。
+- 程序的栈是 1 MiB，它启动的每个线程也是。`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变大小。栈占用模块内存的一部分。
 
 ## API 边界
 
@@ -85,7 +101,7 @@ WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`�
 下面是一个遵循这些规则的完整库：
 
 ```yo
-// src/wasm_api.yo
+// src/wasm-api.yo
 //! `transform`：输入字节，输出新分配的字节。
 
 { GlobalAllocator } :: import("std/allocator");
@@ -198,7 +214,7 @@ export(count_byte);
 列出导出的函数和运行时视图：
 
 ```bash
-yo compile src/wasm_api.yo --target wasm32-unknown-emscripten --optimize 2 \
+yo compile src/wasm-api.yo --target wasm32-unknown-emscripten --optimize 2 \
   --cflags '-sMODULARIZE=1 -sEXPORT_NAME=createModule -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_FUNCTIONS=_wasm_alloc,_wasm_free,_transform -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32' \
   -o npm/my_lib_wasm_api.js
 ```
@@ -210,7 +226,7 @@ build :: import("std/build");
 
 wasm_api :: build.executable(.{
   name : "my_lib_wasm_api",
-  root : "./src/wasm_api.yo",
+  root : "./src/wasm-api.yo",
   target : build.CompilationTarget.Wasm32_Unknown_Emscripten,
   optimize : build.Optimize.ReleaseSmall
 });
@@ -221,7 +237,8 @@ install.depend_on(wasm_api);
 ```
 
 `yo build` 生成 `yo-out/wasm32-unknown-emscripten/bin/my_lib_wasm_api.js` 和 `.wasm`；
-把两者拷贝到 `npm/`。
+把两者拷贝到 `npm/`。这个库用到了 `unsafe(...)`，而 `yo build` 会按模块统计它：第一次构建前先运行一次
+`yo unsafe-report . --write-baseline`（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
 各个标志的作用：
 
@@ -369,14 +386,14 @@ function readStringWithStoredLength(mod, ptr, lenPtr) {
 
 先在原生平台上调试。同一套 API 可以为宿主机编译，AddressSanitizer 会在出错的源头报告坏指针；
 wasm 构建没有 sanitizer（C 编译器为 `emcc` 时 `--sanitize` 会被忽略）。原生冒烟测试以
-JavaScript 将要使用的方式调用 API。它导入 `wasm_api.yo`，因此需要该文件与它放在一起（读取配套文件的代码块不会被单独检查）：
+JavaScript 将要使用的方式调用 API。它导入上面的 `wasm-api.yo`，两个文件放在一起：
 
 ```yo ignore
 // src/smoke.yo
 //! WASM API 的原生冒烟测试：先在 AddressSanitizer 下运行。
 
 { println } :: import("std/fmt");
-{ wasm_free, transform } :: import("./wasm_api.yo");
+{ wasm_free, transform } :: import("./wasm-api.yo");
 
 main :: (fn() -> unit)({
   input := "hello wasm";
@@ -385,7 +402,7 @@ main :: (fn() -> unit)({
     unsafe(transform(input.ptr(), input.len(), i32(3), addr_of(out_len))),
     .Some(p) => {
       println(unsafe(str.from_raw_parts(p, out_len)));
-      wasm_free(.Some(p));
+      unsafe(wasm_free(.Some(p)));
     },
     .None => println("out of memory")
   );
@@ -418,16 +435,11 @@ cd npm && node -e "require('.').transform('hello').then(console.log)"
   读取的长度槽位只适用于 wasm32。
 - **模块初始化是异步的。** `createModule()` 返回 Promise：只创建一次并共享。
 - **`-sENVIRONMENT`** 决定胶水代码能在哪里加载：`web,node` 表示两者皆可，`node` 表示仅 Node.js。
-- **决定 emcc 输出格式的是输出文件扩展名，而不是 `--target`。** `-o out.js` 生成胶水代码
-  和同名 `.wasm`，`-o out.wasm` 生成独立模块。不带扩展名时，Emscripten 构建写出
-  `out.html` + `out.js` + `out.wasm`，WASI 构建写出 `out.wasm`。无法识别的扩展名
-  （如 `-o out.bin`）即使在 `--target wasm32-wasip1` 下也会得到 JavaScript，并在很久之后
-  有程序试图执行它时才以 `permission denied` 失败。用 `file <artifact>` 检查。
+- **决定输出格式的是 `-o` 的扩展名，而不是 `--target`。** `-o out.js` 生成加载代码和同名的
+  `.wasm`，`-o out.wasm` 生成独立模块。不带扩展名时，Emscripten 构建写出 `out.html` + `out.js` +
+  `out.wasm`，WASI 构建写出 `out.wasm`。其他任何扩展名（如 `-o out.bin`）即使在
+  `--target wasm32-wasip1` 下也得到 JavaScript。
 - **wasm 产物不是可执行文件。** WASI 模块在 `wasmtime` 下运行，用 `--env` 传入环境变量。
   Emscripten 胶水代码用 `node` 运行。
 - **WASI 与 POSIX 的 errno 值不同。** 使用 `std/libc/errno` 中的常量，或 `std/sys/errors`
   映射出的 `IoError`，不要硬编码数字。
-- **WASI 下只有对已打开文件描述符的操作会到达宿主。** 对描述符（stdin、stdout、stderr）的
-  `read`、`write`、`close`、`fsync`、`fdatasync` 和 `ftruncate` 直接调用 WASI preview1。
-  所有接受路径的操作（`open`、`stat`、`mkdir`、`remove_file`、`remove_dir`、`rename`、`link`、
-  `symlink`）和所有读目录操作（`read_dir`）都返回 `ENOSYS`。Emscripten 目标支持全部操作。

@@ -4,12 +4,11 @@
 > designs — `build.dependency({ url, ref })` / `build.path_dependency({…})`
 > in `build.yo`, `deps.yo`, `add_import`, `yo fetch`, `yo install <spec>`,
 > §1.1, §1.4, §4, §8–§11 — was replaced by the `yo.toml` manifest of
-> `plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md` §4.1–§4.5 (landed on
-> `p1/yo-toml-manifest`: `src/manifest.yo`, `src/toml_edit.yo`,
-> `src/install_command.yo`; user docs in `docs/*/BUILD_SYSTEM.md`
+> `plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md` §4.1–§4.5 (`src/manifest.yo`, `src/toml-edit.yo`,
+> `src/install-command.yo`; user docs in `docs/*/BUILD_SYSTEM.md`
 > "Dependencies"). What remains accurate here is the FETCH half — §1.3 the
-> resolution flow into the global cache, §2 the v1 `yo.lock` (until the plan's
-> §4.3 lock v2 lands), §2.3 the cache directory, §3 `pkg-config` — and §5–§7
+> resolution flow into the global cache, §2.3 the cache directory (§2's `yo.lock` v1 is
+> replaced by v3, `src/lock-file.yo`), §3 `pkg-config` — and §5–§7
 > as the historical record of the TypeScript implementation.
 
 ## Problem Statement

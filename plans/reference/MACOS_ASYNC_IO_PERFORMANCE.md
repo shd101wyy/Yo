@@ -2,8 +2,8 @@
 
 **Status:** LANDED (2026-09-28). This doc is authoritative for how the macOS
 runtime decides where an operation runs and when the loop enters the kernel.
-That covers `src/codegen/async/runtime_io_macos.yo` and the macOS sections of
-`runtime_io_common.yo`: sleep, fs events, poll handles, and the tick. It is the
+That covers `src/codegen/async/runtime-io-macos.yo` and the macOS sections of
+`runtime-io-common.yo`: sleep, fs events, poll handles, and the tick. It is the
 macOS twin of `plans/reference/LINUX_ASYNC_IO_PERFORMANCE.md`.
 
 **Goal set by the user:** audit the macOS runtime, starting from the four items

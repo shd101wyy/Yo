@@ -35,7 +35,7 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 - `scripts/test-name-shard.sh <yo> <file> <i> <n>` prints a `--test-name-pattern` for stripe `i` of `n` of one
   file's tests (escaped, anchored, checked against `--list`); CI splits `verifier-list-len.test.yo` with it.
 - Tests run under AddressSanitizer by default (leak detection on Linux).
-- **A double free or a leak is reported at every `--optimize` level** with `--sanitize address`: the build passes
+- **A double free or a leak is reported at every `--optimize` level** with `--sanitize address`: that build passes
   `-fno-builtin-malloc` and its siblings, without which clang removes, from `-O1` on, a `malloc` whose block
   nobody reads together with its `free`s
   (`issues/fixed/2026-12-25-sanitize-address-misses-a-double-free-of-a-block-clang-removes.md`).
@@ -81,9 +81,7 @@ both numbers are equal.
   `YO_STD=$PWD/std yo test ./tests/sync/channel.test.yo --parallel 1`.
 - Entries INSIDE a std tree (`yo test ./std`, `yo check ./std`, `yo compile std/...`) resolve that tree
   automatically (stderr note `yo: every entry lives inside the std tree at ...`); `./tests/**` does not.
-- `yo test --std-path` reaches the batch-compile child only on a binary carrying that fix
-  (`tests/cli-cases/test-std-path-forwarded`); with an older released `yo`, use `YO_STD`, which always
-  reaches the child through the environment.
+- `yo test --std-path ./std` does the same: both reach the compile of each batch.
 - A tree-built stage-1 walks up to the repo's `./std` and needs no override. Codegen changes in `src/`
   are only observable under it: the seed emits the old code whatever std it reads.
 - `YO_KEEP_BATCH=1` keeps each batch's `.c` and binary beside the test file.
@@ -94,10 +92,8 @@ both numbers are equal.
   Linux and macOS build the C in 512 units: sooner on many cores, and a compiler that runs 3.8% more instructions, so
   never measure that one (`plans/backlog/COMPILE_TIME.md` §7.3). Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
-  local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
-  codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports
-  `std/big-nat` (VERDICTS-126), which no seed's bundled std has, so `yo check ./src` without
-  `--std-path ./std` fails under the seed.
+  local gate and turns every CI job red at "Build stage 1 once". A std feature that needs new
+  codegen or runtime lands in two steps across a `SEED_VERSION` bump.
 - **gcc and clang disagree on emitted-C warnings.** The driver's optimized arm passes clang-only
   `-Wno-everything`, while `-Werror=return-type` stays load-bearing under gcc, so C that is clean under
   clang can fail a gcc build. CI builds with clang. For a matching local clang use the nix shell, and run
@@ -296,9 +292,9 @@ Local macOS ASan does not arm (next section), so an RC leak is invisible to `yo 
 Linux LeakSanitizer sees it. Make the leak observable inside the language:
 
 - **A `Drop` counter**: a module-level mutable binding (`(g_freed : i32) = i32(0);` at the top level of
-  the `.test.yo`) and a `ref` struct whose `Drop` increments it. Assert the counter with a RUNTIME
+  the `.test.yo`) and a struct whose `Drop` increments it. Assert the counter with a RUNTIME
   `assert` after the owning scope closes (`tests/rc.test.yo` `g_alias_disposed`, `tests/dyn.test.yo`
-  `g_dyn_payload_disposed`, `tests/error.test.yo` `g_thrown_payload_disposed`). `comptime_assert`
+  `g_dyn_payload_disposed`). `comptime_assert`
   cannot read a runtime counter.
 - **A count read**: `Rc.strong_count(&h)` / `Arc.strong_count(&h)`, also through a field or a
   deref (`assert(Rc.strong_count(&b.*) == 1, ...)`). `Rc.new(x)` builds a new cell. Only an `Rc`/`Arc`
@@ -375,9 +371,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   A tree-wide sweep or oracle that runs `check` over test files needs `--test-bodies` too, one file per
   call: without it, every site inside a `test(...)` body is skipped.
   A sweep that asks whether every test file still passes needs `yo test` itself, one file per call: `check`
-  does not evaluate the instances that a `test(...)` body asks for as `yo test` does. When the loan-facts pass
-  became the borrow checker, `check` showed neither a right program that it refused inside a `test(...)` body
-  nor the expected texts there that had changed.
+  does not evaluate the instances that a `test(...)` body asks for as `yo test` does, and it shows neither a right
+  program refused inside such a body nor an expected text there that has changed.
 
 ### The development loop of the compiler: `scripts/dev-build.sh` and `yo test --together`
 
@@ -392,9 +387,8 @@ From an edit in `src/` to a tested binary, in this order:
    It takes its own slot of the heavy lock. It prints the errors `yo check` finds in everything `src/main.yo`
    reaches, so do not run `check ./src` just before it.
 2. **`$YO test <file> <file> … --together`** compiles the tests of several files into one binary: a module they
-   share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file:
-   `yir-build-bindings`, `binding`, `types-guards` and a fourth file together took 592 s where the first
-   alone took 492 s (2026-12-28).
+   share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file, so
+   four such files together take little longer than the first alone.
    `--shard`, `--test-name-pattern`, `--bail` and `--json` work as they do without it. Each file is a module of
    its own, so two files may use one name; each test is still a process of its own, under ASan, with the same
    leak verdict; an expression codegen could not transpile fails the compile, as in one file's batch. A file
@@ -501,23 +495,20 @@ SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a
 
 ### Comparing emitted C, and "no behaviour change" refactors
 
-- **Byte-identity of emitted C does not survive a `std/` source edit.** Generated identifiers embed
-  anonymous type ids (`__yo_tN`) and a global counter (`yo_id_N`, `struct_decl_N`, `enum_decl_N`,
-  `loop_yo_id_N`): adding declarations anywhere in `std/` shifts every later counter and permutes the
-  `__yo_tN` numbering. For an additive codegen change compare normalized, sorted C instead:
+- **Generated names are hashes of positions** (`__yo_t_<hash>` of a type, `yo_id_<hash>` of a function: the module and
+  the row and column in it). A definition that the program does not use changes nothing in its C, and the directory of std or of
+  the checkout is in no name. An edit renames every definition below it in the same file. Where an edit moves
+  definitions, compare normalized, sorted C:
 
   ```bash
-  norm() { sed -E 's/__yo_t[0-9]+/__yo_tT/g; s/__YO_T[0-9]+/__YO_TT/g;
-                   s/yo_id_[0-9]+/yo_id_N/g; s/(struct_decl|enum_decl|decl)_[0-9]+/\1_N/g;
-                   s/_temp_[0-9]+/_temp_N/g' "$1"; }
+  norm() { sed -E 's/__yo_t_[0-9]+/__yo_t_N/g; s/yo_id_[0-9]+/yo_id_N/g' "$1"; }
   diff <(norm before.c | sort) <(norm after.c | sort)          # must be EMPTY
   diff <(grep -oE '__yo_[A-Za-z0-9_]+\(' before.c | sort -u) \
        <(grep -oE '__yo_[A-Za-z0-9_]+\(' after.c  | sort -u)  # must be EMPTY
   grep -c '<the new API you added>' after.c                    # must be 0 if unused
   ```
 
-- **Emit-diffs must pin `YO_STD`**: minted ids incorporate the std tree's absolute path, so compile both
-  sides with the same `YO_STD=<abs>/std`.
+- **Emit-diffs must pin `YO_STD`**, or two compilers may read two different stds: each takes its own bundle's.
 - **A refactor of the compiler's own data is gated by a compiler swap, not an emit-diff of two trees.**
   Build stage-1 of the merge base and of the branch, compile the BRANCH tree's `src/main.yo` with both in
   one directory (the fixpoint's stage-2 command line) and `cmp` the C: two compilers on one tree differ
@@ -582,8 +573,8 @@ SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a
 
 ## Verifier tests
 
-No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`
-and `prove-yir*.test.yo`.
+`--report` proves with Yo's own kernel. The path to Z3 is called by no command of `yo` (PROOF_KERNEL K0): only
+`tests/internal/verifier*.test.yo` and `prove-yir*.test.yo` reach it.
 Their real-solver tests run under `YO_TEST_Z3=1` with the pinned Z3 at `YO_Z3_PATH` or in the solver cache
 (`~/.cache/yo/solvers/z3-<pin>-<triple>/bin/z3`), and skip without it; CI's `verify` job runs them. One file
 per call, like every internal file:
@@ -668,8 +659,7 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   green group has hidden a program that is wrongly accepted on its own. Run the plain form before you call it green.
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
-  misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73
-  F2 (#2136). Re-run `origins-corpus.sh today`, `origins-unsound.sh` and `model-corpus` over every program
+  misses a program that reached develop in between. Re-run `origins-corpus.sh today`, `origins-unsound.sh` and `model-corpus` over every program
   after the last develop merge.
 - G-D, the generator: `YO=<binary> python3 -I scripts/origins-gen.py` renders borrow programs (families
   `slot`, `args`, `valpos`, `join`, `given`) plus rustc twins and minimizes each use-after-free or rustc
@@ -806,15 +796,12 @@ cp yo-out/<target>/bin/yo /tmp/yo-s1
 S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
 ```
 
-- **Stage-1 must live OUTSIDE the repo.** Type keys embed each module's path spelling; a stage-1 inside
-  the repo exe-walks-up to absolute std paths while the script's stage-2 uses relative `./std`, so the
-  hash-bucket order differs and the verdict is a spurious `FIXPOINT_BROKEN`.
+- **Run a copy of stage-1**, as above: a later `yo build` replaces the file in `yo-out` while the gate uses it.
 - **Stage-1 must come from the SAME tree it compiles.** The script compiles the tree as it is when it
-  runs: an edit after building stage-1 makes the two stages different generations (a one-line std import
-  gave 1.1 M differing lines with every step green). Do not edit the worktree during the run.
-- **Read the diff before believing the verdict.** Uniform type-id renumbering (`__yo_t796` →
-  `__yo_t614`) is generation skew, a different count of instantiations; a real break shows localized,
-  structural differences.
+  runs: an edit after building stage-1 makes the two stages different generations, and a one-line import
+  can change every line that names a type. Do not edit the worktree during the run.
+- **Read the diff before believing the verdict.** One name replaced by another everywhere
+  (`__yo_t_<hash>`) is generation skew; a real break shows localized, structural differences.
 
 ## The image of std (`YO_IMAGE`)
 
@@ -852,8 +839,12 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
 - **`backend-c.yml`** (every develop push; `backend-c-gate`) runs the language suite and std through C on Linux, since LLVM is
   the default there (`plans/backlog/LLVM_BACKEND.md` §7.3), and a program that gcc compiles.
 - A release needs the three workflows green on the exact tip (release.yml checks them).
+- **By schedule** (most nightly or weekly) and by hand, in no gate: `generated-programs.yml`, `proved-checks.yml`,
+  `kernel-arena.yml`, `worktree-gate.yml`, `toolchain.yml` (the published archives), `origins-generator.yml`,
+  `origins-rustc-diff.yml`, `ubsan.yml`, `fixpoint-arm64.yml`, `leak-verdict.yml`, `install-scripts.yml`. The head of each
+  says what it runs. A red run is a bug to file.
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
-  (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
+  (`work` leg) and of `compile src/main.yo` (`emit` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
   instruction count of `check src/main.yo` is gated only on a box with a PMU
   (`debugging.instructions.md`, "Measuring and profiling evaluator work").
 - **The compiler build cache** (`.github/actions/compiler-cache-key`, `stage1-cached`): stage 1,
@@ -867,8 +858,7 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
 
 ## The outside project (`outside-project` job)
 
-CI compiles Yo's own tree, and a cost that only another program's shape reaches passes it: v0.2.91
-shipped with `yo check ./src` about ten times slower on markdown-yo with every job green. The job (in
+CI compiles Yo's own tree, and a cost that only another program's shape reaches passes it. The job (in
 `test.yml`, on `merge-gate`) runs `scripts/check-outside-project.sh` with stage 1 on
 [markdown-yo](https://github.com/shd101wyy/markdown-yo) at a pinned commit: `yo check ./src`,
 `yo compile src/main.yo` (and one render with the result) and `yo test ./tests`, with a
@@ -886,21 +876,9 @@ that runs `yo` in another repository needs the same.
 
 **The budget is in calibration units**: a step's user+sys CPU seconds divided by the CPU seconds of one
 `clang -O2` compile of a fixed generated C file, timed by the script on the same machine. It fails above
-200% of the baseline, so at 2.2x or more; `check` is also stopped by `ulimit -t` at its budget.
-Measured on five `ubuntu-latest` runners (2026-12-22, the compiler with the slow `check` fixed):
-
-| runner CPU   | unit (s) | check s / units | compile s / units | test s / units |
-| ------------ | -------- | --------------- | ----------------- | -------------- |
-| EPYC 9V45    | 4.07     | 19 / 4.7        | 24 / 5.9          | 79 / 19.4      |
-| EPYC 9V74    | 5.00     | 27 / 5.4        | 33 / 6.6          | 109 / 21.8     |
-| EPYC 9V74    | 4.98     | 27 / 5.4        | 33 / 6.6          | 109 / 21.9     |
-| EPYC 7763    | 6.64     | 33 / 5.0        | 41 / 6.2          | 136 / 20.5     |
-| Xeon 8573C   | 6.52     | 31 / 4.8        | 39 / 6.0          | 128 / 19.6     |
-
-Raw seconds spread 1.7x across these runners, so a budget in seconds cannot both pass the slow ones
-and fail a 3x regression on the fast ones. The units spread 1.16x. Three later runs of the job itself
-read 4.8–5.4, 6.0–6.8 and 19.6–22.4 units, at most 55% of each budget. On v0.2.91, the compiler with
-the regression, `check` was stopped at its budget (10.1 units) after 51 CPU s.
+200% of the baseline; each step is also stopped by `ulimit -t` at its budget. The seconds of one step differ
+by 1.7x between GitHub's runners and its units by 1.16x, so a budget in seconds could not both pass the slow
+runners and fail a regression on the fast ones.
 
 **Re-baselining** (a deliberate cost change, or a new clang on the runner image): read the units in the
 job summaries of several green runs, take the median per step, and set `BASE_CHECK`, `BASE_COMPILE` and
@@ -1023,7 +1001,7 @@ heavy_take "<who>: check-time A/B" exclusive  # runs alone
 
 ## Compiler internal tests — `tests/internal/`
 
-The compiler's own tests (older docs: `yo-self/tests/`). They import `src/` via `../../src/...`, so every
+The compiler's own tests. They import `src/` via `../../src/...`, so every
 file reaching `evaluator/index.yo` pays a compiler-sized compile.
 
 ```bash
@@ -1045,8 +1023,7 @@ yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --togethe
 - **One `_load_error`-style load per test.** The helper's `clear_module_cache()` keeps the cached prelude env
   and the registries while it drops every std module, so a std module imported a second time in the process is
   evaluated against the first era's types: `Cannot unify incompatible struct types: "ArrayList(u8)" and
-  "ArrayList(u8)"` (`std/string/string.yo:138`;
-  `issues/2026-11-29-a-std-module-reimported-after-clear-module-cache-fails-to-unify.md`). Each test is its own
+  "ArrayList(u8)"` (`issues/2026-11-29-a-std-module-reimported-after-clear-module-cache-fails-to-unify.md`). Each test is its own
   process, so one load per test is the fix; a test that must load many files preloads the prelude once and
   calls `mm_invalidate_document(path)` per file (`diagnostics-registry-examples`). An in-process load evaluates
   every top-level definition at its own position, so an erroneous `::` definition needs no user.

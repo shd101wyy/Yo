@@ -1,5 +1,8 @@
 # Documentation Generation for Yo
 
+**Status: LANDED.** `yo doc` writes HTML, Markdown and JSON from `///` and `//!` comments (`src/doc/`). How to write them is in
+`.github/instructions/documentation.instructions.md`. The text below is the plan as it was written.
+
 ## Problem
 
 Yo has no standard way to generate API documentation from source code. Developers writing libraries and applications need a way to:
