@@ -38,7 +38,7 @@ augroup END
 3. Restart Vim/Neovim and open a `.yo` file. Verify:
 
 ```vim
-:setfiletype?
+:set filetype?
 :syntax list
 ```
 
@@ -53,7 +53,7 @@ Notes
 Troubleshooting
 
 - If some keywords still don't appear highlighted:
-  - Ensure the filetype is set to `yo`: open the file and run `:setfiletype?`.
+  - Ensure the filetype is set to `yo`: open the file and run `:set filetype?`.
   - Reload the buffer or restart Neovim so the syntax script is re-read: `:e` or restart the editor.
   - Run `:syntax list` to confirm `yo` groups are active and `:echo &filetype` to confirm the filetype.
   - If you use Tree-sitter or another highlighter, it may take precedence over Vim's syntax scripts. Temporarily disable Tree-sitter for `.yo` files or configure it to ignore this filetype.

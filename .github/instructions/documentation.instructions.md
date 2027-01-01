@@ -8,6 +8,19 @@ description: "Use when writing or editing documentation files, or working on the
 ## User docs
 
 - Every doc under `docs/` exists in both `docs/en-US/` and `docs/zh-CN/`; update both together.
+
+  The Chinese texts (`docs/zh-CN/`, `yo explain`, `--help`) use one term for each idea:
+
+  | Area | Terms |
+  | --- | --- |
+  | Ownership | 所有者 owner, 借用 / 借出 borrow / lend, 重新借用 reborrow, 来源 origin, 移动 move, 只能移动 move-only, 复制 copy (verb), 副本 copy (noun), 克隆 clone, 丢弃 drop, 释放 free, 析构函数 destructor, 悬垂 dangling, 槽位 slot, 位置 place, 载荷 payload, 单元 cell, 句柄 handle |
+  | Types | 类型参数 type parameter, 实例化 instantiate, 特化 specialize, 种类 kind, 型变 variance, 类型构造器 type constructor, 父 trait supertrait, 动态 / 静态分派 dispatch, 虚表 vtable, 非定长 unsized, 固有 inherent, 派生 derive, 标注 annotation, 偏应用 partial application, 组合子 combinator, 联合体 union |
+  | Calls and time | 调用方 caller, 被调用方 callee, 调用处 call site, 参数 parameter, 实参 argument, 编译期 compile time, 运行时 run time, 内置 builtin, 原地 in place, 区间 range, 切片 slice, 视图 view |
+  | Concurrency | 启动 spawn, 挂起 suspend, 恢复 resume, 中止 abort, 取消 cancel, 处理器 handler, 生成器 generator, 协程 coroutine, 任务 task |
+  | Proof | 契约 contract, 子句 clause, 规约 specification, 不变式 invariant, 幽灵 ghost, 引理 lemma, 法则 law, 论断 claim |
+  | Tools | 诊断 diagnostic, 错误码 error code, 附注 note, 帮助信息 help, 错误号 errno, 后端 backend, 工具链 toolchain, 清单 manifest, 产物 artifact, 抓取 fetch, 发行版本 release, 发行包 release bundle, 固定 pin, 锁定 lock, 智能体 agent, 上下文包 context pack |
+  | Left in English | trait, impl, blanket impl, future, arena, panic, sanitizer, token, sink |
+
 - User-facing text describes only the current language: `docs/`, both READMEs (`README.md`, `docs/zh-CN/README.md`), `pack/context.md`, diagnostic messages and `yo explain` text. No history, no removed features, no migration or upgrade guidance (Yo has no external users). `plans/` and `issues/` stay historical.
 
 ## Code block language tag
