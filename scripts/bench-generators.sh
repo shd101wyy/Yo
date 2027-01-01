@@ -12,7 +12,7 @@
 # (PERF, else `perf` on PATH, else the nix store's), else `valgrind --tool=callgrind`.
 #
 # "natural" consumes through a generic function the C compiler may inline; "out of
-# line" consumes through `Box(Dyn(Iterator(Item := i64)))`. W7 is per creation (create,
+# line" consumes through `Box(Dyn(Iterator(Item :: i64)))`. W7 is per creation (create,
 # take 3, drop), as in the model. W8 is W5's walk by boxed recursion (GENERATORS.md §4),
 # against W5's hand-written walker: natural only, recorded and not gated (§9.2's
 # boxed-recursion row).
@@ -53,7 +53,7 @@ std_args=()
 src="${OUT}/generators.yo"
 if [ -z "${HAND_ONLY:-}" ]; then
   cat > "${OUT}/probe.yo" <<'EOF'
-g :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+g :: (fn(n : i64) -> Impl(Iterator(Item :: i64)))(
   gen({ n }() => {
     yield(n);
   })
@@ -74,7 +74,7 @@ if [ -n "${HAND_ONLY:-}" ]; then
 _gen_natural :: (fn(w : i64, count : i64, data : &ArrayList(i64), words : &ArrayList(u8), tree : &ArrayList(TNode), root : i64) -> i64)(
   panic("this build has no gen arms")
 );
-_gen_box :: (fn(w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u8), tree : ArrayList(TNode), root : i64) -> Box(Dyn(Iterator(Item := i64))))(
+_gen_box :: (fn(w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u8), tree : ArrayList(TNode), root : i64) -> Box(Dyn(Iterator(Item :: i64))))(
   panic("this build has no gen arms")
 );
 _gen_sizes :: (fn() -> unit)(println(`size gen none`));

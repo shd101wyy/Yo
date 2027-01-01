@@ -248,7 +248,7 @@ n := none_of(i32); // T = i32，由调用方写出
 （`(fn(generic(T : Type), x : T) -> i32)(true)` 在第一次调用处报 E0604）。
 
 泛型函数体还会在定义处依照其签名检查一次：类型变量只提供其 `where(...)` 约束（及这些约束的父 trait）
-所声明的东西。运算符（`x + y` 需要 `Add(T)(Output := T)`，`x == y` 需要 `Eq(T)`，`x < y` 需要
+所声明的东西。运算符（`x + y` 需要 `Add(T)(Output :: T)`，`x == y` 需要 `Eq(T)`，`x < y` 需要
 `Ord(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`）以及调用
 `where` 要求 `T` 满足某约束的函数，都需要相应的约束。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换
 或 `T(...)`；类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。没有
@@ -256,7 +256,7 @@ n := none_of(i32); // T = i32，由调用方写出
 `yo fix <path> --generic-bounds` 会写出它能确定的约束。
 
 ```yo
-add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output :: T))) -> T)(x + y);
 ```
 
 `duck(T)` 子句与 `where(...)` 写在一起，每个类型参数写一个：函数体对它所指参数的使用改为在每次实例化时
@@ -413,7 +413,7 @@ compare_and_add :: (
 （`A <: Add(A)`），这个约束会在 `A` 绑定之后检查：
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item :: A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32

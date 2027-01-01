@@ -6,11 +6,11 @@ body keeps its locals across the wait. The body runs until a `yield(v)`, which h
 and pauses there; the consumer's next `next` continues after it. When the body ends, the stream is
 finished. A consumer reads it with a written-out loop: `while(true, { match(io.await(s.next(io)),
 .Some(x) => { ... }, .None => { break; }); })`. A function that makes one has the result type
-`Impl(Stream(Item := T))`.
+`Impl(Stream(Item :: T))`.
 
 ```yo ignore
 // Each item of a source stream, doubled.
-doubled :: (fn(src : Count) -> Impl(Stream(Item := i32)))(
+doubled :: (fn(src : Count) -> Impl(Stream(Item :: i32)))(
   gen({ src }(io : Io) => {
     mut(s) := src;
     while(true, {
@@ -36,6 +36,6 @@ doubled :: (fn(src : Count) -> Impl(Stream(Item := i32)))(
   inside it may `yield(v)` from the middle. Locals of the body keep their values across a `yield`.
 - `yield(v)` is written directly in the `gen` body, inside its `while`, `cond` and `match`; not inside
   another closure. A borrow of the body's own locals may be live across an `io.await`, not across a `yield`.
-- A stream whose items can fail has `Item := Result(T, E)`; `try(r)` on a `Result` in the body yields its
+- A stream whose items can fail has `Item :: Result(T, E)`; `try(r)` on a `Result` in the body yields its
   `.Err` as the last item and ends the stream. A body that ends is finished for good.
 - Use this style for functions 1 to 4. Function 5 is an ordinary `io.async` function in both styles.

@@ -3,11 +3,11 @@
 `gen(() => body)` makes an iterator from straight-line code. The body runs until a `yield(v)`, which
 hands `v` to the consumer and pauses there; the consumer's next step continues after it. When the body
 ends, the iterator is finished. `for(g, x => body)` consumes a generator like any iterator. A function
-that returns one has the result type `Impl(Iterator(Item := T))`.
+that returns one has the result type `Impl(Iterator(Item :: T))`.
 
 ```yo ignore
 // The squares of the even elements of a borrowed list.
-even_squares :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+even_squares :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item :: i32)))(
   gen({ xs }() => {
     mut(i) := usize(0);
     while(i < xs.len(), {
