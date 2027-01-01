@@ -2,11 +2,13 @@
 //! declares the union before what holds it
 //! (issues/fixed/2026-12-18-a-union-held-by-value-in-a-struct-is-emitted-after-the-struct.md).
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
 Bits :: union(a : i32, b : u8);
 Holder :: struct(u : Bits, n : i32);
 Wide :: union(raw : u64, half : u32);
 Nested :: union(inner : Wide, one : u8);
 Deep :: struct(first : Nested, last : i32);
+Word :: union(signed : i32, unsigned : u32);
 Shape :: enum(Has(u : Bits), Not);
 test("a struct holds a union", {
   s := Holder(u : Bits(a : i32(3)), n : i32(1));
@@ -22,4 +24,27 @@ test("an enum's payload is a union", {
   e := Shape.Has(u : Bits(a : i32(7)));
   n := match(&e, .Has(u) => unsafe(u.*.a), .Not => i32(0));
   assert(n == i32(7), "the payload");
+});
+
+test("a tuple or an array of a union is bound, and copies as the union does", {
+  pair := (Word(signed : i32(-1)), i32(2));
+  (first, second) := pair;
+  assert((unsafe(first.unsigned) == u32.MAX) && (second == i32(2)), "a tuple");
+  again := pair;
+  assert((unsafe(pair.0.unsigned) == u32.MAX) && (unsafe(again.0.unsigned) == u32.MAX), "both copies");
+  list := [Word(signed : i32(3)), Word(signed : i32(4))];
+  copy := list;
+  assert((unsafe(list(usize(1)).signed) == i32(4)) && (unsafe(copy(usize(0)).signed) == i32(3)), "an array");
+  nested := ([pair, pair], true);
+  kept := nested;
+  assert(nested.1 && (unsafe(kept.0(usize(1)).0.unsigned) == u32.MAX), "one in the other");
+  // Beside a part that is moved, the whole is moved.
+  owner := (Word(signed : i32(5)), String.from("x"));
+  moved := owner;
+  assert((unsafe(moved.0.signed) == i32(5)) && (moved.1 == "x"), "moved");
+  comptime_expect_error({
+    o := (Word(signed : i32(5)), String.from("x"));
+    _a := o;
+    _b := o;
+  }, "use of moved value");
 });
