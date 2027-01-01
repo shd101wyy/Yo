@@ -1197,8 +1197,10 @@ read_to :: (fn(x : &mut u32) -> unit)({ read_at = .Some(unsafe(addr_of(x.*))); }
 read_writes :: (fn() -> u32)({ match(read_at, .Some(at) => unsafe({ at.* = at.*.wrapping_add(u32(1)); }), .None => ()); u32(1) });
 tick_to :: (fn(x : &mut u32) -> unit)(unsafe(fuzz_tick_to(.Some((*void)(addr_of(x.*))))));
 rung :: (fn(data : *u8) -> unit)({ consume(data); consume(read_writes()); });
-ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(1000), u32(0)))); });
-nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(6))));
+// The signal comes late enough to find the sleep. Its caller reads the place after this call: read before it, the place would
+// be forgotten here, and the sleep would have nothing to forget.
+ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(20000), u32(0)))); });
+nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(30))));
 Lazy :: struct(n : u32, k : u32);
 derive(Lazy, Copy, Clone);
 seen_one :: (fn(x : &u32) -> u32)(x.*);
@@ -1239,7 +1241,7 @@ class Read:
         if what == 'mut':
             acts += [f'{z} = v', f'{z} = {z}.wrapping_add(v)']
         if what == 'signal':
-            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(6)))']
+            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(30)))']
         if what == 'wait':
             acts = ['while(i32(f.done) == i32(0), ())', '(mut(w) : i32) = i32(0); while(w == i32(0), { w = i32(f.done); })',
                     'while(!(is_done(&mut f.*)), ())', 'while(i32(f.done) == i32(0), consume(is_done(&mut f.*)))']
@@ -1555,6 +1557,29 @@ def waits_for_a_signal(text):
     return found
 
 
+def by_input(r):
+    """What a run said of each input, and how it ended with the last one."""
+    said = re.split(r'^(?=@\d+$)', r.stderr, flags=re.M)
+    return set(said[:-1]) | {f'{said[-1]}[{r.returncode}]'}
+
+
+def agree(run, exe, kept, by_clock):
+    """Whether the build without its proved checks does what the other one does, whose run from this input on is `kept`.
+
+    A function that waits for a signal may get it before it sleeps, when the machine is busy: then one build does not agree with
+    itself either. So it runs some times, and whatever it did for an input is something that the other build does for it too."""
+    if not by_clock:
+        gone = run(exe + '-erased')
+        return (gone.returncode, gone.stderr) == (kept.returncode, kept.stderr)
+    did = set().union(*(by_input(run(exe + '-erased')) for _ in range(5)))
+    does = by_input(kept)
+    for _ in range(60):
+        if did <= does:
+            return True
+        does |= by_input(run(exe))
+    return False
+
+
 def judge(opts, seed, where):
     """What came of one program, `None` when the time is up."""
     if opts.until and time.time() > opts.until:
@@ -1595,18 +1620,10 @@ def judge(opts, seed, where):
                 lost.append(f'{name}: fn{fn} did not end within 120 s, from input {k} on')
                 break
             if opts.erased:
-                # When a signal comes before the function has read its place, one build does not even agree with itself: what a
-                # function does that waits for a signal depends on the clock. A difference there counts when it repeats.
-                same = False
                 try:
-                    for turn in range(8 if fn in by_clock else 1):
-                        seen = run(exe) if turn else r
-                        x = run(exe + '-erased')
-                        same = (x.returncode, x.stderr) == (seen.returncode, seen.stderr)
-                        if same:
-                            break
+                    same = agree(run, exe, r, fn in by_clock)
                 except subprocess.TimeoutExpired:
-                    pass
+                    same = False
                 if not same:
                     told.append(f'{name}: fn{fn} from input {k} on: a build without its proved checks does something else: {path}')
                     break
