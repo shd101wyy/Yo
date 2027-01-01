@@ -2188,6 +2188,14 @@ derive(GlobalAllocatorDecl, Clone);
 /// The bundled components a module asked to link with `link_bundled(name)`,
 /// in first-request order (each once).
 (g_linked_bundles : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The root module's `main_stack_size :: usize(n);`: `main` runs on a thread
+/// of that stack (VERDICTS-142.main-thread).
+MainStackSizeDecl :: struct(token : Token, bytes : u64);
+derive(MainStackSizeDecl, Clone);
+(g_main_stack_size : RefCell(Option(MainStackSizeDecl))) = RefCell(Option(MainStackSizeDecl)).new(Option(MainStackSizeDecl).None);
+/// The files of a test batch of several, canonical paths: each is a root, and
+/// the binary has the largest stack that one of them asks for.
+(g_test_roots : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// Start a compile of `entry` (canonical path): no declaration, no bundles.
 global_allocator_begin_entry :: (fn(entry : &String) -> unit)({
   entry_owned := entry.clone();
@@ -2196,6 +2204,9 @@ global_allocator_begin_entry :: (fn(entry : &String) -> unit)({
   });
   g_global_allocator.with_mut(d => {
     d.* = Option(GlobalAllocatorDecl).None;
+  });
+  g_main_stack_size.with_mut(d => {
+    d.* = Option(MainStackSizeDecl).None;
   });
   g_linked_bundles.with_mut(b => {
     b.* = ArrayList(String).new();
@@ -2242,6 +2253,28 @@ is_global_allocator_address :: (fn(id : usize) -> bool)(g_global_allocator_addre
 is_global_allocator_variable :: (fn(variable_id : usize) -> bool)(
   g_global_allocator.with({ variable_id }(d) => match(d, .Some(decl) => (decl.variable_id == variable_id), .None => false))
 );
+set_test_roots :: (fn(files : &ArrayList(String)) -> unit)({
+  files_owned := files.clone();
+  g_test_roots.with_mut({ files_owned }(f) => {
+    f.* = files_owned;
+  });
+});
+/// Whether the module `path` (canonical) is a root of this compile.
+is_root_module :: (fn(path : &String, ensures(r || !global_allocator_entry().is_empty())) -> (r : bool))({
+  entry := global_allocator_entry();
+  entry.is_empty() || (path.* == entry) || g_test_roots.with({ path : &path.* }(f) => f.contains(path))
+});
+add_main_stack_size :: (fn(decl : &MainStackSizeDecl, requires(decl.bytes > u64(0))) -> unit)({
+  decl_owned := decl.clone();
+  g_main_stack_size.with_mut({ decl_owned }(d) => {
+    largest := match(d, .Some(prior) => (decl_owned.bytes > prior.bytes), .None => true);
+    if(largest, {
+      d.* = Option(MainStackSizeDecl).Some(decl_owned);
+    });
+  });
+});
+main_stack_size_decl :: (fn(ensures(match(&r, .Some(d) => (d.bytes > u64(0)), .None => true))) -> (r : Option(MainStackSizeDecl)))(g_main_stack_size.with(d => d.clone()));
+export(MainStackSizeDecl, set_test_roots, is_root_module, add_main_stack_size, main_stack_size_decl);
 export(GlobalAllocatorDecl, allow_global_allocator_address, is_global_allocator_address, is_global_allocator_variable, global_allocator_begin_entry, global_allocator_entry, set_global_allocator_decl, global_allocator_decl, add_linked_bundle, is_bundle_linked);
 /// Registry of module-level RUNTIME globals, keyed "module_path|#|name".
 /// Populated by the evaluator at binding creation

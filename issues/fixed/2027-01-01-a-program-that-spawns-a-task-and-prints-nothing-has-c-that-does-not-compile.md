@@ -38,7 +38,7 @@ With `io.await(io.async(...))` in place of the spawn it compiles. `docs/en-US/AS
 
 ## Cause
 
-The printer compares the types of both sides of every assignment before it writes a body (`src/codegen/yir/agree.yo`, new in v0.2.99), and it compared them by their C names. To ask for the C name of a type that the walk over the program did not collect declares it on demand, and that declares the type alone, not the types it holds (`issues/2027-01-01-a-type-declared-on-demand-is-declared-without-the-types-it-holds.md`). `Option(Allocator)` stands in an assignment of the task, and nothing in the C of the program uses it.
+The printer compares the types of both sides of every assignment before it writes a body (`src/codegen/yir/agree.yo`, new in v0.2.99), and it compared them by their C names. To ask for the C name of a type that the walk over the program did not collect declares it on demand, and that declares the type alone, not the types it holds (`issues/fixed/2027-01-01-a-type-declared-on-demand-is-declared-without-the-types-it-holds.md`). `Option(Allocator)` stands in an assignment of the task, and nothing in the C of the program uses it.
 
 ## Fix
 

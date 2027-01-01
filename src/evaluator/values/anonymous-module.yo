@@ -86,6 +86,7 @@
   PendingDef,
   PendingDefState,
   begin_module_walk,
+  module_statements,
   register_module_anchors,
   end_module_walk,
   walk_pending_def_at,
@@ -352,7 +353,7 @@ _reject_statement_nothing_runs :: (fn(stmt : &AstExpr, done : bool, ensures(r.is
 });
 _evaluate_anonymous_module_begin_exprs_inner :: (
   fn(
-    begin_exprs : &ArrayList(AstExpr),
+    source_exprs : &ArrayList(AstExpr),
     init_env : &Environment,
     ctx : &mut EvalContext,
     allow_partial_module : bool,
@@ -360,6 +361,8 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
     defer_definitions : bool
   ) -> Result(AnonModuleResult, AnyError)
 )({
+  statements := module_statements(source_exprs);
+  begin_exprs := &statements;
   // Mutable local copy of the incoming env.
   (env : Environment) = Rc.clone(init_env);
   // Parallel arrays that together build the source-namespace Struct + StructVal.
@@ -381,8 +384,8 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   _prev_mod_idx := get_module_begin_expr_index();
   set_module_walk(begin_exprs);
   // Identity anchors (Phase 3.3): before anything in this module mints a type,
-  // trait or function id.
-  register_module_anchors(begin_exprs);
+  // trait or function id. One for a statement of the source.
+  register_module_anchors(source_exprs);
   // Push new frame to the env
   env.push_frame(false);
   // Lazy top-level bindings (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.1): pre-scan

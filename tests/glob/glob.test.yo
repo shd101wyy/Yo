@@ -77,3 +77,19 @@ test("glob star is polynomial: adversarial star chains terminate promptly", {
   assert(glob_match("a*b/c", "axb/c"), "literal / after a star");
   assert(!glob_match("a*b/c", "ax/b/c"), "the star cannot reach past a /");
 });
+test("a run of `**` needs no stack and no exponential time", {
+  // The matcher called itself for each `**`, once for every place to resume at.
+  (mut(pattern) : String) = String.new();
+  (mut(hard) : String) = String.new();
+  (mut(text) : String) = String.new();
+  for(usize(0) .. usize(100000), _i => pattern.push_str("**/"));
+  for(usize(0) .. usize(30), _i => hard.push_str("**a"));
+  for(usize(0) .. usize(60), _i => text.push_str("a"));
+  assert(glob_match(pattern.as_str(), "x/y"), "100,000 of them match any text");
+  hard.push_str("**b");
+  assert(!glob_match(hard.as_str(), text.as_str()), "31 against 60 a's: false, promptly");
+  text.push_str("/b");
+  assert(glob_match(hard.as_str(), text.as_str()), "and true when the tail matches");
+  assert(glob_match("**/*.a/**/b", "x.a/y.a/c/b"), "the last `**` resumes behind an earlier one");
+  assert(!glob_match("**/*.a/b", "x.a/y.c/b"), "a `*` behind a `**` stops at /");
+});
