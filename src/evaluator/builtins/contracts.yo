@@ -5633,6 +5633,18 @@ ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> 
 _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
   (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_ACCEPTS) || (name.* == BF_COMPLETES) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
+/// Is `e` a call of the program's own function `exists`, and not the quantifier?
+/// Its first argument is no `name : x` then, or its head has a value: the
+/// quantifier's is never evaluated. An `ensures` is asked about before it is
+/// evaluated, and a call with a label counts as the quantifier until then.
+is_call_of_own_exists :: (fn(e : &AstExpr, table : &ExprInfoTable, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.FnCall(_, head, Rc(args), _, _)) =>
+      (ast_expr_is_atom_of(&head.*, BF_EXISTS) && (!match(args.get(usize(0)), .Some(first) => ast_expr_is_fn_call_of(first, ":", Option(usize).Some(usize(2))), .None => false) || expr_info_table_get(table, ast_expr_id(&head.*)).is_some())),
+    Rc(.Atom(..)) => false
+  )
+);
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
   _why_unrun(pred, table, allow_old).is_none()
 );
@@ -5660,7 +5672,7 @@ _why_unrun :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool, ens
         hn := ast_expr_text(&head.*).*.clone();
         // The last: a `logic` function or a `lemma` defined anywhere in this
         // module, forced yet or not.
-        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn) || is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
+        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || (_is_ghost_only_builtin(&hn) && !is_call_of_own_exists(pred, table)) || is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
           return(.Some(_never_runs(&hn)));
         });
       });
@@ -6853,6 +6865,7 @@ export(
   body_is_a_definition,
   requires_is_runtime_checkable,
   why_assert_cannot_run,
+  is_call_of_own_exists,
   reject_message_of_unrun_requires,
   requires_names_runtime_value,
   requires_runtime_names,
