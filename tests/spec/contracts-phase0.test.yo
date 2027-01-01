@@ -422,7 +422,7 @@ test("a signature takes a requires and an ensures for each condition", {
   assert(f(i32(7)) == i32(7), "both conditions hold on both sides");
 });
 
-test("a second item in a requires, a where or a duck is refused", {
+test("a second item in any clause is refused", {
   comptime_expect_error({
     f :: (fn(x : i32, requires(x > i32(0), x < i32(100))) -> i32)(x);
     f(i32(1));
@@ -439,6 +439,22 @@ test("a second item in a requires, a where or a duck is refused", {
     f :: (fn(generic(T : Type, U : Type), x : &T, y : &U, duck(T, U)) -> usize)(size_of(T));
     f(&i32(1), &i32(2));
   }, "`duck` takes one type binder, and this is a second");
+  comptime_expect_error({
+    f :: (fn(x : i32, ensures(x > i32(0), x < i32(100))) -> unit)(());
+    f(i32(1));
+  }, "`ensures` takes one condition, and this is a second");
+  comptime_expect_error({
+    f :: (fn(n : i32) -> unit)({
+      (mut(i) : i32) = i32(0);
+      while(i < n, i = (i + i32(1)), invariant(i >= i32(0), i <= n), {
+        ()
+      });
+    });
+    f(i32(1));
+  }, "`invariant` takes one condition, and this is a second");
+  comptime_expect_error({
+    T2 :: trait(get : (fn(x : &Self) -> unit), where(Self <: Clone, Self <: Copy));
+  }, "`where` takes one bound, and this is a second");
 });
 
 test("the second argument of a requires is its message, by position", {
