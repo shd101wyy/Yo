@@ -8,18 +8,19 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AnyError } :: import("std/error");
-{ AstExpr, AstExprNode, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_id, ast_expr_text, ast_expr_token, clone_expr_fresh_ids } :: import("../../expr.yo");
+{ AstExpr, AstExprNode, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_id, is_function_literal, ast_expr_text, ast_expr_token, clone_expr_fresh_ids } :: import("../../expr.yo");
 { Token, TokenData } :: import("../../token.yo");
 { expr_info_table_get } :: import("../../expr-info.yo");
 { Environment, add_variable_to_env, capture_env_for, get_variables_from_env } :: import("../../env.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ t_type } :: import("../../types/creators.yo");
+{ t_type, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { is_function_type, is_type_hierarchy_type, is_type_kind } :: import("../../types/guards.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { EvalValue, EvalValueNode, is_func_val, create_type_value, create_unknown_val } :: import("../../value.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ _type_has_array_len_var } :: import("../calls/helper.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 /// Marks the function that stands for a constant, in `param_type_names`: it has
 /// no parameters, so no other function has a name there.
@@ -99,6 +100,36 @@ constant_by_instance :: (fn(written : &AstExpr, ty : &TypeValue, env : &Environm
     )
   )
 });
+/// The type of the constant `written` of an impl whose parameters `names` hold a
+/// number (`impl(generic(N : usize), Row(N), LAST : (N - usize(1)))`), where no trait
+/// declares one. The impl holds `N` as a type variable; here it is an unknown number.
+/// `.None` for a member that reads no parameter, a function and a type.
+type_of_constant_over_numbers :: (fn(written : &AstExpr, names : &ArrayList(String), env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(.Some(ty)) => is_constant_type(ty), _ => true))) -> (r : Result(Option(TypeValue), AnyError)))({
+  if(is_function_literal(written) || !reads_impl_parameter(written, names, env), return(.Ok(Option(TypeValue).None)));
+  kinds := ArrayList(Option(TypeValue)).new();
+  for(names, name => {
+    held := get_variables_from_env(env, name).last().and_then(v => v.*.*.value().get(usize(0)));
+    kinds.push(match(&held, .Some(Rc(.TypeVal(Rc(.SomeT({ id }))))) => resolve_some_binder_kind(id), _ => Option(TypeValue).None));
+  });
+  if(!kinds.iter().any(k => k.is_some()), return(.Ok(Option(TypeValue).None)));
+  at := ast_expr_token(written);
+  _ := env.push_frame(false);
+  for(usize(0) .. names.len(), i => {
+    match(
+      &kinds(i),
+      .Some(kind) => {
+        _ := add_variable_to_env(env, &names(i), kind, &Option(EvalValue).Some(create_unknown_val(kind)), true, false, false, false, &at);
+      },
+      .None => ()
+    );
+  });
+  saved := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
+  outcome := evaluate_expression_raw(&clone_expr_fresh_ids(written), env, ctx);
+  ctx.expected_type = saved;
+  env.pop_frame();
+  evaluated := try(outcome);
+  .Ok(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).map(i => i.ty()).filter(ty => is_constant_type(ty)))
+});
 /// The value that the constant `stands_for` (`is_constant_of_instance`) has for
 /// `receiver`, whose parameters its captures hold.
 constant_in_instance :: (fn(stands_for : &EvalValue, receiver : &TypeValue, ctx : &mut EvalContext, ensures(match(&r, .Ok(v) => (v.is_none() || is_constant_of_instance(stands_for)), .Err(_) => true))) -> (r : Result(Option(EvalValue), AnyError)))(
@@ -127,17 +158,17 @@ constant_in_instance :: (fn(stands_for : &EvalValue, receiver : &TypeValue, ctx 
     _ => .Ok(Option(EvalValue).None)
   )
 );
-/// `ty`, if no parameter of it is open.
-_if_known :: (fn(ty : &TypeValue, ensures(match(&r, .Some(t) => get_all_some_types(t).is_empty(), .None => true))) -> (r : Option(TypeValue)))(
-  if(get_all_some_types(ty).is_empty(), Option(TypeValue).Some(Rc.clone(ty)), Option(TypeValue).None)
+/// `ty`, if no parameter of it is open: no type, and no number (`Row(N)`).
+known_instance :: (fn(ty : &TypeValue, ensures(match(&r, .Some(t) => get_all_some_types(t).is_empty(), .None => true))) -> (r : Option(TypeValue)))(
+  if(get_all_some_types(ty).is_empty() && !_type_has_array_len_var(ty), Option(TypeValue).Some(Rc.clone(ty)), Option(TypeValue).None)
 );
 /// The type that `Self` stands for, if it is known. An instance of a member has it as
 /// a capture.
 _known_self :: (fn(env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(t) => get_all_some_types(t).is_empty(), .None => true))) -> (r : Option(TypeValue)))({
-  evaluated := match(&ctx.self_type, .Some(t) => _if_known(&get_value_of_some_type_from_env(env, t)), .None => Option(TypeValue).None);
+  evaluated := match(&ctx.self_type, .Some(t) => known_instance(&get_value_of_some_type_from_env(env, t)), .None => Option(TypeValue).None);
   if(evaluated.is_some(), return(evaluated));
   held := get_variables_from_env(env, &String.from("Self")).last().and_then(v => v.*.*.value().get(usize(0)));
-  match(&held, .Some(Rc(.TypeVal(t))) => _if_known(t), _ => Option(TypeValue).None)
+  match(&held, .Some(Rc(.TypeVal(t))) => known_instance(t), _ => Option(TypeValue).None)
 });
 /// What the bare name `name` of a constant of the type `ty` reads inside its impl:
 /// `Self.name`, unknown while a parameter of `Self` is open. What the scope holds for
@@ -154,4 +185,4 @@ constant_of_self :: (fn(name : &AstExpr, ty : &TypeValue, env : &Environment, ct
   evaluated := try(outcome);
   .Ok(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).and_then(i => i.value()).unwrap_or(create_unknown_val(ty)))
 });
-export(constant_of_self, is_constant_of_instance, reads_impl_parameter, is_constant_type, constant_by_instance, constant_in_instance);
+export(known_instance, type_of_constant_over_numbers, constant_of_self, is_constant_of_instance, reads_impl_parameter, is_constant_type, constant_by_instance, constant_in_instance);
