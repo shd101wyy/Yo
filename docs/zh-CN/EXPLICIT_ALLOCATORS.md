@@ -959,7 +959,8 @@ export(main);
   拒绝时以内存不足 panic，与 `Box.new` 相同。drop 时所有内存块都归还给后备分配器。
 - **不是 `Allocator`。** 没有 `allocator()`：把 `Box` 或容器放置在 arena 中是
   `ArenaAllocator` 的工作，它的误用在运行时 panic。
-- **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
+- **单线程。** arena 既不是 `Send` 也不是 `Sync`：其中的值可能是 `Rc`。把它移动到另一个
+  线程是 E0602；每个线程用一个 arena。
 - **已知缺口。** 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；
   请就地使用结果，或在拥有 arena 的栈帧中分配。
 

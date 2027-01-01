@@ -6,7 +6,7 @@
 { ArrayList } :: import("../collections/array-list");
 log :: import("../log");
 { String } :: import("../string");
-{ RefCell } :: import("../sync/refcell");
+{ Mutex } :: import("../sync/mutex");
 { FixedBufferAllocator } :: import("./fixed-buffer");
 { LoggingAllocator } :: import("./logging");
 /// `LEVEL|target|msg`, built the way `_Recorder` builds a row.
@@ -21,13 +21,13 @@ _row :: (fn(l : log.Level, target : &str, msg : &str) -> String)({
 /// A sink that keeps every record; the installed sink and the test share the
 /// list.
 _Recorder :: struct(
-  lines : Rc(RefCell(ArrayList(String)))
+  lines : Arc(Mutex(ArrayList(String)))
 );
 derive(_Recorder, Clone);
 impl(
   _Recorder,
   new : (fn() -> Self)(
-    Self(lines : Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new())))
+    Self(lines : Arc.new(Mutex(ArrayList(String)).new(ArrayList(String).new())))
   )
 );
 impl(
@@ -35,7 +35,7 @@ impl(
   log.Sink(
     write_line : (fn(self : &mut Self, level : log.Level, target : &str, msg : &str) -> unit)({
       row := _row(level, target, msg);
-      self.lines.*.with_mut({ row }(l) => l.push(row));
+      self.lines.*.with_lock({ row }(l) => l.push(row.clone()));
     })
   )
 );
@@ -59,12 +59,12 @@ test("each call is one line at the allocator's level, tagged heap", {
     assert(b.* == i32(7), "the block is served");
   };
   _uninstall();
-  assert(r.lines.*.with(l => l.len()) == usize(2), "the allocation and the release");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(2), "the allocation and the release");
   assert(
-    r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Debug, "heap", "alloc 20 bytes, alignment 16"))),
+    r.lines.*.with_lock(l => (l(usize(0)) == _row(log.Level.Debug, "heap", "alloc 20 bytes, alignment 16"))),
     "the allocation line: the raw block's size and alignment"
   );
-  assert(r.lines.*.with(l => (l(usize(1)) == _row(log.Level.Debug, "heap", "free 20 bytes, alignment 16"))), "the release line");
+  assert(r.lines.*.with_lock(l => (l(usize(1)) == _row(log.Level.Debug, "heap", "free 20 bytes, alignment 16"))), "the release line");
 });
 test("a line below the log's filter is dropped", {
   r := _install(log.Level.Info);
@@ -74,7 +74,7 @@ test("a line below the log's filter is dropped", {
     consume(b.*);
   };
   _uninstall();
-  assert(r.lines.*.with(l => l.len()) == usize(0), "a Debug line is dropped at the Info filter");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(0), "a Debug line is dropped at the Info filter");
 });
 test("a refused call's line says so", {
   r := _install(log.Level.Trace);
@@ -83,9 +83,9 @@ test("a refused call's line says so", {
   logging := LoggingAllocator.new(fba.allocator(), log.Level.Warn);
   assert(logging.allocator().alloc(usize(200), usize(16)).is_none(), "the child allocator refused the block");
   _uninstall();
-  assert(r.lines.*.with(l => l.len()) == usize(1), "one line");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(1), "one line");
   assert(
-    r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Warn, "heap", "alloc 216 bytes, alignment 16: refused"))),
+    r.lines.*.with_lock(l => (l(usize(0)) == _row(log.Level.Warn, "heap", "alloc 216 bytes, alignment 16: refused"))),
     "the refused line, at the level the allocator was given"
   );
 });
@@ -97,9 +97,9 @@ test("a reallocation is one line with both sizes", {
   q := unsafe(Allocator.realloc(p, usize(16), usize(64), usize(16))).unwrap();
   unsafe(Allocator.free(.Some(q), usize(64), usize(16)));
   _uninstall();
-  assert(r.lines.*.with(l => l.len()) == usize(3), "alloc, realloc, free");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(3), "alloc, realloc, free");
   assert(
-    r.lines.*.with(l => (l(usize(1)) == _row(log.Level.Info, "heap", "realloc 32 bytes to 80 bytes, alignment 16"))),
+    r.lines.*.with_lock(l => (l(usize(1)) == _row(log.Level.Info, "heap", "realloc 32 bytes to 80 bytes, alignment 16"))),
     "the reallocation line: the raw sizes before and after"
   );
 });
