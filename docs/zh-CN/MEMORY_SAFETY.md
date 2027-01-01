@@ -350,7 +350,7 @@ Unsafe functions per module:
 加上一行，审阅者也会在 diff 中看到这一行：
 
 ```text
-error: the unsafe functions of 1 module(s) rose above the unsafe baseline (RV-1, VERDICTS-112):
+error: the unsafe functions of 1 module(s) rose above the unsafe baseline:
   src/main.yo: 2 unsafe function(s), /home/me/app/unsafe-baseline.tsv allows 0
 ```
 

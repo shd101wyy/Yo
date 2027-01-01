@@ -382,7 +382,7 @@ so may every module when there is no file. So the first `unsafe(...)` in a modul
 somebody adds a line, and a reviewer sees that line in the diff:
 
 ```text
-error: the unsafe functions of 1 module(s) rose above the unsafe baseline (RV-1, VERDICTS-112):
+error: the unsafe functions of 1 module(s) rose above the unsafe baseline:
   src/main.yo: 2 unsafe function(s), /home/me/app/unsafe-baseline.tsv allows 0
 ```
 

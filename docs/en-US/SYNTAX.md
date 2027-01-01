@@ -49,8 +49,11 @@ provides. Build any other capability (an allocator, a handler value) inside
     Like this
   */
 */
-// Yo syntax is inspired by Lisp, so there are no keywords
-// It uses atoms and function calls only
+// Yo syntax is inspired by Lisp: a program is atoms and function calls only,
+// and `if(...)`, `match(...)` and `return(...)` are written as calls too.
+// A binding cannot take the name of a builtin called by name (`if`, `match`,
+// `struct`, ...), of a builtin type (`i32`, `bool`, ...), `mut`, or a name that
+// starts with `__yo_` (E0407, "Reserved names" in GRAMMAR.md)
 x; // an atom (identifier)
 func(x, y); // a function call with two arguments x and y.
 // Please note there is no space between function name and parentheses
