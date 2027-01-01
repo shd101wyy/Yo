@@ -1120,6 +1120,18 @@ lookup_struct_ctor_fid :: (fn(struct_id : &String, ensures(fid.is_none() || !g_s
     }
   )
 });
+/// The phantom positions of the struct instance `ty`, by its constructor's record: one
+/// flag for each of its type arguments, or none for a struct that no constructor made.
+struct_phantom_positions :: (fn(ty : &TypeValue, ensures(r.is_empty() || match(ty, Rc(.Struct(..)) => true, _ => false))) -> (r : ArrayList(bool)))(
+  match(
+    ty,
+    Rc(.Struct({ id, constructor_func_id })) => {
+      made_by := if(constructor_func_id.is_empty(), lookup_struct_ctor_fid(id).unwrap_or(String.new()), constructor_func_id.clone());
+      g_ctor_phantom_positions.with({ made_by }(m) => m.get(&made_by).cloned()).unwrap_or(ArrayList(bool).new())
+    },
+    _ => ArrayList(bool).new()
+  )
+);
 /// The function ids of the prelude's `ScopedJoinHandle`, whose instances have no
 /// name of their own. More than one when the prelude is evaluated again (`yo lsp`).
 (g_scoped_handle_ctors : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
@@ -1683,7 +1695,7 @@ is_env_first_c_type_name :: (fn(name : &String) -> bool)({
 });
 export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, update_enum_final_variant_fields, update_struct_final_fields, _shell_walk_visited);
 export(UNFRAMED_BINDER_LEVEL);
-export(stamp_enum_final_type_arguments, enum_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
+export(stamp_enum_final_type_arguments, enum_phantom_positions, struct_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
 export(register_struct_final, resolve_struct_shell, forget_type_finals, register_struct_ctor_fid, lookup_struct_ctor_fid);
 export(note_scoped_handle_ctor, is_scoped_handle_instance);
 export(UNKNOWN_TYPE_RESULT, OPEN_VALUE_ARGUMENT, value_args_beside, is_open_value_argument, register_nominal_value_args, nominal_value_args, nominal_values_same, nominal_values_differ);

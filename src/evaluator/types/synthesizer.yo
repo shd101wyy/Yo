@@ -38,7 +38,7 @@
 { instance_field_types, instance_payload_types, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { some_resolution } :: import("../../expr-info.yo");
-{ type_value_tag, t_usize, lookup_struct_ctor_fid, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple, nominal_value_args, is_open_value_argument } :: import("../../types/creators.yo");
+{ type_value_tag, t_usize, lookup_struct_ctor_fid, resolve_enum_shell, enum_phantom_positions, struct_phantom_positions, struct_final_type_arguments, t_future_trait_simple, nominal_value_args, is_open_value_argument } :: import("../../types/creators.yo");
 {
   is_some_type,
   is_function_type,
@@ -796,6 +796,10 @@ _unify_value_arguments :: (fn(expected : &String, given : &String, env : &Enviro
   });
   true
 });
+/// The type arguments of the struct instance `ty`: its own, or those recorded for its id.
+_struct_arguments :: (fn(ty : &TypeValue, ensures((r.len() == usize(0)) || is_struct_type(ty))) -> (r : SharedList(TypeValue)))(
+  match(ty, Rc(.Struct({ id, type_arguments })) => if(type_arguments.len() > usize(0), Rc.clone(type_arguments), struct_final_type_arguments(id)), _ => no_types())
+);
 /// The type variable `name` occurs in the type it would be bound to.
 _infinite_type :: (
   fn(name : &String, ty : &TypeValue, env : &Environment, opts : &Option(SynthesizeOptions), ensures(downcast(&e, _Refusal).is_some() == _text_is_unread(opts))) -> (e : AnyError)
@@ -1384,6 +1388,13 @@ _synthesize_types_impl :: (
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         i = (i + usize(1));
+      });
+      // A type argument that no field mentions, as for an enum.
+      sp_flags := struct_phantom_positions(expected_ty);
+      if(same_constructor3 && sp_flags.contains(true), {
+        sp_res := try(_synthesize_phantom_type_args(&_struct_arguments(expected_ty), &_struct_arguments(given_ty), &sp_flags, &ee, &ge, checked, opts));
+        ee = Rc.clone(sp_res.expected_env);
+        ge = Rc.clone(sp_res.given_env);
       });
     });
     return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
