@@ -1066,7 +1066,8 @@ pass's verdict differs from the checker's. A verdict is ACCEPT or the first code
   function's own result origin (`_result_origin_names_into`, E0912) prints it as well, and so does the routing
   function when no body is open. An owned code with no `[loan-facts]` line at all is a raise site that was not routed,
   and fails the job. A rejection in a compile-time execution has the line `[loan-facts] executed checker=<code> at
-  <token>`: none occurs today, and one fails the job until it has a ruling.
+  <token>`. Where a body has the same refusal at the same place, it is a function literal that the running function makes,
+  judged as a body of its own, and the line says nothing more; any other fails the job until it has a ruling.
 - `cut-short` (*2026-12-24, the adviser's ruling*): a body recorded an owned code, and a rule the pass does not own
   then ended its evaluation, so the pass has no facts for it. Decided by the line's `skip=failed:<code>`. It does
   not block B2 and is never counted as agreement; B2 reports the number. Each `cut-short` file is a row by name,
