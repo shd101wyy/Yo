@@ -61,7 +61,9 @@ toolchain_pins :: (fn() -> ArrayList(ToolchainPin))(
       ToolchainPin(triple : `x86_64-unknown-linux-musl`, sha256 : `b5fb6db44acb3ab99f8ee285742e39785356a9edcbd89fd4deb474547c2daac4`, bytes : usize(44653168)),
       ToolchainPin(triple : `aarch64-unknown-linux-musl`, sha256 : `e9082ce5dc051df8cf94f013798a96ff1f14cd4d9137cea68a526fcc90827554`, bytes : usize(41957784)),
       ToolchainPin(triple : `x86_64-pc-windows-gnullvm`, sha256 : `4a89c29b9aba7a7c30c5e8045cbb02b38ac225faef135c1bb2ceef5e007c9f1b`, bytes : usize(41581064)),
-      ToolchainPin(triple : `aarch64-pc-windows-gnullvm`, sha256 : `dccb0db1a0c7366ebccf7112b602c04e1b57aaf6c6e5b2865e0381c508742027`, bytes : usize(38377652))
+      ToolchainPin(triple : `aarch64-pc-windows-gnullvm`, sha256 : `dccb0db1a0c7366ebccf7112b602c04e1b57aaf6c6e5b2865e0381c508742027`, bytes : usize(38377652)),
+      ToolchainPin(triple : `aarch64-apple-darwin`, sha256 : `e96c81085d943542452b62d478f79dfdd622d082da818d53588981fa62934487`, bytes : usize(38165980)),
+      ToolchainPin(triple : `x86_64-apple-darwin`, sha256 : `c8147b9abab9e0252d158c049dce07555b3f8abc3f71970c34449bec63d284c3`, bytes : usize(42903224))
     ]
   )
 );
@@ -309,17 +311,17 @@ gc_toolchains :: (fn(io : Io, ensures(match(&r, .Ok(_) => (!old(find_toolchain()
   try(io.await(release_store_lock(&lock, io)));
   removed
 });
-/// Is the bundled toolchain the C compiler of this machine when no `--cc` is given? On the hosts whose gate it has
-/// passed (plans/backlog/BUNDLED_TOOLCHAIN.md §10): Linux and Windows.
-bundled_is_default :: (fn(ensures(!r || toolchain_pin().is_some())) -> (r : bool))(((host_target().os == Os.Linux) || (host_target().os == Os.Windows)) && toolchain_pin().is_some());
+/// Is the bundled toolchain the C compiler of this machine when no `--cc` is given? On every host that one is published
+/// for (plans/backlog/BUNDLED_TOOLCHAIN.md §10).
+bundled_is_default :: (fn(ensures(r == toolchain_pin().is_some())) -> (r : bool))(toolchain_pin().is_some());
 /// The C compiler of a command that was given no `--cc`: the bundled toolchain where it is the default, whether or not the
-/// machine has a compiler. Elsewhere the first one on `PATH`, and the bundled toolchain when there is none.
+/// machine has a compiler. Elsewhere the first one on `PATH`, or a toolchain that somebody put there.
 default_cc :: (fn(io : Io, ensures(!bundled_is_default() || match(&r, .Some(cc) => (cc.* == BUNDLED_CC), .None => false))) -> (r : Option(String)))({
   if(bundled_is_default(), return(.Some(String.from(BUNDLED_CC))));
   match(
     _find_available_compiler(io),
     .Some(cc) => .Some(cc),
-    .None => if(find_toolchain().is_some() || toolchain_pin().is_some(), .Some(String.from(BUNDLED_CC)), .None)
+    .None => if(find_toolchain().is_some(), .Some(String.from(BUNDLED_CC)), .None)
   )
 });
 /// The macOS SDK of this machine, as `xcrun` finds it: `$SDKROOT`, then the developer directory that `$DEVELOPER_DIR` or
@@ -460,6 +462,11 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
         // Not `--sysroot`: clang reads the SDK's version, the oldest macOS the program runs on when nothing else says
         // it, from this option alone.
         flags.push(`-isysroot${sdk}`);
+        // Apple's clang is started by `xcrun`, which adds these two. Homebrew on an Intel Mac puts its files there.
+        if(target.triple == host_target().triple, {
+          if(file_exists_sync(&String.from("/usr/local/include")), flags.push(String.from("-isystem/usr/local/include")));
+          if(file_exists_sync(&String.from("/usr/local/lib")), link_flags.push(String.from("-Wl,-L/usr/local/lib")));
+        });
         return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
       },
       .None => ()
@@ -532,7 +539,7 @@ bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(m
 /// object: a warning, an include path, the target and its C library?
 _is_plain_mimalloc_flag :: (fn(flag : &String) -> bool)({
   plain := ArrayList(String).from([`clang`, `-std=c11`, `-fno-strict-aliasing`, `-fwrapv`, `-ffp-contract=off`, `-O2`, `-DMI_BUILD_RELEASE`, `-static`, `-flto=thin`]);
-  prefixes := ArrayList(String).from([`-W`, `-I`, `-idirafter`, `--target=`, `--sysroot=`, `-isysroot`]);
+  prefixes := ArrayList(String).from([`-W`, `-I`, `-isystem`, `-idirafter`, `--target=`, `--sysroot=`, `-isysroot`]);
   plain.contains(flag) || prefixes.iter().any({ flag }(prefix) => flag.starts_with(prefix.as_str()))
 });
 /// The toolchain's own object of mimalloc for a program of `target` compiled with `flags`, or `.None` when it has none

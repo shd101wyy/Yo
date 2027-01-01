@@ -18,9 +18,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows). On Linux and Windows it also fetches
+`%LOCALAPPDATA%\Yo` on Windows). It also fetches
 [Yo's own C toolchain](#yos-own-c-toolchain), and git if it is missing (on Linux
-pkg-config too); on macOS, clang and git if they are missing. A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+pkg-config too; on macOS it says how to install Apple's Command Line Tools, which have git). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options:
@@ -102,9 +102,7 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- It runs on Linux and Windows. There it is what `yo` uses without `--cc`, and
-  `--cc bundled` names it. On macOS `yo` uses the first of `clang`, `cc` and `zig`
-  on `PATH` that reads LLVM IR.
+- It is what `yo` uses without `--cc`, and `--cc bundled` names it.
 - The first build fetches it when the machine does not have it. Under
   `YO_OFFLINE=1` that is an error, which names the file to bring.
 - `yo version install` and `yo upgrade` fetch it with a version that needs
@@ -142,9 +140,10 @@ $ yo compile main.yo --emit-llvm out/app.ll -o app   # also names the IR
 $ yo compile main.yo --backend c -o app
 ```
 
-- `llvm` needs a compiler that reads LLVM IR: clang 17 or newer (Apple clang 16),
-  `zig`, or the bundled toolchain. With another one the build is an error (E1507):
-  take one of these, or build with `--backend c`.
+- `llvm` needs a compiler that reads LLVM IR: clang 17 or newer (Apple clang 16,
+  on an Intel Mac 17), `zig` (tested with 0.16.0), or the bundled toolchain, which
+  is what `yo` takes without `--cc`. With another one, `--cc gcc` for example, the
+  build is an error (E1507): take one of these, or build with `--backend c`.
 - It builds for the 64-bit x86 and Arm targets of Linux, macOS and Windows.
   WebAssembly goes through C.
 - `yo` never goes over to the other backend by itself. When the LLVM backend cannot
@@ -160,8 +159,7 @@ $ yo compile main.yo --backend c -o app
 
 ### macOS
 
-Clang and Apple's SDK are included with Xcode Command Line Tools. `yo` needs Apple
-clang 16 or newer:
+A program for macOS needs Apple's SDK, which comes with the Command Line Tools:
 
 ```bash
 $ xcode-select --install
@@ -170,7 +168,9 @@ $ xcode-select --install
 $ brew install pkgconf
 ```
 
-Or install LLVM via Homebrew:
+`yo` compiles with [its own toolchain](#yos-own-c-toolchain) and that SDK.
+`--cc clang` takes Apple's clang from the same installation, or LLVM's from Homebrew
+when it is first on `PATH`:
 
 ```bash
 $ brew install llvm pkgconf
