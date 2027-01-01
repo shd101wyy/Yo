@@ -1,0 +1,64 @@
+//! A trait's default body is compared with its declared result type for each
+//! type that takes it, an error after a member call on `self` is reported as
+//! that error, and a member call on `self` leaves `Self` the type
+//! (issues/fixed/2026-12-31-a-trait-default-is-not-checked-against-its-result-type.md).
+{ assert } :: import("std/assert");
+
+test("a default whose body has another type than declared is an error where it is taken", {
+  comptime_expect_error({
+    Truth :: trait((truth : (fn(self : &Self) -> bool)) ?= (self -> i32(300)));
+    impl(i32, Truth());
+  }, "Function body has type `i32`, but the declared result type is `bool`");
+  comptime_expect_error({
+    Count :: trait((count : (fn(self : &Self) -> i32)) ?= (self -> true));
+    Unit :: struct(n : u8);
+    impl(Unit, Count());
+  }, "Function body has type `bool`, but the declared result type is `i32`");
+});
+
+test("a default for a generic type is compared at the call", {
+  comptime_expect_error({
+    Amount :: trait((amount : (fn(self : &Self) -> i32)) ?= (self -> true));
+    Pack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+    impl(generic(T : Type), Pack(T), Amount());
+    p := Pack(i32)(value : i32(1));
+    p.amount()
+  }, "declared result type is `i32`");
+});
+
+test("an error after a member call on self is reported", {
+  comptime_expect_error({
+    Named :: trait(
+      base : (fn(self : &Self) -> i32),
+      (next : (fn(self : &Self) -> i32)) ?= (
+        self -> {
+          a := self.base();
+          no_such_function(a)
+        }
+      )
+    );
+    impl(i32, Named(base : (self -> self.*)));
+  }, "no_such_function");
+});
+
+Shape :: trait(
+  width : (fn(self : &Self) -> i32),
+  sides : (fn() -> i32),
+  (total : (fn(self : &Self) -> i32)) ?= (
+    self -> {
+      a := self.width();
+      a * Self.sides()
+    }
+  ),
+  own : (fn(self : &Self) -> Self)
+);
+
+Square :: struct(side : i32);
+
+impl(Square, Shape(width : (self -> self.side), sides : (() -> i32(4)), own : (self -> Square(side : self.side))));
+
+test("a static member of Self is found after a member call on self", {
+  s := Square(side : i32(3));
+  assert(s.total() == i32(12), "three times four sides");
+  assert(s.own().total() == i32(12), "and of a copy");
+});

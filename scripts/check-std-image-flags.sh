@@ -4,8 +4,8 @@
 # A `key` in src/module-variables.tsv makes an image good for one value of an option. An option that evaluation does
 # not read and that stands there all the same changes no output: every command with it evaluates std again, at ten to
 # sixteen times the instructions (`-g`, which every `yo build` passes). So each option that people use has a line here,
-# and one that refuses the image has its reason. A POSIX shell, because CI runs it on Alpine too; without a C compiler
-# it leaves out `yo test`, `yo build` and the LLVM backend, which asks clang for the types of C headers.
+# and one that refuses the image has its reason. A POSIX shell, because CI runs it on Alpine too; without clang it
+# leaves out `yo test`, `yo build` and the LLVM backend, which asks clang for the types of C headers.
 set -u
 Y=$1 IMAGE=$2 STD=${3:-std}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -54,14 +54,13 @@ refuses() {
   "$Y" "$@" --std-path "$STD" > "$T/log" 2>&1 < /dev/null
   if ! grep -q '^image: ' "$T/log" || grep -qx 'image: used' "$T/log"; then bad "yo $*: the image was used, although \"$why\""; fi
 }
-c() { uses 1 compile src/main.yo --skip-c-compiler --emit-c-to out.c "$@"; }
+c() { uses 1 compile src/main.yo --backend c --skip-c-compiler --emit-c-to out.c "$@"; }
 
 c
 c -g
 c -s
 c --optimize 2
 c --optimize s
-c --backend c
 c --cc clang
 c --cc gcc
 c --sanitize address
@@ -82,19 +81,19 @@ c --verbose
 c --profile
 c --max-frame-size 65536
 c --emit-deps out.d
-uses 1 compile src/main.yo --skip-c-compiler --emit-c
-uses 1 compile src/main.yo --skip-c-compiler --skip-codegen
-uses 1 compile src/main.yo --skip-c-compiler --optimize 2 --emit-chunks auto -o out
+uses 1 compile src/main.yo --backend c --skip-c-compiler --emit-c
+uses 1 compile src/main.yo --backend c --skip-c-compiler --skip-codegen
+uses 1 compile src/main.yo --backend c --skip-c-compiler --optimize 2 --emit-chunks auto -o out
 uses 1 check src
 uses 1 build --list-steps
 uses 1 build --list-options
 uses 1 build --dry-run -Dloud=true
-refuses "a report of the proofs reads whole bodies, and an image holds packed ones" compile src/main.yo --skip-c-compiler --emit-c-to out.c --report
+refuses "a report of the proofs reads whole bodies, and an image holds packed ones" compile src/main.yo --backend c --skip-c-compiler --emit-c-to out.c --report
 refuses "a report of the proofs reads whole bodies, and an image holds packed ones" check src --report
 refuses "a watch evaluates a changed module again in the context that evaluation left, and an image has none" check src --watch-once
 refuses "another target has other branches and sizes" compile src/main.yo --skip-c-compiler --emit-c-to out.c --target wasm32-wasip1
 
-if command -v clang > /dev/null || command -v gcc > /dev/null; then
+if command -v clang > /dev/null; then
   uses 1 compile src/main.yo -g -o out
   t() { uses 1 test tests --parallel 1 "$@"; }
   t
@@ -115,15 +114,13 @@ if command -v clang > /dev/null || command -v gcc > /dev/null; then
   b --jobs 2
   b --target "$HOST"
   b -Dloud=true
-  if command -v clang > /dev/null; then
-    uses 1 compile src/main.yo --skip-c-compiler --cc clang --backend llvm --emit-llvm out.ll
-    uses 1 compile src/main.yo --skip-c-compiler --cc clang --backend llvm -g --emit-llvm out.ll
-    b --cc clang
-    uses 3 build programs --backend llvm --cc clang
-    t --backend llvm --cc clang
-  fi
+  uses 1 compile src/main.yo --skip-c-compiler --cc clang --backend llvm --emit-llvm out.ll
+  uses 1 compile src/main.yo --skip-c-compiler --cc clang --backend llvm -g --emit-llvm out.ll
+  b --cc clang
+  uses 3 build programs --backend llvm --cc clang
+  t --backend llvm --cc clang
 else
-  echo "no C compiler: yo test, yo build and the LLVM backend are left out"
+  echo "no clang: yo test, yo build and the LLVM backend are left out"
 fi
 [ $fail = 0 ] && echo "check-std-image-flags: ok ($n commands)"
 exit $fail

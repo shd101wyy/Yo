@@ -34,6 +34,7 @@ Expected: `A` is `i32`, from `scale`, and the call is accepted, as `take(Meters(
 | `x : Array(A, usize(2)), s : A` | `[1, 2], i32(1)` | E0605 "Array element type mismatch: Expected type: A", in v0.2.93 too |
 | the same, of a method | `SMALL, i32(1)` with `SMALL :: [1, 2]` | E0605 at `i32(1)`: `A` became `comptime_int`, in v0.2.93 too; a function call accepts it |
 | `x : Option(Array(A, 2)), s : A`, or a record over `A` | `.Some(SMALL), u8(1)`, `.{ a : SMALL }, u8(1)` | E0601 at the field, in v0.2.93 too |
+| `x : Array(A, 2), s : A`, or `s : Option(A)` | `BIG, v` with `BIG :: [3000000000, 1]` and `v : i64` | E1102 "does not fit in i32", in v0.2.97 too; `SMALL, v` is accepted and `A` is `i64` |
 | `x : A, s : A` | `FOUR, u8(1)` with `FOUR :: 4` | E0601: `A` became `i32`, in v0.2.93 too |
 | `x : Option(A)` alone | `.Some(i32(1))` | E0613; `.Some(i32(1)), i32(1)` at `x : Option(A), s : A` is accepted |
 

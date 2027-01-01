@@ -448,8 +448,8 @@ test("soundness: two arguments cannot bind one type parameter to two types", {
 // (`generic(N : usize)`, bound through `Array(T, N)`) is held to the same rule.
 _n_of :: (fn(generic(N : usize), a : Array(u8, N), b : Array(u8, N)) -> usize)(N);
 test("soundness: two arguments cannot bind one length parameter to two lengths", {
-  comptime_expect_error(_n_of([u8(1), u8(2)], [u8(3), u8(4), u8(5)]), "Incompatible types for generic parameter");
-  comptime_expect_error(_n_of([u8(3), u8(4), u8(5)], [u8(1), u8(2)]), "Incompatible types for generic parameter");
+  comptime_expect_error(_n_of([u8(1), u8(2)], [u8(3), u8(4), u8(5)]), "Cannot unify incompatible types");
+  comptime_expect_error(_n_of([u8(3), u8(4), u8(5)], [u8(1), u8(2)]), "Cannot unify incompatible types");
   assert(true, "rejected");
 });
 test("soundness canary: arguments that agree on a type parameter", {
@@ -1665,4 +1665,52 @@ impl(_WhichWrap(_NotClone), which : (fn(self : &Self) -> i32)(i32(2)));
 test("an impl whose where clause fails is not selected", {
   w := _WhichWrap(_NotClone)(v : _NotClone(n : i32(1)));
   assert(w.which() == i32(2), "the impl for this receiver");
+});
+// A bound over a number is judged at the number the receiver has
+// (issues/fixed/2026-12-30-a-where-bound-whose-trait-takes-a-number-is-not-judged-at-the-call.md).
+impl(generic(G : Type, N : usize), where(G <: _WhCap(N)), _WhBuf(G, N), _WhGo(go : (self -> (self.g.cap() + i32(1000)))));
+_WhWrap :: (fn(comptime(G) : Type, comptime(N) : usize) -> comptime(Type))(struct(g : G, a : Array(u8, N)));
+impl(generic(G : Type, N : usize), _WhWrap(G, N), _WhCap(N)(cap : (self -> (i32(N) + i32(70)))));
+impl(generic(T : Type), Rc(T), _WhCap(usize(5))(cap : (self -> i32(5))));
+test("soundness: a bound over a number is judged at the number", {
+  comptime_expect_error({
+    b := _WhBuf(_WhBoth, usize(2))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2)]);
+    b.go();
+  }, "has it only for `where(G <: _WhCap(N))`, which _WhBoth does not meet");
+  comptime_expect_error({
+    b := _WhBuf(_WhBoth, usize(2))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2)]);
+    _wh_go(&b);
+  }, "does not implement");
+  c := _WhBuf(_WhBoth, usize(3))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2), u8(3)]);
+  assert(_wh_go(&c) == i32(1003), "through a bound");
+  w := _WhBuf(_WhWrap(i32, usize(2)), usize(2))(g : _WhWrap(i32, usize(2))(g : i32(0), a : [u8(1), u8(2)]), a : [u8(1), u8(2)]);
+  assert(w.go() == i32(72), "a generic impl at its own number");
+  comptime_expect_error({
+    b := _WhBuf(_WhWrap(i32, usize(2)), usize(3))(g : _WhWrap(i32, usize(2))(g : i32(0), a : [u8(1), u8(2)]), a : [u8(1), u8(2), u8(3)]);
+    b.go();
+  }, "has it only for `where(G <: _WhCap(N))`");
+  r := _WhBuf(Rc(i32), usize(5))(g : Rc.new(i32(1)), a : [u8(1), u8(2), u8(3), u8(4), u8(5)]);
+  assert(r.go() == i32(5), "a generic impl at one number");
+});
+// A generic impl owes what its trait asks of `Self`, as a concrete one does
+// (issues/fixed/2026-12-23-a-generic-impl-is-not-checked-against-its-traits-bound-on-self.md).
+_SbA :: trait(sb_a : (fn(self : &Self) -> i32));
+_SbB :: trait(sb_b : (fn(self : &Self) -> i32), where(Self <: _SbA));
+_SbNone :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbSome :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbUnder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbOpen :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_SbSized :: (fn(comptime(N) : usize) -> comptime(Type))(struct(a : Array(u8, N)));
+impl(generic(T : Type), _SbSome(T), _SbB(sb_b : (self -> (self.sb_a() + i32(1)))));
+impl(generic(T : Type), _SbSome(T), _SbA(sb_a : (self -> i32(1))));
+impl(generic(T : Type), where(T <: _SbA), _SbUnder(T), _SbB(sb_b : (self -> self.sb_a())), _SbA(sb_a : (self -> (self.v.sb_a() + i32(10)))));
+impl(generic(T : Type), where(T <: _SbA), _SbOpen(T), _SbA(sb_a : (self -> i32(1))));
+test("soundness: a generic impl is judged against its trait's bound on Self", {
+  comptime_expect_error(impl(generic(T : Type), _SbNone(T), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  comptime_expect_error(impl(generic(N : usize), _SbSized(N), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  comptime_expect_error(impl(generic(T : Type), _SbOpen(T), _SbB(sb_b : (self -> i32(1)))), "the trait requires `Self <: _SbA`");
+  s := _SbSome(bool)(v : true);
+  assert(s.sb_b() == i32(2), "the impl that answers it stands below");
+  u := _SbUnder(_SbSome(bool))(v : _SbSome(bool)(v : true));
+  assert(u.sb_b() == i32(11), "both under one where");
 });
