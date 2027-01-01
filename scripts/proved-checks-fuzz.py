@@ -1259,7 +1259,7 @@ class Read:
         elif far == 'long':
             out.append(f'{head}) -> unit)({{ consume(m); (mut(y0) : u32) = v; ' + ' '.join(f'y0 = (y0.wrapping_mul(u32({2 * j + 3})) ^ u32({j}));' for j in range(60)) + f' consume(y0); {act}; }});')
         elif far == 'clause':
-            clause = {'signal': f'napped{n}()', 'wait': f'waited{n}(m, v, &mut f.*)'}.get(what, f'(({e} ^ m) >= u32(0))')
+            clause = {'signal': f'napped{n}()', 'wait': f'waited{n}(m, m, &mut f.*)'}.get(what, f'(({e} ^ m) >= u32(0))')
             if what == 'signal':
                 out.append(f'napped{n} :: (fn() -> bool)({{ nap(); true }});')
             elif what == 'wait':
