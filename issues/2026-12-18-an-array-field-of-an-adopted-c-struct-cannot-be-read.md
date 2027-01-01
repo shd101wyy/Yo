@@ -4,6 +4,7 @@
 
 - Filed: 2026-12-18 by the v0.2.92 header-checker census (VERDICTS-121 Q4, `plans/backlog/MOJO_ADOPTION_CANDIDATES.md` §5.5): raylib-yo adopts nine structs with 14 array fields, and every one of their checkers was refused.
 - Status: open. Reproduced on `yo 0.2.89` (a stage 1 of `integ/v0291` at `4674428bd1`) with this tree's `std`.
+- 2027-01-01: the LLVM backend, the default on Linux and macOS, reads and writes such a field. The C backend still fails as below.
 
 ## Reproducer
 

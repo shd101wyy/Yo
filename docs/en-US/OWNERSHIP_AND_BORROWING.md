@@ -13,6 +13,10 @@ This page is the user guide to those rules. Every complete example on it
 compiles and runs; every rejected example is marked with the error code the
 compiler reports. `yo explain <code>` prints the full text of a diagnostic.
 
+Read it in order the first time. Everything up to
+[Async and threads](#async-and-threads) is what ordinary code needs;
+[The finer rules](#the-finer-rules) and what follows it are for looking up.
+
 ## The model in one screen
 
 - **Every value has one owner.** A local, a field, an element or a parameter
@@ -59,17 +63,6 @@ export(main);
 
 ## Ownership and moves
 
-### Three kinds of type
-
-| Kind | Which types | `y := x` while `x` is used later |
-| --- | --- | --- |
-| **`Copy`** | integers, floats, `bool`, `char`, `unit`, `&T`, function pointers; a struct, enum or newtype with `derive(T, Copy, Clone)`; tuples, arrays and records whose parts are all `Copy` | a bitwise copy |
-| **explicit-copy** | implements `Clone` but not `Copy`: `String`, the collections, `Box(T)`, `Rc(T)` and `Arc(T)` handles, and types containing them | E0901; write `x.clone()` |
-| **move-only** | implements neither `Copy` nor `Clone`, or implements `Drop`: `Token` above, a file, a lock, a thread handle, and any type holding one | E0901; there is no copy |
-
-A type that is not `Copy` moves at its last use, whichever of the other two
-kinds it is. The only difference is whether `x.clone()` exists.
-
 ### Moves happen at the last use
 
 There is no move operator. A binding, a by-value argument, a store into a
@@ -86,6 +79,17 @@ The help names the repair that fits the type: `derive(T, Copy, Clone)` for
 plain data, `x.clone()` for an explicit-copy type, and `x : &T` in the callee
 when the callee only reads.
 
+### Three kinds of type
+
+| Kind | Which types | `y := x` while `x` is used later |
+| --- | --- | --- |
+| **`Copy`** | integers, floats, `bool`, `char`, `unit`, `&T`, function pointers; a struct, enum or newtype with `derive(T, Copy, Clone)`; tuples, arrays and records whose parts are all `Copy` | a bitwise copy |
+| **explicit-copy** | implements `Clone` but not `Copy`: `String`, the collections, `Box(T)`, `Rc(T)` and `Arc(T)` handles, and types containing them | E0901; write `x.clone()` |
+| **move-only** | implements neither `Copy` nor `Clone`, or implements `Drop`: `Token` above, a file, a lock, a thread handle, and any type holding one | E0901; there is no copy |
+
+A type that is not `Copy` moves at its last use, whichever of the other two
+kinds it is. The only difference is whether `x.clone()` exists.
+
 ### `Copy`
 
 A named type copies implicitly only if it implements `Copy`, and `Copy`
@@ -99,10 +103,23 @@ derive(Point, Copy, Clone);
 - `derive(T, Copy)` without `Clone` is E0602: the compiler never writes the
   `Clone` impl for you.
 - Every field must be `Copy`, and the type must not implement `Drop`.
-- Tuples, arrays and records are `Copy` exactly when all their parts are.
+- Tuples, arrays, records and closures have no declaration to annotate: each is
+  `Copy`, and `Clone`, exactly when all its parts are. A closure's parts are its
+  captures, and a `&mut` capture is neither.
+- A hand-written `Clone` impl on a `Copy` type is an error: the clone of a
+  `Copy` type is the bitwise copy.
 - `String`, the collections, `Box`, `Rc`, `Arc` and every `Drop` type are
   never `Copy`.
 - In generic code, `where(T <: Copy)` also gives `T <: Clone`.
+
+A generic type derives under a bound, so that `Pair(i32)` copies implicitly and
+`Pair(String)` is cloned:
+
+```yo
+Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, b : T));
+derive(generic(T : Type), where(T <: Clone), Pair(T), Clone);
+derive(generic(T : Type), where(T <: Copy), Pair(T), Copy);
+```
 
 Leaving `Copy` off plain data is a choice: a token that must stay unique, an
 index into a table, or a large array can stay move-only.
@@ -140,6 +157,14 @@ or holds such a value in a field, payload, tuple, array or capture.
 - A move-only type may still implement `Clone`; then `x.clone()` is its copy.
 - To share a resource, say so in the type: `Arc(Mutex(T))`, `Rc(RefCell(T))`.
 
+std's resources are such values: `File`, `TempDir`, `TempFile`, `Watcher`, the
+sockets and listeners, `TlsStream`, `HttpClient`, `Child` and its pipes, `Thread`
+and the locks of `std/sync`. Dropping one releases it: the descriptor is closed,
+the temporary file removed, the watch stopped, the thread detached. Their methods
+take `self : &Self`, so a function that only uses a file takes `&File`. A wrapper
+such as `BufReader(File).new(f)` takes `f` by value and owns it; `into_inner()`
+gives it back.
+
 ### No partial moves
 
 A field that is not `Copy` cannot be moved out of a value (E0901): the field
@@ -148,6 +173,9 @@ is part of its holder. Instead:
 - copy the field: `p.name.clone()`;
 - move the whole value apart: `{ name, age } := p`, or `match(p, { name, age } => …)`;
 - borrow it: `&p.name`, `{ name, age } := &p`, `match(&p.name, …)`.
+- swap something else in, with `std/mem`: `replace(&mut p.name, v)` stores `v`
+  and returns the old value, `take(&mut p.name)` leaves the type's `Default`, and
+  `swap(&mut a, &mut b)` exchanges two places.
 
 ### Mutable bindings
 
@@ -168,46 +196,6 @@ Writing through a reference is not writing the binding, so `a := &mut p.x;
 a.* = i32(10)` needs `mut(p)`, not `mut(a)`. Parameters take no `mut`: a
 body that writes one rebinds it, `mut(y) := x`.
 
-### Destructuring
-
-A destructuring takes its source the way a `match` takes its scrutinee:
-
-| Source | The names |
-| --- | --- |
-| `{ a, b } := p`, `p` an owned local, a by-value parameter or a temporary | own their fields: `p` is moved, and a later use of it is E0901 |
-| the same, `p` of a `Copy` type | copies of the fields; `p` stays usable |
-| `{ a, b } := &p`, `{ a, b } := &mut p` | borrow their fields, `a := &p.a` (`&mut`), read with `a.*` |
-| `{ a, b } := r`, `r` a reference | borrow through `r`, in its mode |
-
-A part no name binds (`_`, a field the pattern leaves out) is dropped at the
-binding of a moved value. A field (`{ a, b } := p.f`), an element or a
-dereference (`r.*`) is not destructured by value (no partial moves), and
-neither is a type with a `Drop` impl, whose destructor would be skipped: both
-are E0901. A `mut(b)` name of a moved value owns its field; a `mut(b)` name of
-a borrow is a reference binding that can be re-pointed. `&` lends a place, so
-`{ a, b } := &make()` is E0927: bind the value first (`t := make();`), then
-destructure `t` or `&t`.
-
-```yo
-{ String } :: import("std/string");
-{ assert } :: import("std/assert");
-Account :: struct(name : String, balance : i64);
-owner :: (fn(a : Account) -> String)({
-  { name, balance : _ } := a; // `a` is moved; `balance` drops here
-  name // owned: it moves out
-});
-main :: (fn() -> unit)({
-  mut(acc) := Account(name : String.from("ann"), balance : i64(7));
-  {
-    { balance } := &mut acc; // borrows `acc.balance`
-    balance.* = i64(9);
-  };
-  assert(acc.balance == i64(9), "written through the borrow");
-  assert(owner(acc) == String.from("ann"), "moved apart");
-});
-export(main);
-```
-
 ## Drops
 
 A value is dropped when its owner stops holding it. A drop frees a buffer,
@@ -226,6 +214,8 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Loops.** The ways out of a loop (each `break`, and the condition turning
   false) must agree: a value moved on some of them and not on others is
   E0907. Record what the loop found and move the value once, after the loop.
+- **Temporaries.** A value that no binding holds is dropped at the end of its
+  statement ([Temporaries](#temporaries)).
 
 ### `Drop`
 
@@ -266,100 +256,6 @@ export(main);
 - Unsafe code that owns a value through a raw pointer destroys it in place
   with `drop_in_place(p)`
   ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#destroying-a-value-in-place-drop_in_place)).
-
-### `TrivialDrop`
-
-`TrivialDrop` is a prelude marker for a value an arena's `reset` or `deinit`
-may forget without running a destructor — the bound an arena's `alloc` requires.
-It is derived from the type's structure (`!type_contains_rc_cell_or_move_only(T)`),
-never implemented by hand (`impl(T, TrivialDrop())` and `impl(T, !TrivialDrop)` are
-errors; `derive` does not generate it). Plain values, raw pointers and references
-are `TrivialDrop`; a `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum carrying
-one of those, or any type with a `Drop` impl is not. A closure type not yet
-known — a bare `Impl(...)` existential whose witness is unresolved — is not
-`TrivialDrop`: the answer is `false`, conservatively. A generic function states
-it with `where(T <: TrivialDrop)`, and a call binding `T` to an owning type is
-E0950.
-
-```yo
-arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
-main :: (fn() -> unit)({
-  _n := arena_alloc(i32(1)); // an i32 owns nothing
-});
-export(main);
-```
-
-### A `&mut` result through a shared receiver
-
-An arena hands out `&mut` references from a `&self` receiver, so that one
-allocation does not freeze the arena against the next. A `&mut(T, p)` result
-may name a `&` parameter `p` when `p`'s type holds an `UnsafeCell` in its own
-storage: the arena writes its chunks through the cell, and the method body
-promises, inside unsafe code, that each result is unaliased. The loan a result
-keeps on the arena stays shared, so two results and a read of the arena
-coexist, and a `reset` (a `&mut self` method), a move or a drop of the arena
-while a result is live is E0911.
-
-The callee may store any other argument where the result points, so the
-result also holds what those arguments hold, each in its own mode:
-`h := arena.alloc(H(r : s.as_str()))` keeps `s` frozen while `h` lives, a
-temporary argument is rejected (it ends with the statement), and a function
-that forwards `arena.alloc(…)` over one of its own locals is E0912. A
-reborrow of a `&mut` reference stored into a holder by `=`
-(`last = .Some(&a.*)`, for an arena result or any `a := &mut x`) keeps what
-`a` borrows, not `a`, so it pins `a`: from the store to the end of `a`'s
-block, `a` is not written, moved or lent `&mut` (after a stored `&mut`
-reborrow, not used at all). The method body promises, in its unsafe code,
-that the referent is unaliased, that it holds nothing but what the call's
-arguments carry, and that the arena does not read it after the call returns,
-except to run the destructor of an `Escapable` value.
-
-```yo ignore
-Slots :: struct(a : i32, b : i32);
-Bump :: struct(_s : UnsafeCell(Slots));
-impl(
-  Bump,
-  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
-    s := self._s.get();
-    unsafe(consume(s.*.a = v));
-    &mut s.*.a
-  })
-);
-// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); both live and written;
-// arena.reset() while p is live is E0911.
-```
-
-A `&mut(T, p)` result naming a `&` parameter whose type holds no `UnsafeCell`
-is E0951 at the definition: no call could bind it.
-
-### Temporaries
-
-A temporary is a value that no binding holds: what a call returns in the middle
-of an expression, or a value a statement makes and discards. **A temporary lives
-to the end of its statement, or as long as something borrows from it.**
-
-```yo
-refresh :: (fn(m : &Lock) -> unit)({
-  lock_it(m); // the guard is a temporary: the lock is released here
-  update(); // no longer under the lock
-});
-refresh_locked :: (fn(m : &Lock) -> unit)({
-  _guard := lock_it(m); // a binding holds the guard to the end of the block
-  update();
-});
-```
-
-- Several temporaries of one statement are dropped in the reverse order of their
-  creation.
-- What a `match` or a `for` borrows from its subject keeps the subject's
-  temporaries to the end of the `match` or the `for`. A subject that is only
-  copied from, and an `if`, `while` or `cond` condition, are dropped once they
-  have been read, a `while` condition's on each iteration.
-- A block's last expression is its last statement: its temporaries are dropped
-  once the block's value has been computed, before the block's locals, so a
-  temporary that borrows a local still sees it when it is dropped.
-- No borrow of a temporary outlives its statement (E0911): bind the temporary to
-  a local first.
 
 ## Functions and parameters
 
@@ -432,7 +328,8 @@ export(main);
   (`v : T`, `Impl(Tr)`). There `&x` is an argument of type `&X`, so it makes
   `T` `&X`: `id(&x)` lends `x`, and its result borrows `x` as long as it
   lives. When another argument already made `T` a value type, `&x` is E0914.
-- No marker is written for a method receiver, a temporary, a literal, a
+- No marker is needed for a method receiver (nor for the first argument of a call
+  through a generic type's bare name, `Rc.clone(h)`), a temporary, a literal, a
   closure literal, an operator operand, or a reference passed whole (`f(r)`
   with `r : &T`).
 - `&x` is only ever a reference. A raw pointer is `addr_of(x)`, in unsafe
@@ -450,36 +347,7 @@ A reference is a value of its own type, `&T`, not the `T` it points to.
 `n : &i32` is E0926; write `n.* + i32(1)`.
 
 Field access, method calls and indexing look through references by
-themselves: `r.x`, `r.len()` and `r(i)` need no `.*`. `&r` lends the
-reference itself (a `&&T`); nothing converts it back to a `&T`. The same holds
-for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
-`&&T`, and so is `&p.*` when `p` points at a `&T`. That is why a generic
-`get` returning `Option(&T)` gives an `Option(&&str)` at `T := &str`. The
-referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
-expected.
-A binding declared `&&T` is no `&T` either: passed to a `&T` parameter it is
-E0601, and `b.*` is what to pass. The same holds for `&mut`: with
-`mm : &mut &mut T`, lend `&mut mm.*.*`.
-
-A `&&T` borrows the place that holds the reference, and also what that
-reference borrows. So with `r : &Foo`, a holder of `&r` freezes `r`: re-pointing
-or moving `r` while the holder lives is E0911, and so is keeping the holder
-past `r`'s scope. Returning it from `r`'s function is E0912, a parameter
-`r : &(Foo, p)` included, because the parameter's own slot ends with the call.
-Reading through, `x.*` with `x : &&Foo`, gives the inner reference back, which
-borrows only what it did before.
-
-`r.clone()` on an `r : &T` is `T`'s `clone` and returns a `T`: the reference is
-the method's `&Self` argument. It is `r.*.clone()` written short. A reference
-itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
-is E0610.
-
-In a generic body, a receiver whose type is a type parameter `T` calls `T`'s
-own method, at `T = &Foo` too: with `v : T` and `T <: Show`, `v.show()` runs
-`impl(&Foo, Show(...))`, never `Foo`'s. The receiver is lent the same way for
-every `T`: a binding, a field `x.v`, a tuple element `t.0` and an element
-`xs(i)` lend their own storage, and a call result lends a temporary that lives
-until the end of the statement.
+themselves: `r.x`, `r.len()` and `r(i)` need no `.*`.
 
 ### Operators
 
@@ -497,7 +365,7 @@ at one of the function's own reference parameters
 ([origins](#returning-and-storing-references-origins)).
 
 ```yo ignore
-get :: (fn() -> i32)({
+get :: (fn() -> &i32)({
   x := i32(1);
   y := &x;
   return(y); // error[E0912]: Cannot return the local borrow `y`
@@ -528,34 +396,10 @@ export(main);
 ```
 
 `&T` is `Copy`: `a := r; b := r;` gives two references to the same place.
-`&mut T` is not `Copy`, so there is never more than one usable `&mut` to a
-place. Binding a `&mut T` to a new name moves it: after `a := m` (or
-`(a : &mut T) = m`), `a` holds `m`'s borrow until `a`'s last use, and a later
-use of `m` is E0901. A tuple element, a generic `T` argument and a return
-move it too, and so does `a = m` on a reference binding `a`, which re-points
-`a` to the place `m` borrows. A `&mut` binding that a block, `cond` or
-`match` arm yields moves the same way, whether the result is bound with `:=`
-or discarded (`{ m };`); a bare `m;` statement moves nothing. To keep `m`,
-reborrow it: `a := &mut m.*` borrows the place for `a`'s life, and `m` is
-usable again after `a`'s last use. A `&T` field is copied: `a := s.r` binds
-the reference the field holds, as `(a : &T) = s.r` does. A `&mut T` field is part of its holder, so `a := s.r` is E0901; its
-reborrow is `a := &mut s.r.*`, which freezes `s.r` and what it refers to while
-`a` lives. Passing a `&mut T` binding to a `&mut T` parameter reborrows it for
-the call and leaves the binding usable afterwards. A reborrow stored into a
-parameter's storage outlives the call: in `a.* = .Some(&mut b.*)`, with
-`a : &mut(Option(&mut(T, p)), q)` and `b : &mut(T, p)`, `b` is reborrowed for
-`p`, so the rest of the body does not use `b` (E0911); a stored `&` reborrow
-(`.Some(&b.*)`) freezes `b` instead: no write, move or `&mut` lend. A field
-store (`a.r = …`) and a store through a cell's `&` path
-(`a.next.set(.Some(&mut b.*))`) are the same store.
-
-A reborrow through a reference to a `&mut T` lives no longer than the outer
-borrow, whatever the inner origin is: `&mut x.*.*` and `&x.*.*` with
-`x : &mut &mut(T, q)`, `&mut self.m.*` and `&mut self.m.f` with
-`self : &mut Self` and a field `m : &mut(T, q)` are for `x` or `self`, not for
-`q`. A result `-> &mut(T, q)` built from one is E0923; write `-> &mut(T, x)`.
-A shared inner reference is copied out instead, so through `x : &mut &(T, q)`
-both `x.*` and `&x.*.*` keep `q`.
+`&mut T` is not: binding it to another name moves it, so there is never more than
+one usable `&mut` to a place. To use `m` again later, **reborrow** it:
+`a := &mut m.*` borrows the place while `a` lives. Passing `m` to a `&mut T`
+parameter reborrows it for the call, and `m` stays usable.
 
 ```yo
 main :: (fn() -> unit)({
@@ -569,6 +413,8 @@ main :: (fn() -> unit)({
 });
 export(main);
 ```
+
+The other cases are in [Moving and reborrowing a `&mut`](#moving-and-reborrowing-a-mut).
 
 ### A borrow lives until its last use
 
@@ -594,12 +440,11 @@ then. A few more rules decide liveness:
 
 - A use in one arm of an `if`, `cond` or `match` does not freeze the place in
   the others, in whichever order the arms are written.
-- A whole assignment to a binding ends the borrows it held: after `r = &b`
-  nothing holds the place `r` pointed at before, and after `h = .Some(&b)`
-  nothing holds what `h` was made with.
-- A loop that uses a reference keeps it live for the whole loop, because the
-  next iteration uses it again, unless each iteration assigns it before that
-  use.
+- An assignment adds a borrow and ends none: after `r = &b` or
+  `h = .Some(&b)`, the place that `r` or `h` borrowed before stays frozen too,
+  until the last use of `r` or `h`.
+- A loop that uses a reference made before it keeps it live for the whole loop,
+  because the next iteration uses it again.
 - A value the loop body takes from a holder before it stores into that holder
   (`n := last;` at the top, `last = .Some(s.as_str())` at the bottom) holds,
   from the second iteration on, what the store put there: writing `s` while
@@ -652,453 +497,52 @@ from the moment that argument is evaluated until the call returns. So:
   (`f(&mut p.a, &p.b)`). Copy one side first:
   `t := s.clone(); s.push_str(t.as_str())`.
 
-### Re-pointing: the cursor walk
+## Taking values apart
 
-A local reference can be moved to another place with `cur = &place` or
-`cur = &mut place`, so code can walk a linked structure without copying a
-node. The left side decides what `=` stores: `cur = e` stores a reference
-into `cur`, and `cur.* = v` stores a value into what `cur` refers to. So
-`cur = &mut n.next` re-points `cur`, while `cur.* = v` writes through it.
+Destructuring and `match` take their source as a call takes an argument: a bare
+value is consumed, `&x` and `&mut x` borrow it.
 
-The right side of a re-point is any reference expression: a lend
-(`cur = &place`), a reference binding (`cur = other`), a call that returns a
-reference (`cur = pick(&a, &b)`), a `cond`, `match` or block whose every
-result is one of those (`cur = cond(c => &a, true => &b)`), and any other
-expression of reference type: a local that holds a reference
-(`t := ident(&a); cur = t`), a generic call's result (`cur = ident(&a)`) or a
-reference field (`cur = h.r`). A value on the right is E0926: `r.* = v` is
-the write through. A re-point checks as binding
-the right side to a fresh local and re-pointing to that local:
-`r = pick(&a, &b)` is accepted or rejected exactly as
-`s := pick(&a, &b); r = s;` is.
+### Destructuring
 
-```yo
-{ assert } :: import("std/assert");
+A destructuring takes its source the way a `match` takes its scrutinee:
 
-Node :: struct(value : i32, next : Option(Box(Self)));
-List :: struct(head : Option(Box(Node)));
+| Source | The names |
+| --- | --- |
+| `{ a, b } := p`, `p` an owned local, a by-value parameter or a temporary | own their fields: `p` is moved, and a later use of it is E0901 |
+| the same, `p` of a `Copy` type | copies of the fields; `p` stays usable |
+| `{ a, b } := &p`, `{ a, b } := &mut p` | borrow their fields, `a := &p.a` (`&mut`), read with `a.*` |
+| `{ a, b } := r`, `r` a reference | borrow through `r`, in its mode |
 
-append :: (fn(list : &mut List, v : i32) -> unit)({
-  cur := &mut list.head;
-  while(cur.is_some(), {
-    match(
-      cur,
-      .Some(n) => {
-        cur = &mut n.*.*.next; // re-point to the next slot
-      },
-      .None => ()
-    );
-  });
-  cur.* = .Some(Box.new(Node(value : v, next : .None))); // writes the tail slot
-});
-
-sum :: (fn(list : &List) -> i32)({
-  (mut(total) : i32) = i32(0);
-  cur := &list.head;
-  while(cur.is_some(), {
-    match(
-      cur,
-      .Some(n) => {
-        total = (total + n.*.*.value);
-        cur = &n.*.*.next;
-      },
-      .None => ()
-    );
-  });
-  total
-});
-
-main :: (fn() -> unit)({
-  mut(list) := List(head : .None);
-  append(&mut list, i32(1));
-  append(&mut list, i32(2));
-  append(&mut list, i32(3));
-  assert(sum(&list) == i32(6), "three nodes");
-});
-export(main);
-```
-
-- `match(cur, …)` matches through the reference: `n` is a reference into
-  `cur`'s referent. While a binding of a `&mut` match is live, the matched
-  reference is reached only through that binding; `cur = &mut n.next` is the
-  one statement that may name `cur`, because it re-points the binding and
-  does not touch what it points at. A write, read or call through `cur` (or
-  a write to the place it borrows, `list.head`) while `n` is still used
-  later is E0911.
-- After the re-point, `cur` holds a place inside `n`, so a use of `n` is
-  E0911 while `cur` is still used later.
-- The declared place stays frozen for the whole walk: `list.head = .None`
-  mid-walk is E0911.
-- A re-point to an unrelated place (`cur = &mut other.head`) is a new loan,
-  checked as a declaration is: `other` needs `mut` for `&mut`, and `cur` may
-  not be used after `other`'s scope ends.
-- A re-point ends `cur`'s borrow of its old target, so a cursor may step
-  through a call that takes it: `cur = step(cur)`. A borrow made through the
-  old target (`v := &mut cur.value`) stays valid after `cur = &mut other`; the
-  call `step(cur)` uses `cur`, so it is E0911 while `v` is live.
-- An `Rc` payload is read-only, so a `&mut` walk needs `Box` cells; a `&`
-  walk works over `Option(Rc(Node))` as well.
-
-### Module-level places
-
-A module-level binding has no owner frame, and any function can name it.
-A module-level binding declared without `mut` is immutable, so it may be lent
-to any call. A `mut(G)` binding is reachable by every function a callee
-calls, so lending it, or a place under it, to a call is E0916; copy it into a
-local, lend the local and write it back. A local reference to a `mut(G)` place
-may not be live across a call or an `await`. A reference through an `Rc` or an
-`Arc` may: it freezes the handle, and a payload that has two handles is written
-by neither.
-
-A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
-is an object that lives for the whole program, so the reference can be returned
-or stored anywhere. `f(&mut C)` is E0917.
-
-## Returning and storing references: origins
-
-An **origin** is the set of places a reference may point into. Every
-reference type carries one: `&(T, p)` and `&mut(T, p)` spell it, and most
-signatures leave it out (elide it) and let the compiler fill it in. Origins
-are what let a reference leave the expression that made it: be returned,
-stored in a struct, kept in a tuple or an `Option`, and still be checked.
-
-### A function that returns a reference
-
-A function may return a reference rooted at one of its own reference
-parameters. The caller's argument stays frozen until the result's last use.
+A part no name binds (`_`, a field the pattern leaves out) is dropped at the
+binding of a moved value. A field (`{ a, b } := p.f`), an element or a
+dereference (`r.*`) is not destructured by value (no partial moves), and
+neither is a type with a `Drop` impl, whose destructor would be skipped: both
+are E0901. A `mut(b)` name of a moved value owns its field; a `mut(b)` name of
+a borrow is a reference binding that can be re-pointed. `&` lends a place, so
+`{ a, b } := &make()` is E0927: bind the value first (`t := make();`), then
+destructure `t` or `&t`.
 
 ```yo
+{ String } :: import("std/string");
 { assert } :: import("std/assert");
-
-Grid :: struct(a : i32, b : i32);
-
-first :: (fn(g : &Grid) -> &i32)(&g.a);
-first_mut :: (fn(g : &mut Grid) -> &mut i32)(&mut g.a);
-
-main :: (fn() -> unit)({
-  mut(g) := Grid(a : i32(1), b : i32(2));
-  r := first_mut(&mut g); // g is frozen while r lives
-  r.* = i32(10); // writes g.a
-  v := first(&g).*;
-  assert(v == i32(10), "written through the projection");
+Account :: struct(name : String, balance : i64);
+owner :: (fn(a : Account) -> String)({
+  { name, balance : _ } := a; // `a` is moved; `balance` drops here
+  name // owned: it moves out
 });
-export(main);
-```
-
-When the result's origin is elided, it is every reference parameter, so the
-caller freezes all of them. A signature names a narrower origin by writing a
-parameter's name: `-> &(i32, s)` borrows from `s` only, and the call leaves the
-other arguments free.
-
-A function value that stands where a function type is expected may name a
-narrower result origin than that type, never a wider one (E0923). The arms of a
-`cond` or a `match` and the elements of an array literal take the type of the
-first one, so the others must fit it: to join functions that borrow from
-different parameters, write a type that covers both.
-
-```yo
-{ assert } :: import("std/assert");
-
-Pair :: struct(a : i32, b : i32);
-
-// The result borrows from `s` only.
-pick :: (fn(s : &Pair, t : &Pair) -> &(i32, s))(cond((t.a > i32(0)) => &s.a, true => &s.b));
-
 main :: (fn() -> unit)({
-  p := Pair(a : i32(1), b : i32(2));
-  mut(q) := Pair(a : i32(3), b : i32(4));
-  r := pick(&p, &q);
-  q.a = i32(0); // accepted: the result's origin is p, not q
-  assert(r.* == i32(1), "r points at p.a");
-});
-export(main);
-```
-
-- The body is checked against the declared origin: yielding `&t.a` from
-  `pick` is E0923.
-- A call is checked from the signature alone, never from the callee's body.
-- With the elided origin (`-> &i32`) the same `q.a = i32(0)` is E0911, because
-  the result might point into `q`.
-- A function that takes and returns references of unrelated parameters
-  declares an origin parameter, `generic(p : Origin)`, and uses it in both
-  positions: `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`.
-
-In a tuple, array or record literal, the literal's declared type says whether
-such a call is the reference or a copy. The same holds for an argument whose
-by-value parameter is a type parameter, `v : T`: a type argument, an earlier
-argument or the expected type says it. Where nothing does, a bare call is E0926,
-and the program writes which one it means:
-
-```yo
-{ assert } :: import("std/assert");
-
-at :: (fn(a : &i32) -> &i32)(a);
-
-main :: (fn() -> unit)({
-  mut(n) := i32(5);
-  copied := (at(&n).*, i32(1)); // Tuple(i32, i32): borrows nothing
-  n = i32(6);
-  (held : Tuple(&i32, i32)) = (at(&n), i32(1)); // n is frozen while held lives
-  r := at(&n);
-  also_held := (r, i32(1));
-  boxed := Box.new(at(&n).*); // Box(i32); Box.new(r) is Box(&i32)
-  assert((copied.0 == i32(5)) && (held.0.* == also_held.0.*), "the copy kept its value");
-  assert(boxed.* == i32(6), "a copy of n");
-});
-export(main);
-```
-
-For a referent that is not `Copy`, the copy is `f(&s).clone()`.
-
-Indexing is the same mechanism: `xs(i)` calls `Index.index(self : &Self, i)
--> &Output` for a read and `IndexMut.index_mut` for a write
-([TRAITS.md](./TRAITS.md#projections)). `r := xs.index(i)` binds the
-element reference; `xs` is frozen until `r`'s last use. `xs.get_mut(i)`,
-`xs.first_mut()` and `xs.last_mut()` (also on `Deque`, `HashMap`, `BTreeMap`
-and `OrderedMap`) lend one element as `Option(&mut T)`, the checked form of a
-write through an index.
-
-### Types that hold references
-
-A struct or enum that holds a reference declares an origin parameter and
-names it in the field's type. A value of it borrows that origin until the
-value's last use.
-
-```yo
-{ assert } :: import("std/assert");
-{ ArrayList } :: import("std/collections/array-list");
-
-// A window into a list: the type carries the origin of the list it borrows.
-View :: (fn(comptime(p) : Origin) -> comptime(Type))(
-  struct(xs : &(ArrayList(i32), p), lo : usize, hi : usize)
-);
-
-total :: (fn(generic(p : Origin), v : View(p)) -> i32)({
-  (mut(sum) : i32) = i32(0);
-  (mut(i) : usize) = v.lo;
-  while(i < v.hi, {
-    sum = (sum + v.xs(i));
-    i = (i + usize(1));
-  });
-  sum
-});
-
-main :: (fn() -> unit)({
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.push(i32(2));
-  xs.push(i32(3));
-  v := View(xs)(xs : &xs, lo : usize(1), hi : usize(3)); // lends xs until v's last use
-  assert(total(v) == i32(5), "the window sums 2 + 3");
-  xs.push(i32(4)); // v is dead: xs is free again
-});
-export(main);
-```
-
-- `View(xs)` fills the origin parameter with the place `xs`.
-- A `xs.push(...)` while `v` is still used later is E0911.
-- A value holding a `&mut` component is move-only.
-- Tuples and `Option` hold references without a declaration:
-  `t := (&x, &y)` and `Option(&i32).Some(&x)` borrow `x` (and `y`) for as long
-  as they live.
-- A reference field is read through `.*`: `h.r.*` reads the referent, and
-  `h.r.* = v` writes it through a `&mut` field. `h.r = &y` re-points the
-  field, checked as a write of the whole holder (`y` must outlive `h`).
-  `&h.r` and `&mut h.r` lend the field itself, a `&&T` and a `&mut &T`;
-  `&h.r.*` lends the referent. `h.r = v` with a value `v` is E0926.
-- A type may never name its own fields as an origin (E0924): a value cannot
-  contain a reference into itself, so moving a value never leaves a reference
-  dangling and no pinning is needed. Store an index or an offset instead.
-
-### What an impl may lend
-
-A trait's associated types and type arguments belong to the impl, not to one
-call of a member. A reference written there names an origin of the impl's
-header: an origin parameter, an origin inside a type parameter, or `static`.
-
-```yo
-{ assert } :: import("std/assert");
-
-// Yields what it borrows: the item names `p`, never the iterator itself.
-Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
-impl(
-  generic(p : Origin),
-  Slots(p),
-  Iterator(
-    Item : &(i32, p),
-    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(
-        self.done => .None,
-        true => {
-          self.done = true;
-          .Some(self.first)
-        }
-      )
-    )
-  )
-);
-
-main :: (fn() -> unit)({
-  x := i32(5);
-  mut(it) := Slots(x)(first : &x, done : false);
-  r := it.next().unwrap_or(&x);
-  assert(it.next().is_none(), "one item");
-  assert(r.* == i32(5), "r borrows x, not it");
-});
-export(main);
-```
-
-- A member's result may hold only the origins the trait's member names once the
-  impl's associated types and trait arguments are read into it. With
-  `Item : &(i32, static)` above, or a `next` that returns a borrow of a field
-  of `self`, the member is E0923. The order of the entries does not matter.
-- An elided reference in an associated type (`Item : &i32`) stands for the
-  origins `Self` and the trait arguments carry, and for `static` when they
-  carry none. An elided reference in a trait argument (`Tr(&i32)`) is an origin
-  of its own, which no result of the member can borrow from.
-- A bound on an associated type holds over its origins too, both where a trait
-  writes it (`where(Self.Items <: Iterator(Item :: Self.Item))`, checked at each
-  impl) and where a call's `where` does: `where(C <: Iterator(Item :: &(i32,
-  static)))` refuses a `C` whose items borrow a local (E0923). An item that
-  lives longer than the bound asks for is accepted when the bound's trait only
-  hands it out, as `Iterator` does; when a member takes it in, the origins are
-  the same.
-- A member that lends its receiver's own storage needs a trait whose member
-  writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
-  does. Otherwise return a value.
-- A member that returns `Self` needs every origin of `Self` named in the header.
-  For `H :: struct(r : &i32)`, `impl(H, Dup(dup : (fn(self : &Self) -> Self)(…)))`
-  is E0923: a caller through the trait reads the result as one that borrows
-  nothing of the call. Declare the origin, `H(p)`, and write
-  `impl(generic(p : Origin), H(p), Dup(…))`. A `derive`, an inherent member, and
-  a member with nothing to lend (`fn(self : Self) -> Self`) are accepted.
-
-### Where a reference may not go
-
-Some positions accept no reference, and a value that holds one there is
-rejected:
-
-- an element of a collection other than `ArrayList`, or the payload of a
-  counted handle: `HashMap(K, &T)`, `Deque(&T)` and an `Rc`/`Arc` payload are
-  E0909;
-- the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
-  with `v` holding a reference is E0909 (lend it instead, `dyn(&v)`);
-- a module-level binding and an `extern` signature (E0909);
-- a value moved to another thread: a reference is never `Send`, so a
-  `Thread.spawn` closure that captures one is E0909.
-
-An `ArrayList(T)` carries its element's origins, as a struct field would:
-`ArrayList(&str)` holds the places its elements point into, so
-`s.split(",").collect(ArrayList(&str))` is a list of views that borrows `s` —
-a write to `s` while the list is used later is E0911, and returning it over a
-local `s` is E0912. It is indexed, walked (`for(&parts, p => …)`, each `p` a
-`&&str`) and lent (`parts : &ArrayList(&str)`) like any list. The other
-collections stay E0909 until each opens.
-
-The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
-a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`
-does (a write to `x` while the box is used later is E0911, returning it over
-a local is E0912), and `b.*` is a field step, so `&mut Box(&(T, o))` fixes `o`
-as `&mut &(T, o)` does (E0923). A box over a generator that borrows is how a
-recursive generator walks its recursion ([GENERATORS.md](./GENERATORS.md)).
-
-A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
-`RefCell`, a lock, or a type of your own) is invariant, as one under a `&mut`
-pointee is. A `&` lend of the cell fixes the origin its type spells, so a
-store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
-the cell's owner hold every place a store joins, so a use after one of them
-died is E0911; a returned cell must spell the origin it holds (E0923). A
-`&mut` in a cell's payload is a borrow like any other: a reborrow stored there
-keeps its source borrowed, as any stored reborrow does:
-
-```yo ignore
-{ Cell } :: import("std/sync/cell");
-_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
-main :: (fn() -> unit)({
-  x := Box.new(i32(1));
-  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  mut(acc) := Account(name : String.from("ann"), balance : i64(7));
   {
-    y := Box.new(i32(2));
-    _put(&c, &y.*); // E0923: `r` is fixed to `x` by `&c`, and `&y.*` is outside it
+    { balance } := &mut acc; // borrows `acc.balance`
+    balance.* = i64(9);
   };
-  _ := c.get();
-});
-```
-
-A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
-and borrows nothing, so a struct holding one is not a holder and may live in
-an `Rc`. The origin of a nominal is the origins of its type arguments —
-`HashMap(K, &T)` stays E0909 above, and `ArrayList(&T)` and `Box(&T)` carry
-`T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-what-goes-inside)).
-
-## Element access and iteration
-
-`xs(i)` is a place: it reads an element in read position and writes it on the
-left of `=`, with no copy of the container.
-
-```yo
-{ assert } :: import("std/assert");
-{ ArrayList } :: import("std/collections/array-list");
-
-main :: (fn() -> unit)({
-  mut(xs) := ArrayList(usize).new();
-  xs.push(usize(10));
-  xs(usize(0)) = usize(99); // writes the element in place
-  v := xs(usize(0)); // a Copy element: copied out
-  xs.push(xs.len()); // the argument reads xs before push lends it
-  assert((v == usize(99)) && (xs(usize(1)) == usize(1)), "in place");
+  assert(acc.balance == i64(9), "written through the borrow");
+  assert(owner(acc) == String.from("ann"), "moved apart");
 });
 export(main);
 ```
 
-- A `Copy` element is copied out by `xs(i)`. `xs.get(i)` lends it as
-  `Option(&T)` and returns `.None` out of bounds; `.copied()` or `.cloned()`
-  turns the lend into an owned `Option(T)`. An element that is not `Copy` is
-  cloned with `xs.get(i).cloned()`, borrowed with `r := xs.index(i)`, or
-  written in place with `r := xs.index_mut(i)` (or `xs(i).f = v`).
-- `&xs(i)` is not a place you can bind (E0927); borrow an element with
-  `xs.index(i)` or through the borrowed `for` below. As the result of a
-  block or an arm, `&xs(i)` and `&mut xs(i)` lend the element:
-  `into := if(c, &mut xs(i), &mut rest)`.
-
-### Iteration
-
-- `for(&xs, x => …)` borrows `xs` and binds each element as a `&` reference.
-  The body may read `xs` but not write it.
-- `for(&mut xs, x => …)` borrows `xs` exclusively; `x` is a `&mut` reference
-  into the element, so `x.* = …` writes it in place. The body cannot name `xs`
-  at all (E0911): `xs.push(v)`, `xs.len()` and a nested loop over `xs` are
-  rejected while the loop holds it.
-- A plain `for(xs, x => …)` takes `xs` by value and consumes it.
-
-```yo
-{ assert } :: import("std/assert");
-{ ArrayList } :: import("std/collections/array-list");
-
-main :: (fn() -> unit)({
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.push(i32(2));
-  for(&mut xs, x => {
-    x.* = (x.* * i32(2)); // doubles each element in place
-  });
-  (mut(total) : i32) = i32(0);
-  for(&xs, x => {
-    total = (total + x.*);
-  });
-  assert(total == i32(6), "2 + 4");
-});
-export(main);
-```
-
-To grow or read a collection while walking it, walk its positions instead:
-`for(xs.indices(), i => …)` with `xs(i)`. Maps take `for(&m, (k, v) => …)`
-and `for(&mut m, (k, v) => …)`; the key is read-only in both. `HashSet`,
-`BTreeSet` and `PriorityQueue` have only the read walk, because writing an element in place
-would break their order. A collection held in an `Rc` is walked through the
-handle's payload, `for(&h.*, x => …)`.
-
-## Pattern matching
+### Pattern matching
 
 A `match` takes its scrutinee the way a parameter takes its argument:
 
@@ -1144,6 +588,163 @@ export(main);
   reference matched bare) binds as a `&` reference to its referent: writing
   through it, or storing it in a `&mut` slot, is E0908. A borrowing
   destructuring through a `&` source binds a `&mut` field the same way.
+
+## Element access and iteration
+
+`xs(i)` is a place: it reads an element in read position and writes it on the
+left of `=`, with no copy of the container.
+
+```yo
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(10));
+  xs(usize(0)) = usize(99); // writes the element in place
+  v := xs(usize(0)); // a Copy element: copied out
+  xs.push(xs.len()); // the argument reads xs before push lends it
+  assert((v == usize(99)) && (xs(usize(1)) == usize(1)), "in place");
+});
+export(main);
+```
+
+- A `Copy` element is copied out by `xs(i)`. `xs.get(i)` lends it as
+  `Option(&T)` and returns `.None` out of bounds; `.copied()` or `.cloned()`
+  turns the lend into an owned `Option(T)`. An element that is not `Copy` is
+  cloned with `xs.get(i).cloned()`, borrowed with `r := xs.index(i)`, or
+  written in place with `r := xs.index_mut(i)` (or `xs(i).f = v`).
+- `xs.get_mut(i)`, `xs.first_mut()` and `xs.last_mut()` lend one element as
+  `Option(&mut T)`, the checked form of a write through an index. `Deque` has
+  `get_mut`, `front_mut` and `back_mut`, and the maps have `get_mut(&key)`.
+- To take an element out, use a method that leaves the collection whole:
+  `xs.pop()`, `xs.remove(i)`, `xs.take(i)` (leaves `T`'s default) or
+  `replace(&mut xs(i), v)` from `std/mem`.
+- `&xs(i)` is not a place you can bind (E0927); borrow an element with
+  `xs.index(i)` or through the borrowed `for` below. As the result of a
+  block or an arm, `&xs(i)` and `&mut xs(i)` lend the element:
+  `into := if(c, &mut xs(i), &mut rest)`.
+
+### Iteration
+
+- `for(&xs, x => …)` borrows `xs` and binds each element as a `&` reference.
+  The body may read `xs` but not write it.
+- `for(&mut xs, x => …)` borrows `xs` exclusively; `x` is a `&mut` reference
+  into the element, so `x.* = …` writes it in place. The body cannot name `xs`
+  at all (E0911): `xs.push(v)`, `xs.len()` and a nested loop over `xs` are
+  rejected while the loop holds it.
+- A plain `for(xs, x => …)` takes `xs` by value and consumes it.
+
+```yo
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  for(&mut xs, x => {
+    x.* = (x.* * i32(2)); // doubles each element in place
+  });
+  (mut(total) : i32) = i32(0);
+  for(&xs, x => {
+    total = (total + x.*);
+  });
+  assert(total == i32(6), "2 + 4");
+});
+export(main);
+```
+
+To grow or read a collection while walking it, walk its positions instead:
+`for(xs.indices(), i => …)` with `xs(i)`. Maps take `for(&m, (k, v) => …)`
+and `for(&mut m, (k, v) => …)`; the key is read-only in both. `HashSet`,
+`BTreeSet` and `PriorityQueue` have only the read walk, because writing an element in place
+would break their order. A collection held in an `Rc` is walked through the
+handle's payload, `for(&h.*, x => …)`.
+
+## Heap and sharing
+
+| Type | Meaning | A copy | Threads |
+| --- | --- | --- | --- |
+| `Box(T)` | a uniquely owned heap cell; for recursion and stable addresses | `b.clone()`, a deep copy | as `T` |
+| `Rc(T)` | shared on one thread, counted | `Rc.clone(&r)`: a second handle to the same cell | never `Send` |
+| `Arc(T)` | shared across threads, atomically counted | `Arc.clone(&a)` | `Send` and `Sync` when `T` is both |
+| `Weak(T)`, `ArcWeak(T)` | a handle that does not keep the payload alive | `Weak.clone(&w)` | as its strong handle |
+
+`Box.new(v)`, `Rc.new(v)` and `Arc.new(v)` move `v` into a new cell; an
+`alloc : .Some(a)` argument places the cell in allocator `a`
+([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)).
+
+### `Box`
+
+```yo
+{ assert } :: import("std/assert");
+
+Tree :: enum(Leaf(v : i32), Node(l : Box(Self), r : Box(Self)));
+
+sum :: (fn(t : &Tree) -> i32)(
+  match(
+    t,
+    .Leaf(v) => v.*,
+    .Node(l, r) => (sum(&l.*.*) + sum(&r.*.*)) // l.* is the Box, l.*.* its payload
+  )
+);
+
+main :: (fn() -> unit)({
+  t := Tree.Node(Box.new(Tree.Leaf(i32(1))), Box.new(Tree.Leaf(i32(2))));
+  assert(sum(&t) == i32(3), "1 + 2");
+});
+export(main);
+```
+
+A `Box` is part of its owner's value: writing through it is a plain write,
+and dropping the owner frees it.
+
+- **Access.** `b.*` is the payload: `b.* = v` replaces it, `b.*.field` and
+  `b.*.method()` reach its members. A pattern looks through a box with `Box(p)`.
+- **Copies.** A `Box` is never `Copy`. `b.clone()` is a new cell with a clone of
+  the payload, in the allocator `b` lives in; it needs `T <: Clone`, so a box of
+  a move-only value is move-only.
+- **Moving the payload out.** `b.into_inner()` consumes the box, frees the cell
+  and returns the payload.
+- **Traits.** `==`, the order, the hash and the text of a box are its payload's.
+- **Size.** A `Box` and an `Option(Box(T))` are one pointer, and the cell is the
+  payload alone. A box of an unsized payload (`Box(Dyn(Trait))`, `Box([T])`) is
+  two words.
+
+### Sharing: `Rc`, `Arc`, `RefCell`, `Mutex`
+
+A second handle to an `Rc` or an `Arc` is spelled, `Rc.clone(&h)`, and the value is
+dropped with its last handle. Other handles may read the payload, so it is
+read-only through each of them: `h.*.n = v` is E0919. To write a shared value, put
+it in a cell that guards its accesses:
+
+```yo
+{ assert } :: import("std/assert");
+{ RefCell } :: import("std/sync/refcell");
+
+main :: (fn() -> unit)({
+  count := Rc.new(RefCell(i32).new(i32(0)));
+  other := Rc.clone(&count); // a second handle to the same cell
+  other.*.with_mut(v => {
+    v.* = (v.* + i32(1)); // checked at run time: no other access is running
+  });
+  assert(count.*.with(v => v.*) == i32(1), "both handles see the write");
+});
+export(main);
+```
+
+A member of the payload is reached through `.*`: `h.*.len()`. `h.len()` is E0623,
+because `.` alone reads only the handle's own members.
+
+- [SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md): when to share, `Rc`, `RefCell`,
+  `Cell`, and the ways to write an `Rc` that has one handle.
+- [ARC.md](./ARC.md) and [THREAD_SAFETY.md](./THREAD_SAFETY.md): sharing between
+  threads, `Arc(Mutex(T))`, the atomics.
+- [WEAK.md](./WEAK.md): a handle that does not own, for a parent pointer. A cycle
+  of `Rc` handles without one is never freed.
+- [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md): `Box(Dyn(Trait))` owns a value of an
+  erased type, `Rc(Dyn(Trait))` shares one, and `&Dyn(Trait)` borrows one.
 
 ## Closures
 
@@ -1251,129 +852,195 @@ export(main);
   `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds
   the loan (the slot rejects it only with `Escapable` or `Send`).
 
-## Heap and sharing
+## Returning and storing references: origins
 
-| Type | Meaning | A copy | Threads |
-| --- | --- | --- | --- |
-| `Box(T)` | a uniquely owned heap cell; for recursion and stable addresses | `Box.clone(&b)`, a deep copy | as `T` |
-| `Rc(T)` | shared on one thread, counted | `Rc.clone(&r)`: a second handle to the same cell | never `Send` |
-| `Arc(T)` | shared across threads, atomically counted | `Arc.clone(&a)` | `Send` and `Sync` when `T` is both |
-| `Weak(T)`, `ArcWeak(T)` | a handle that does not keep the payload alive | `Weak.clone(&w)` | as its strong handle |
+An **origin** is the set of places a reference may point into. Every
+reference type carries one: `&(T, p)` and `&mut(T, p)` spell it, and most
+signatures leave it out (elide it) and let the compiler fill it in. Origins
+are what let a reference leave the expression that made it: be returned,
+stored in a struct, kept in a tuple or an `Option`, and still be checked.
 
-`Box.new(v)`, `Rc.new(v)` and `Arc.new(v)` move `v` into a new cell; an
-`alloc : .Some(a)` argument places the cell in allocator `a`
-([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)).
+### A function that returns a reference
 
-### `Box`
+A function may return a reference rooted at one of its own reference
+parameters. The caller's argument stays frozen until the result's last use.
 
 ```yo
 { assert } :: import("std/assert");
 
-Tree :: enum(Leaf(v : i32), Node(l : Box(Self), r : Box(Self)));
+Grid :: struct(a : i32, b : i32);
 
-sum :: (fn(t : &Tree) -> i32)(
-  match(
-    t,
-    .Leaf(v) => v.*,
-    .Node(l, r) => (sum(&l.*.*) + sum(&r.*.*)) // l.* is the Box, l.*.* its payload
-  )
+first :: (fn(g : &Grid) -> &i32)(&g.a);
+first_mut :: (fn(g : &mut Grid) -> &mut i32)(&mut g.a);
+
+main :: (fn() -> unit)({
+  mut(g) := Grid(a : i32(1), b : i32(2));
+  r := first_mut(&mut g); // g is frozen while r lives
+  r.* = i32(10); // writes g.a
+  v := first(&g).*;
+  assert(v == i32(10), "written through the projection");
+});
+export(main);
+```
+
+When the result's origin is elided, it is every reference parameter, so the
+caller freezes all of them. A signature names a narrower origin by writing a
+parameter's name: `-> &(i32, s)` borrows from `s` only, and the call leaves the
+other arguments free.
+
+```yo
+{ assert } :: import("std/assert");
+
+Pair :: struct(a : i32, b : i32);
+
+// The result borrows from `s` only.
+pick :: (fn(s : &Pair, t : &Pair) -> &(i32, s))(cond((t.a > i32(0)) => &s.a, true => &s.b));
+
+main :: (fn() -> unit)({
+  p := Pair(a : i32(1), b : i32(2));
+  mut(q) := Pair(a : i32(3), b : i32(4));
+  r := pick(&p, &q);
+  q.a = i32(0); // accepted: the result's origin is p, not q
+  assert(r.* == i32(1), "r points at p.a");
+});
+export(main);
+```
+
+- The body is checked against the declared origin: yielding `&t.a` from
+  `pick` is E0923.
+- A call is checked from the signature alone, never from the callee's body.
+- With the elided origin (`-> &i32`) the same `q.a = i32(0)` is E0911, because
+  the result might point into `q`.
+- A function value may name a narrower result origin than the function type it
+  stands for, never a wider one (E0923). The arms of a `cond` or a `match` and the
+  elements of an array literal take the type of the first one: to join functions
+  that borrow from different parameters, write a type that covers both.
+- A function that takes and returns references of unrelated parameters
+  declares an origin parameter, `generic(p : Origin)`, and uses it in both
+  positions: `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`.
+
+In a tuple, array or record literal, the literal's declared type says whether
+such a call is the reference or a copy. The same holds for an argument whose
+by-value parameter is a type parameter, `v : T`: a type argument, an earlier
+argument or the expected type says it. Where nothing does, a bare call is E0926,
+and the program writes which one it means:
+
+```yo
+{ assert } :: import("std/assert");
+
+at :: (fn(a : &i32) -> &i32)(a);
+
+main :: (fn() -> unit)({
+  mut(n) := i32(5);
+  copied := (at(&n).*, i32(1)); // Tuple(i32, i32): borrows nothing
+  n = i32(6);
+  (held : Tuple(&i32, i32)) = (at(&n), i32(1)); // n is frozen while held lives
+  r := at(&n);
+  also_held := (r, i32(1));
+  boxed := Box.new(at(&n).*); // Box(i32); Box.new(r) is Box(&i32)
+  assert((copied.0 == i32(5)) && (held.0.* == also_held.0.*), "the copy kept its value");
+  assert(boxed.* == i32(6), "a copy of n");
+});
+export(main);
+```
+
+For a referent that is not `Copy`, the copy is `f(&s).clone()`.
+
+Indexing is the same mechanism: `xs(i)` calls `Index.index(self : &Self, i)
+-> &Output` for a read and `IndexMut.index_mut` for a write
+([TRAITS.md](./TRAITS.md#projections)). `r := xs.index(i)` binds the
+element reference; `xs` is frozen until `r`'s last use.
+
+### Types that hold references
+
+A struct or enum that holds a reference declares an origin parameter and
+names it in the field's type. A value of it borrows that origin until the
+value's last use.
+
+```yo
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+
+// A window into a list: the type carries the origin of the list it borrows.
+View :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(xs : &(ArrayList(i32), p), lo : usize, hi : usize)
 );
 
-main :: (fn() -> unit)({
-  t := Tree.Node(Box.new(Tree.Leaf(i32(1))), Box.new(Tree.Leaf(i32(2))));
-  assert(sum(&t) == i32(3), "1 + 2");
-});
-export(main);
-```
-
-A `Box` is part of its owner's value: writing through it is a plain write,
-and dropping the owner frees it.
-
-### `Rc` and `Arc`
-
-- `r.*` names the payload, and a payload member is reached through it:
-  `r.*.n` reads the payload's field and `r.*.len()` calls the payload's
-  method. `.` alone reads only the handle's own members; `r.n` is E0623,
-  whose help spells `r.*.n`.
-- `r.clone()` is the handle's own `clone`, a second handle (`Rc.clone(&r)`
-  is the same call); `r.*.clone()` clones the payload. `Box` works the same
-  way: `b.clone()` is a new cell holding a clone of the payload.
-- A cycle of `Rc` handles leaks, as in Rust: put a `Weak` on the back edge
-  ([WEAK.md](./WEAK.md)). `yo test --allocator debug` reports the leak.
-
-### Writing through `Rc`: `RefCell`, `Rc.get_mut`, `Rc.make_mut`
-
-The payload of an `Rc` or `Arc` is read-only through the handle, because
-other handles may share it. A write through a plain handle is E0919, which
-names the doors:
-
-- `RefCell(T)` in the payload, for shared mutation on one thread: `with`
-  lends the value `&T`, `with_mut` lends it `&mut T`, and a conflicting access
-  while one runs panics;
-- `Rc.get_mut(&mut h)`: `.Some(&mut T)` when `h` is the only handle, `.None`
-  otherwise;
-- `Rc.make_mut(&mut h)`: `&mut T` after moving `h` to a fresh cell (a clone of
-  the payload) when the cell is shared;
-- `Rc.try_unwrap(h)`: the payload by value when `h` is the only handle.
-
-```yo
-{ assert } :: import("std/assert");
-{ RefCell } :: import("std/sync/refcell");
-
-main :: (fn() -> unit)({
-  count := Rc.new(RefCell(i32).new(i32(0)));
-  other := Rc.clone(&count); // a second handle to the same cell
-  other.*.with_mut(v => {
-    v.* = (v.* + i32(1)); // checked at run time: no other access is running
+total :: (fn(generic(p : Origin), v : View(p)) -> i32)({
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : usize) = v.lo;
+  while(i < v.hi, {
+    sum = (sum + v.xs(i));
+    i = (i + usize(1));
   });
-  assert(count.*.with(v => v.*) == i32(1), "both handles see the write");
-
-  mut(h) := Rc.new(i32(1));
-  a := Rc.clone(&h);
-  Rc.make_mut(&mut h).* = i32(3); // shared: h moves to a fresh cell first
-  assert((a.* == i32(1)) && (h.* == i32(3)), "a keeps the old value");
+  sum
 });
-export(main);
-```
-
-`RefCell(T)` is `Send` when `T` is and never `Sync`; across threads the doors
-are `Arc(Mutex(T))`, `Arc(RwLock(T))` and the atomics.
-
-### `std/sync` values
-
-`Mutex(T)`, `RwLock(T)`, `Condvar`, `Barrier`, `Semaphore`, `WaitGroup`, `Once`,
-`OnceLock(T)` and the `Atomic*` types are move-only values, as in Rust: a
-copy is E0901, and every method takes `self : &Self`. Threads share one
-through an `Arc`: create it with `Arc.new(...)`, give each thread its own
-`Arc.clone(&...)`, and capture that clone by value.
-
-```yo
-{ assert } :: import("std/assert");
-{ Mutex } :: import("std/sync/mutex");
-{ Thread } :: import("std/thread");
 
 main :: (fn() -> unit)({
-  total := Arc.new(Mutex(i32).new(i32(0)));
-  mine := Arc.clone(&total); // the spawned thread's handle
-  t := Thread(unit).spawn({ mine }(io : Io) => {
-    mine.*.with_lock(v => {
-      v.* = (v.* + i32(1));
-    });
-  });
-  t.join();
-  assert(total.*.with_lock(v => v.*) == i32(1), "the thread's write is visible");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  xs.push(i32(3));
+  v := View(xs)(xs : &xs, lo : usize(1), hi : usize(3)); // lends xs until v's last use
+  assert(total(v) == i32(5), "the window sums 2 + 3");
+  xs.push(i32(4)); // v is dead: xs is free again
 });
 export(main);
 ```
 
-`Channel(T)` holds an `Arc` of its queue: `ch.clone()` is another handle on
-the same queue. See [THREAD_SAFETY.md](./THREAD_SAFETY.md).
+- `View(xs)` fills the origin parameter with the place `xs`.
+- A `xs.push(...)` while `v` is still used later is E0911.
+- A value holding a `&mut` component is move-only.
+- Tuples and `Option` hold references without a declaration:
+  `t := (&x, &y)` and `Option(&i32).Some(&x)` borrow `x` (and `y`) for as long
+  as they live.
+- A reference field is read through `.*`: `h.r.*` reads the referent, and
+  `h.r.* = v` writes it through a `&mut` field. `h.r = &y` re-points the
+  field, checked as a write of the whole holder (`y` must outlive `h`).
+  `&h.r` and `&mut h.r` lend the field itself, a `&&T` and a `&mut &T`;
+  `&h.r.*` lends the referent. `h.r = v` with a value `v` is E0926.
+- A type may never name its own fields as an origin (E0924): a value cannot
+  contain a reference into itself, so moving a value never leaves a reference
+  dangling and no pinning is needed. Store an index or an offset instead.
 
-### `Dyn(Trait)`
+### Where a reference may not go
 
-`Dyn(Trait)` is an unsized, type-erased value. It lives behind a pointer that
-says who owns it: `Box(Dyn(Trait))` owns it, `Rc(Dyn(Trait))` shares it, and
-`&Dyn(Trait)` borrows it. See [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md).
+Some positions accept no reference, and a value that holds one there is
+rejected:
+
+- an element of a collection other than `ArrayList`, or the payload of a
+  counted handle: `HashMap(K, &T)`, `Deque(&T)` and an `Rc`/`Arc` payload are
+  E0909;
+- the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
+  with `v` holding a reference is E0909. Take a `&Impl(Trait)` parameter and
+  pass `&v` instead;
+- a module-level binding, and a type that holds a reference in an `extern`
+  signature (E0909);
+- a value moved to another thread: a reference is never `Send`, so a
+  `Thread.spawn` closure that captures one is E0909.
+
+An `ArrayList(T)` carries its element's origins, as a struct field would:
+`ArrayList(&str)` holds the places its elements point into, so
+`s.split(",").collect(ArrayList(&str))` is a list of views that borrows `s` —
+a write to `s` while the list is used later is E0911, and returning it over a
+local `s` is E0912. It is indexed, walked (`for(&parts, p => …)`, each `p` a
+`&&str`) and lent (`parts : &ArrayList(&str)`) like any list. The other
+collections are E0909.
+
+The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
+a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`
+does (a write to `x` while the box is used later is E0911, returning it over
+a local is E0912), and `b.*` is a field step, so `&mut Box(&(T, o))` fixes `o`
+as `&mut &(T, o)` does (E0923). A box over a generator that borrows is how a
+recursive generator walks its recursion ([GENERATORS.md](./GENERATORS.md)).
+
+A reference in a `Cell`, a `RefCell` or a lock is accepted, with a stricter rule
+([References in cells](#references-in-cells)).
+
+A raw pointer (`*T`, `?*T`) is not a reference: it carries no origin and borrows
+nothing, so a struct that holds one may live in an `Rc`. What it points at is the
+business of the code that writes `unsafe(...)`
+([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-what-goes-inside)).
 
 ## Async and threads
 
@@ -1423,20 +1090,320 @@ A borrowing future cannot be spawned or stored (E0909). The full rules are in
 See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 [PARALLELISM.md](./PARALLELISM.md).
 
+## The finer rules
+
+Most code never meets these. Come here when a diagnostic sends you, or when you
+write a data structure or a library.
+
+### Temporaries
+
+A temporary is a value that no binding holds: what a call returns in the middle
+of an expression, or a value a statement makes and discards. **A temporary lives
+to the end of its statement, or as long as something borrows from it.**
+
+```yo
+refresh :: (fn(m : &Lock) -> unit)({
+  lock_it(m); // the guard is a temporary: the lock is released here
+  update(); // no longer under the lock
+});
+refresh_locked :: (fn(m : &Lock) -> unit)({
+  _guard := lock_it(m); // a binding holds the guard to the end of the block
+  update();
+});
+```
+
+- Several temporaries of one statement are dropped in the reverse order of their
+  creation.
+- What a `match` or a `for` borrows from its subject keeps the subject's
+  temporaries to the end of the `match` or the `for`. A subject that is only
+  copied from, and an `if`, `while` or `cond` condition, are dropped once they
+  have been read, a `while` condition's on each iteration.
+- A block's last expression is its last statement: its temporaries are dropped
+  once the block's value has been computed, before the block's locals, so a
+  temporary that borrows a local still sees it when it is dropped.
+- No borrow of a temporary outlives its statement (E0911): bind the temporary to
+  a local first.
+
+### Moving and reborrowing a `&mut`
+
+A `&mut T` binding moves wherever a value moves, and a later use of it is E0901:
+
+- into another name, `a := m`, and into a reference that is re-pointed, `a = m`;
+- into a tuple element, and into a generic by-value parameter `v : T`;
+- out of a function, a block, or an arm of a `cond` or a `match`, whether the
+  result is bound or discarded (`{ m };`). A bare `m;` statement moves nothing.
+
+A reference in a field belongs to its holder:
+
+- `a := s.r` copies a `&T` field.
+- The same over a `&mut T` field is E0901. Reborrow it, `a := &mut s.r.*`, which
+  freezes `s.r` and what it refers to while `a` lives.
+
+A reborrow lives no longer than what it goes through:
+
+- Through a reference to a `&mut`, it is for the outer borrow. With
+  `x : &mut(&mut(T, q))`, `&mut x.*.*` and `&x.*.*` borrow from `x`, not from `q`;
+  so do `&mut self.m.*` and `&mut self.m.f` with `self : &mut Self` and a field
+  `m : &mut(T, q)`. A result `-> &mut(T, q)` built from one is E0923: write
+  `-> &mut(T, x)`.
+- A shared inner reference is copied out instead: with `x : &mut(&(T, q))`, both
+  `x.*` and `&x.*.*` keep `q`.
+
+A reborrow stored in a parameter's storage outlives the call. In
+`a.* = .Some(&mut b.*)`, with `a : &mut(Option(&mut(T, p)), q)` and
+`b : &mut(T, p)`, `b` is borrowed for `p`, so the rest of the body does not use `b`
+(E0911). After a stored `&` reborrow, `.Some(&b.*)`, `b` is frozen: it is read, and
+not written, moved or lent `&mut`. A store into a field (`a.r = …`) and one through a
+cell (`a.next.set(.Some(&mut b.*))`) follow the same rule.
+
+### References to references
+
+With `r : &T`, `&r` lends the reference itself: its type is a reference to a
+reference, written `&(&T)` in a program and `&&T` in this page and in the
+diagnostics. Nothing converts it back to a `&T`. The same holds
+for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
+`&&T`, and so is `&p.*` when `p` points at a `&T`. That is why a generic
+`get` returning `Option(&T)` gives an `Option(&&str)` at `T := &str`. The
+referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
+expected.
+A binding declared `&&T` is no `&T` either: passed to a `&T` parameter it is
+E0601, and `b.*` is what to pass. The same holds for `&mut`: with
+`mm : &mut(&mut T)`, lend `&mut mm.*.*`.
+
+A `&&T` borrows the place that holds the reference, and also what that
+reference borrows. So with `r : &Foo`, a holder of `&r` freezes `r`: re-pointing
+or moving `r` while the holder lives is E0911, and so is keeping the holder
+past `r`'s scope. Returning it from `r`'s function is E0912, a parameter
+`r : &(Foo, p)` included, because the parameter's own slot ends with the call.
+Reading through, `x.*` with `x : &&Foo`, gives the inner reference back, which
+borrows only what it did before.
+
+`r.clone()` on an `r : &T` is `T`'s `clone` and returns a `T`: the reference is
+the method's `&Self` argument. It is `r.*.clone()` written short. A reference
+itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
+is E0610.
+
+In a generic body, a receiver whose type is a type parameter `T` calls `T`'s
+own method, at `T = &Foo` too: with `v : T` and `T <: Show`, `v.show()` runs
+`impl(&Foo, Show(...))`, never `Foo`'s. The receiver is lent the same way for
+every `T`: a binding, a field `x.v`, a tuple element `t.0` and an element
+`xs(i)` lend their own storage, and a call result lends a temporary that lives
+until the end of the statement.
+
+### Re-pointing: the cursor walk
+
+A local reference can be pointed at another place, without `mut`, with `cur = &place` or
+`cur = &mut place`, so code can walk a linked structure without copying a
+node. The left side decides what `=` stores: `cur = e` stores a reference
+into `cur`, and `cur.* = v` stores a value into what `cur` refers to. So
+`cur = &mut n.next` re-points `cur`, while `cur.* = v` writes through it.
+
+The right side of a re-point is any reference expression: a lend
+(`cur = &place`), a reference binding (`cur = other`), a call that returns a
+reference (`cur = pick(&a, &b)`), a `cond`, `match` or block whose every
+result is one of those (`cur = cond(c => &a, true => &b)`), and any other
+expression of reference type: a local that holds a reference
+(`t := ident(&a); cur = t`), a generic call's result (`cur = ident(&a)`) or a
+reference field (`cur = h.r`). A value on the right is E0926: `r.* = v` is
+the write through. A re-point checks as binding
+the right side to a fresh local and re-pointing to that local:
+`r = pick(&a, &b)` is accepted or rejected exactly as
+`s := pick(&a, &b); r = s;` is.
+
+```yo
+{ assert } :: import("std/assert");
+
+Node :: struct(value : i32, next : Option(Box(Self)));
+List :: struct(head : Option(Box(Node)));
+
+append :: (fn(list : &mut List, v : i32) -> unit)({
+  cur := &mut list.head;
+  while(cur.is_some(), {
+    match(
+      cur,
+      .Some(n) => {
+        cur = &mut n.*.*.next; // re-point to the next slot
+      },
+      .None => ()
+    );
+  });
+  cur.* = .Some(Box.new(Node(value : v, next : .None))); // writes the tail slot
+});
+
+sum :: (fn(list : &List) -> i32)({
+  (mut(total) : i32) = i32(0);
+  cur := &list.head;
+  while(cur.is_some(), {
+    match(
+      cur,
+      .Some(n) => {
+        total = (total + n.*.*.value);
+        cur = &n.*.*.next;
+      },
+      .None => ()
+    );
+  });
+  total
+});
+
+main :: (fn() -> unit)({
+  mut(list) := List(head : .None);
+  append(&mut list, i32(1));
+  append(&mut list, i32(2));
+  append(&mut list, i32(3));
+  assert(sum(&list) == i32(6), "three nodes");
+});
+export(main);
+```
+
+- `match(cur, …)` matches through the reference: `n` is a reference into
+  `cur`'s referent. While a binding of a `&mut` match is live, the matched
+  reference is reached only through that binding; `cur = &mut n.next` is the
+  one statement that may name `cur`, because it re-points the binding and
+  does not touch what it points at. A write, read or call through `cur` (or
+  a write to the place it borrows, `list.head`) while `n` is still used
+  later is E0911.
+- After the re-point, `cur` holds a place inside `n`, so a use of `n` is
+  E0911 while `cur` is still used later.
+- The declared place stays frozen for the whole walk: `list.head = .None`
+  mid-walk is E0911.
+- A re-point to an unrelated place (`cur = &mut other.head`) is a new loan,
+  checked as a declaration is: `other` needs `mut` for `&mut`, and `cur` may
+  not be used after `other`'s scope ends.
+- What `cur` borrowed before stays borrowed until `cur`'s last use. So a `&mut`
+  cursor does not step through a call that takes it, `cur = step(cur)` (E0911):
+  walk with `match`, as above. A `&` cursor does.
+- An `Rc` payload is read-only, so a `&mut` walk needs `Box` cells; a `&`
+  walk works over `Option(Rc(Node))` as well.
+
+### Module-level places
+
+A module-level binding has no owner frame, and any function can name it.
+A module-level binding declared without `mut` is immutable, so it may be lent
+to any call. A `mut(G)` binding is reachable by every function a callee
+calls, so lending it, or a place under it, to a call is E0916; copy it into a
+local, lend the local and write it back.
+
+A local reference to a module-level place, `mut` or not, may not be live across a
+call or an `await` (E0911): copy or clone the value. One through an `Rc` or an `Arc`
+freezes the handle, so it may be live across a call, and not across an `await`.
+
+A `::` constant or a `comptime` parameter that is lent as an argument, `f(&C)`, or
+in a payload or a field, `.Some(&C)`, is an object that lives for the whole program,
+so the reference can be returned or stored anywhere. `r := &C` and a function whose
+result is `&C` are errors, and `f(&mut C)` is E0917.
+
+### What an impl may lend
+
+A trait's associated types and type arguments belong to the impl, not to one
+call of a member. A reference written there names an origin of the impl's
+header: an origin parameter, an origin inside a type parameter, or `static`.
+
+```yo
+{ assert } :: import("std/assert");
+
+// Yields what it borrows: the item names `p`, never the iterator itself.
+Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
+impl(
+  generic(p : Origin),
+  Slots(p),
+  Iterator(
+    Item : &(i32, p),
+    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(it) := Slots(x)(first : &x, done : false);
+  r := it.next().unwrap_or(&x);
+  assert(it.next().is_none(), "one item");
+  assert(r.* == i32(5), "r borrows x, not it");
+});
+export(main);
+```
+
+- A member's result may hold only the origins the trait's member names once the
+  impl's associated types and trait arguments are read into it. With
+  `Item : &(i32, static)` above, or a `next` that returns a borrow of a field
+  of `self`, the member is E0923. The order of the entries does not matter.
+- An elided reference in an associated type (`Item : &i32`) stands for the
+  origins `Self` and the trait arguments carry, and for `static` when they
+  carry none. An elided reference in a trait argument (`Tr(&i32)`) is an origin
+  of its own, which no result of the member can borrow from.
+- A bound on an associated type holds over its origins too, both where a trait
+  writes it (`where(Self.Items <: Iterator(Item :: Self.Item))`, checked at each
+  impl) and where a call's `where` does: `where(C <: Iterator(Item :: &(i32,
+  static)))` refuses a `C` whose items borrow a local (E0923). An item that
+  lives longer than the bound asks for is accepted when the bound's trait only
+  hands it out, as `Iterator` does; when a member takes it in, the origins are
+  the same.
+- A member that lends its receiver's own storage needs a trait whose member
+  writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
+  does. Otherwise return a value.
+- A member that returns `Self` needs every origin of `Self` named in the header.
+  For `H :: struct(r : &i32)`, `impl(H, Dup(dup : (fn(self : &Self) -> Self)(…)))`
+  is E0923: a caller through the trait reads the result as one that borrows
+  nothing of the call. Declare the origin, `H(p)`, and write
+  `impl(generic(p : Origin), H(p), Dup(…))`. A `derive`, an inherent member, and
+  a member with nothing to lend (`fn(self : Self) -> Self`) are accepted.
+
+### References in cells
+
+A `Cell`, a `RefCell`, a lock or a type of your own over an `UnsafeCell` may hold a
+reference. Its origin is **invariant**: it is exactly the one that the type spells,
+not one that lives longer, as it is for a reference behind a `&mut`. A `&` lend of the cell fixes the origin its type spells, so a
+store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
+the cell's owner hold every place a store joins, so a use after one of them
+died is E0911; a returned cell must spell the origin it holds (E0923). A
+`&mut` in a cell's payload is a borrow like any other: a reborrow stored there
+keeps its source borrowed, as any stored reborrow does:
+
+```yo ignore
+{ Cell } :: import("std/sync/cell");
+_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  {
+    y := Box.new(i32(2));
+    _put(&c, &y.*); // E0923: `r` is fixed to `x` by `&c`, and `&y.*` is outside it
+  };
+  _ := c.get();
+});
+```
+
 ## Known limits
 
-The checker is conservative in a few places: it rejects some programs that
-are safe:
+The checker refuses some programs that are right. Each of these has a way around it:
 
-- A borrow of a place below a `Box`, an `Rc` or an `Arc` holds everything below
-  that handle: with `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
+- **An assignment does not end a borrow.** After `r = &b` the old place of `r` stays
+  frozen until `r`'s last use, and `cur = step(cur)` over a `&mut` is E0911. Use a
+  new name (`s := &b`), or a block that ends the old one.
+- **A borrow below a `Box`, an `Rc` or an `Arc` holds everything below that
+  handle.** With `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
   `n.*.*.value` too while `cur` is live. Use the value before the re-point.
+- **A local reference through an `Rc` or an `Arc`** (`r := &h.*.x`) **is not live across
+  an `await`**, and one to a module-level place not across a call or an `await`. Copy
+  the value out, or make the borrow again afterwards. To lend `&h.*.x` to the awaited
+  call itself is accepted.
+- **`dyn(&v)` of a `v` that holds a borrow of a local is E0912.** A `&Impl(Trait)`
+  parameter takes `&v`.
+- **A constant is lent only as an argument, a payload or a field.** `r := &C` is an
+  error.
 
-The checker also has known holes: safe programs it accepts that misuse
-memory. They are compiler bugs, tracked as open issues with the highest
-severity ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
-When a change leans on the borrow rules, run its tests: `yo test` runs them
-under AddressSanitizer where the platform has it.
+The checker is not proved correct. A program without `unsafe(...)` that it accepts
+and that misuses memory is a bug of the compiler, of the highest severity
+([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)): please report
+it. `yo test` runs the tests under AddressSanitizer where the platform has it.
 
 ## Diagnostics
 
@@ -1455,12 +1422,13 @@ under AddressSanitizer where the platform has it.
 | E0916 | a `mut(G)` module-level binding, or a place under it, lent to a call |
 | E0917 | a write to a binding declared without `mut` |
 | E0918 | a run-time write to a `::` constant |
-| E0919 | a write through an `Rc` handle |
+| E0919 | a write through an `Rc` or `Arc` handle |
+| E0623 | a member of the payload read from the handle: `h.n` for `h.*.n` |
 | E0923 | a reference outside its declared origin |
 | E0924 | a type or binding that names itself as an origin |
 | E0926 | a reference read or written as a whole value without `.*`, or a call that returns one written bare in a literal with no declared type or for a type parameter nothing has fixed |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
-| E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
+| E0950 | a `where(T <: TrivialDrop)` bound met a type that owns something ([arenas](./EXPLICIT_ALLOCATORS.md#trivialdrop-what-a-reset-may-forget)) |
 | E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
 | E0958 | a type holds itself over other origins than its own: `recur(q, p)` in the body of `Node(p, q)` |
 
@@ -1494,5 +1462,6 @@ under AddressSanitizer where the platform has it.
   types.
 - [ASYNC_AWAIT.md](./ASYNC_AWAIT.md): futures, borrowing futures and tasks.
 - [TRAITS.md](./TRAITS.md#index-trait): projections and `xs(i)`.
-- [WEAK.md](./WEAK.md), [ARC.md](./ARC.md), [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md).
+- [SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md), [ARC.md](./ARC.md), [WEAK.md](./WEAK.md): sharing.
+- [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md): where a value's bytes live, and arenas.
 - [ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md): every diagnostic code.

@@ -6,6 +6,8 @@ Filed 2026-11-23 by the test 7 lane while respelling the audit corpus's drifted 
 (`scripts/test7/respell-manifest.tsv`, plan `plans/handover/VBD_V0279_RETIREMENTS_AND_CLAIM.md` §3.6). Probe: `probes/cells/rcc01_with_returns_ref.yo` (also `rcc01b`, `rcc11`, `iteration/x01.yo`, `iteration/r01.yo`, `boundary/c01-…`, `c02-…`
 in `scripts/test7/audit-corpus.tar.gz`. Reproduced with a stage 1 of develop `f06ff5889`.
 
+2027-01-01: the reproducer is no longer accepted by `yo check` (E0601 for the reference as the closure's result, E0923 with the type written out). Close this after a run of the probes named above.
+
 ## Reproducer
 
 ```yo

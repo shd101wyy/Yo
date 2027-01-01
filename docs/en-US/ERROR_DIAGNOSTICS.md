@@ -122,7 +122,7 @@ pages on ownership explain them: E0917, a write to a binding that is not
 E0916, a `mut(...)` global lent to a call
 ([Module-level places](./OWNERSHIP_AND_BORROWING.md#module-level-places)); and
 E0919, a write through an `Rc` handle
-([Writing through `Rc`](./OWNERSHIP_AND_BORROWING.md#writing-through-rc-refcell-rcget_mut-rcmake_mut)).
+([Writing a shared value](./SHARED_OWNERSHIP.md#writing-a-shared-value)).
 
 ### Rewrites on request
 

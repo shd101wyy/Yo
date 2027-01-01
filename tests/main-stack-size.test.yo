@@ -1,0 +1,21 @@
+//! A root module that declares `main_stack_size` runs `main` on a thread of
+//! that stack (VERDICTS-142.main-thread). The call below needs about 30 MB
+//! without optimization, more than the system gives the main thread.
+pragma(Pragma.SkipWasm); // the declaration does nothing there
+{ assert } :: import("std/assert");
+main_stack_size :: (usize(64) * usize(1048576));
+depth :: (fn(n : u64) -> u64)(
+  cond(
+    (n == u64(0)) => u64(0),
+    true => {
+      r := depth(n - u64(1));
+      (r ^ n) + u64(1)
+    }
+  )
+);
+test("a call deeper than the stack of the main thread", {
+  assert(depth(u64(300000)) == u64(300000), "every level returned");
+});
+test("the declaration is an ordinary constant too", {
+  assert(main_stack_size == usize(67108864), "64 MiB");
+});

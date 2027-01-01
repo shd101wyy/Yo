@@ -437,7 +437,7 @@ export(main);
 In memory an enum is a tag and the payload of the variant it holds, in the size of the largest one. An enum
 with one variant has the tag too, so a type around one value is a `newtype`, which costs nothing. An `Option` of a
 pointer or of a handle (`Rc`, `Arc`, `Box`) has no tag: `.None` is the null pointer
-([FFI.md](./FFI.md#option-of-a-handle-is-one-pointer)).
+([FFI.md](./FFI.md#pointers-that-may-be-null)).
 
 ```yo
 Option :: (fn(comptime(T) : Type) -> comptime(Type))(

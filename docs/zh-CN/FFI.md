@@ -1,108 +1,181 @@
-# FFI：`c_include` 与 `extern`
+# FFI：调用 C
 
-Yo 通过两种声明形式访问 C。任何文件都可以书写它们，而每一次对 `extern "c"` 或
-`c_include` 函数的调用都要在调用处包上 `unsafe(...)`（见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)），把这样的函数当作值
-使用时也一样（见下文）。
+FFI 是外部函数接口：Yo 程序通过它使用 C 写的库。你从 C 头文件中写出需要的名字，在 `unsafe(...)` 里调用它们，再用安全的
+函数把它们包起来，供程序的其余部分使用。本页从声明讲到链接，说明编译器检查什么、相信什么，最后讲裸指针。
 
-- `c_include("<header.h>", name : Type, ...)` 声明某个 C 头文件提供的符号。代码生成会在用到
-  它们的地方 `#include` 该头文件。
-- `extern("c", name : Type, ...)` 声明没有头文件的 C 符号（由你自行链接）。
-  `extern("Yo", ...)` 声明 Yo 自身 C 运行时的符号。
-
-## 两种形式都求值为模块值
-
-`c_include(...)` 或 `extern(...)` 调用是一个表达式，其值是一个**模块**——与
-`import("...")` 产生的值同类。它的成员不会自动进入作用域；你要像对待 import 一样，
-绑定这个模块，或者解构它：
-
-```yo
-// 绑定模块，逐个限定访问。
-c :: c_include(
-  "<stdio.h>",
-  FILE : Type,
-  stdout : *FILE,
-  fputs : (fn(s : *char, stream : *FILE) -> int)
-);
-unsafe(c.fputs((*char)("hello\n"), c.stdout));
-
-// 只挑选需要的成员——并可以重命名。
-{ strlen : c_strlen } :: c_include("<string.h>", strlen : (fn(s : *char) -> usize));
-n := unsafe(c_strlen((*char)("hello")));
-
-// 全部按原名引入（glob）。
-{ ... } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-```
-
-重命名就是普通的解构重命名 `{ c_name : yo_name }`。它对函数、全局量（`{ M_PI : pi }`）
-和不透明类型（`{ FILE : CFile }`）都有效：编译出的程序始终使用 C 符号名。
-
-字段的类型可以引用同一声明中更早的字段（`FILE : Type, stdout : *FILE`）。
-
-## 裸语句即 glob
-
-当 `c_include(...)` 或 `extern(...)` 作为语句出现——在文件顶层，或作为块中的一行——它是其
-glob 解构的语法糖：
-
-```yo
-c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-// 完全等价于
-{ ... } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-```
-
-所以熟悉的写法仍然把列出的每个名字声明进当前作用域，而函数体内的声明只在该函数体内可见。
-
-## 禁止遮蔽
-
-因为这些名字是通过绑定进入作用域的，禁止遮蔽规则对它们同样适用：声明的名字如果在作用域中
-已经可见，就是错误，无论谁先谁后。
-
-```yo
-abs :: (fn(x : i32) -> i32)(x);
-c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-// error: Variable "abs" is already defined here (variable shadowing is not allowed)
-```
-
-解决办法是限定访问（`libc :: c_include(...)`，然后 `libc.abs`）或重命名
-（`{ abs : c_abs } :: c_include(...)`）。
-
-## 把 C 函数当作值
-
-通过函数值（参数、字段、元素、变量）进行的调用不需要 `unsafe(...)`，无论该值持有哪个
-函数。因此，用 C 函数制造这个值才是原始操作，写在 `unsafe(...)` 之外是错误 E1001：
-
-```yo
-C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
-apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
-
-// SAFETY: toupper 对 EOF 和 0..=255 有定义，97 在其中。
-upper := apply(unsafe(C.toupper), i32(97));
-```
-
-写下 `unsafe(C.toupper)` 的代码要为此后调用该函数的每个实参负责。做不到时，请传入一个先检查
-参数再进行调用的 Yo 函数。签名接收原始指针的函数值，在调用处同样需要 `unsafe(...)`，与任何
-接收原始指针的函数一样。
-
-`upper :: C.toupper` 不产生值：它是该 C 函数的另一个名字，因此 `upper(c)` 是一次 C 调用；
-`type_of(C.toupper)` 只读取类型。
-
-## 定义顺序
-
-声明语句和任何 `::` 绑定一样是惰性的顶层定义（见 [MODULES.md](./MODULES.md#定义顺序)）：
-定义在它上方的函数可以调用它绑定的名字，包括重命名后的名字。
-
-## `std/libc` 模块
-
-`std/libc/*` 按头文件逐个包装了常用头文件，所以大多数程序不需要自己写 `c_include`：
+C 标准库和操作系统很少需要你这样做。`std/fs`、`std/net`、`std/process` 等模块就是安全的函数，`std/libc/*` 则声明了常用的
+头文件，每个头文件一个模块：
 
 ```yo
 { strlen, memcpy } :: import("std/libc/string");
 fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 ```
 
-## 名字不是 Yo 标识符的 C 类型
+## 第一个绑定
 
-不透明的 `Name : Type` 字段会降低为拼写为 `Name` 的 C 类型。当 C 拼写不是合法的 Yo 标识符
-（`struct stat`、`struct timespec`）时，用 `c_type` 显式给出：
+一个小的 C 库，`vec.h` 和 `vec.c`：
+
+```c
+/* vec.h */
+typedef struct vec2 { double x; double y; } vec2;
+#define VEC_DIM 2
+double vec2_dot(vec2 a, vec2 b);
+void vec2_scale(vec2 *v, double k);
+```
+
+旁边的 Yo 程序：
+
+```yo
+{ println } :: import("std/fmt");
+
+vec2 :: struct(x : f64, y : f64);
+c_include(
+  "\"vec.h\"",
+  vec2 : Type, // 上面的 Yo 结构体就是 C 的 vec2
+  VEC_DIM : i32,
+  vec2_dot : (fn(a : vec2, b : vec2) -> f64),
+  vec2_scale : (fn(v : *vec2, k : f64) -> unit)
+);
+
+dot :: (fn(a : vec2, b : vec2) -> f64)(
+  // SAFETY: vec2_dot 只读取它的两个参数。
+  unsafe(vec2_dot(a, b))
+);
+scale :: (fn(v : &mut vec2, k : f64) -> unit)(
+  // SAFETY: 这是调用者的 vec2 的地址，C 不会留下它的副本。
+  unsafe(vec2_scale(addr_of(v.*), k))
+);
+
+main :: (fn() -> unit)({
+  mut(a) := vec2(x : 1.0, y : 2.0);
+  scale(&mut a, 10.0);
+  println(`${dot(a, vec2(x : 3.0, y : 4.0))} in ${VEC_DIM} dimensions`);
+});
+export(main);
+```
+
+```bash
+$ yo compile main.yo --cflags vec.c -o app && ./app
+110 in 2 dimensions
+```
+
+任何文件都可以写声明。对 C 函数的每次**调用**都要写在 `unsafe(...)` 里，因为编译器看不到 C 做了什么
+（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。`dot` 和 `scale` 的签名是安全的，所以它们的调用者不用写 `unsafe`。
+
+## 编译与链接
+
+Yo 在它生成的 C 中 `#include` 这个头文件。头文件和库在哪里，要像写 C 程序那样告诉它：
+
+| 你有 | `yo compile` | `build.yo` |
+| --- | --- | --- |
+| `c/` 中的头文件 | `-I c` | `exe.add_c_flags("-Ic")` |
+| 一个 C 源文件 | `--cflags c/vec.c` | `exe.add_c_flags("c/vec.c")` |
+| `lib/` 中的库 `libvec.a` 或 `.so` | `-L lib -l vec` | `exe.add_c_flags("-Llib -lvec")` |
+| `pkg-config` 认识的库 | `--cflags "$(pkg-config --cflags --libs openssl)"` | `build.system_library` 与 `exe.link`（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#系统库pkg-config)） |
+
+`yo build` 还会统计含有 `unsafe(...)` 的函数，在你用 `yo unsafe-report . --write-baseline` 接受它们之前会停下来
+（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-baselinetsv没有写出来的模块就是安全的)）。
+
+## 声明 C 的名字
+
+有两种形式：
+
+- **`c_include("<header.h>", name : Type, …)`** 声明头文件提供的名字。系统的头文件写作 `"<header.h>"`，你自己的写作
+  `"\"header.h\""`。C 编译器会用头文件检查每个声明（[见下文](#头文件检查声明)）。
+- **`extern("c", name : Type, …)`** 声明没有头文件的函数。没有任何东西检查它：类型是否正确由你负责；程序没有链接到的名字是
+  链接器的错误。
+
+只要有头文件，就用 `c_include`。同一个函数如果既写在 `extern` 里，又出现在被包含的头文件里，C 就会看到两个原型；两者不一致时
+它会拒绝。（`extern("Yo", …)` 命名 Yo 自身运行时的函数，供 std 使用。）
+
+两种形式都是表达式，值是一个模块，与 `import("…")` 相同。可以绑定它、从中挑选名字，或全部取出：
+
+```yo
+// 绑定模块，每次使用时写出它的名字。
+c :: c_include(
+  "<stdio.h>",
+  FILE : Type,
+  stdout : *FILE,
+  fputs : (fn(s : *char, stream : *FILE) -> int)
+);
+unsafe(c.fputs("hello\n", c.stdout));
+
+// 挑选名字，也可以改名。
+{ strlen : c_strlen } :: c_include("<string.h>", strlen : (fn(s : *char) -> usize));
+n := unsafe(c_strlen("hello"));
+
+// 取出全部名字。
+{ ... } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
+```
+
+- 写成语句的声明 `c_include("<stdlib.h>", abs : …);` 也会取出全部名字。
+- 改了名的成员在编译出的程序中仍使用 C 的名字。
+- 类型可以使用同一个调用中在它之前声明的成员，例如 `*FILE`。
+- 声明的名字如果已经可见，就是错误，与其他遮蔽一样。请绑定模块，或给成员改名。写在函数里的声明只在该函数中可见。
+- 顶层声明可以写在使用它的函数下面（[MODULES.md](./MODULES.md#定义顺序)）。例外是需要知道大小的结构体
+  （[见下文](#用-yo-结构体表示-c-结构体)）。
+
+## 类型怎么写
+
+| C | Yo |
+| --- | --- |
+| `int`、`unsigned`、`long`、`long long`、`char` | `int`、`uint`、`long`、`longlong`、`char` |
+| `int32_t`、`uint8_t`、`double`、`float` | `i32`、`u8`、`f64`、`f32` |
+| `size_t`、`ssize_t` | `usize`、`isize` |
+| `bool`，以及用作标志的 `int` | `bool` |
+| `T *`、`const T *` | `*T` |
+| `void *` | `*void` |
+| `const char *` | `*char` |
+| 可能为 `NULL` 的指针 | `Option(*T)`，简写为 `?*T` |
+| `int (*)(int)` | `(fn(x : int) -> int)` |
+| 没有返回值的函数 | `-> unit` |
+| 固定参数之后的 `...` | `...` |
+| `FILE`，只通过指针使用的类型 | `FILE : Type` |
+| `struct stat` | `stat_buf : c_type("struct stat")` |
+| `#define LIMIT 64`、枚举常量、全局变量 | `LIMIT : i32` |
+
+`int` 和 `i32` 在 Yo 中是两个类型，用 `i32(n)` 和 `int(n)` 互相转换。在声明里可以把 C 的 `int` 写成 `i32`，省去转换。
+
+**C 的指针要写 `*T`，不要写 `&T`。** 在 C 的签名中，`&T` 参数传递的是值的副本。接受指针的函数用 `addr_of(x)` 来调用：
+
+```yo
+{ frexp } :: c_include("<math.h>", frexp : (fn(x : f64, exponent : *i32) -> f64));
+
+mut(e) := i32(0);
+// SAFETY: frexp 在这个地址写入一个 int，而 `e` 正是一个。
+m := unsafe(frexp(f64(8.0), addr_of(e))); // m == 0.5，e == 4
+```
+
+**头文件中的常量是运行时的值。** 它可以用在表达式里，也可以作为 `match` 的模式，但不能作为数组类型的长度或其他编译期的值。
+宏就是一个值，不论它的文本里有什么运算符：对 `#define TOTAL 200 - 1`，`TOTAL % i32(10)` 是 9。通过绑定的模块使用时，借出或
+打印之前先给它一个名字（`n := C.LIMIT;`），因为 `&C.LIMIT` 和 `${C.LIMIT}` 不能编译。
+
+**头文件中的全局变量可以读取，但不能赋值（E0917），也没有 `addr_of`。** 需要这两者时，请加一个设置它或返回它地址的 C 函数。
+
+### 字符串
+
+字符串字面量是静态的，以 NUL 字节结尾，所以 C 需要 `*char` 或 `*u8` 时直接传它即可。`&str` 或 `String` 是指针加长度，
+没有 NUL，在那里会被拒绝。请用 `String` 的 `to_cstr` 得到 C 字符串（对 `&str` 用 `s.to_owned().to_cstr()`），并保留到 C
+用完为止：
+
+```yo
+{ printf } :: import("std/libc/stdio");
+{ String } :: import("std/string");
+
+greet :: (fn(name : &String) -> unit)({
+  c := name.to_cstr(); // 以 NUL 字节结尾的副本
+  // SAFETY: `c` 一直存活到调用返回。
+  _n := unsafe(printf("hello %s, %zu bytes\n", c.ptr().unwrap(), name.len()));
+});
+```
+
+`printf` 固定参数之后的整数按其 Yo 类型对应的 C 类型传递：`i32` 或 `int` 用 `%d`，`usize` 用 `%zu`，`isize` 用 `%zd`，
+`longlong` 用 `%lld`。
+
+### 不透明类型
+
+如果 Yo 中没有 `Name`，`Name : Type` 就是一个 Yo 只知道名字的类型。你可以持有 `*Name`，也可以把一个 C 函数给出的 `Name`
+传给另一个。它没有字段，也没有运算符。C 的名字不是合法的 Yo 名字时，用 `c_type` 写出来：
 
 ```yo
 { stat_buf, stat } :: c_include(
@@ -112,18 +185,53 @@ fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 );
 ```
 
-`stat_buf` 在 Yo 里是不透明类型，在 C 里是 `struct stat`，所以 `*stat_buf` 参数就是
-`struct stat*`。
+对 `off_t` 这样的 C 整数类型，请直接写 Yo 的整数类型（`i64`），这样才能用它计算。
 
-如果你只是要把自己分配的缓冲区（例如按结构体大小开的 `ArrayList(u64)`）交给 C 函数，把参数
-拼写为 `*void`，并用 `(*void)(ptr)` 转换缓冲区指针：C 会把 `void *` 隐式转换为任意对象指针。
-不要把它拼写成缓冲区元素类型的指针：指向的类型与头文件不同的指针会被拒绝（见下一节）。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
-`Point` 是一个 Yo `struct`）会把该 Yo 类型降低为该拼写。
+要把自己的缓冲区交给 C，就把参数声明为 `*void`，传入 `(*void)(ptr)`。指向的类型与头文件不同的指针会被拒绝。
+
+### 用 Yo 结构体表示 C 结构体
+
+如果 `Name` 是 Yo 结构体，就像上面的 `vec2`，`Name : Type` 表示它就是 C 中同名的结构体。C 没有 `typedef` 时用
+`Point : c_type("struct point")`。布局以 C 为准：
+
+- 列出你需要的字段，使用 C 的名字。在 Yo 构造的值中，没有列出的字段为零。
+- `size_of(Point)` 和 `align_of(Point)` 是 C 的数值，只有 C 编译器知道，所以不能用它们作为数组长度。请把 `c_include` 写在第一个
+  需要该大小的函数上面；写在下面是 E0638。
+
+有些字段要留意：
+
+- **位域**按名字读写：`f.high` 和 `f.high = v`。它没有地址，所以 `&mut f.high` 是 E0968：请修改你自己的变量，再写回去。
+- **对应 C 的 `int` 的 `bool` 字段**读到的是该整数的真假。它没有作为 `bool` 的地址。
+- **对应 C 的 `_Bool` 的整数字段**不会被检查发现，0 和 1 以外的数会在传递中改变。请声明为 `bool`。
+
+枚举用法相同：`Heat :: enum(Cold = 1, Warm = 7)`。请给每个变体写上头文件中对应常量的数值，因为没有任何检查会比较它们。
+
+**union** 不能采用 C 的名字。请让它保持不透明，在 C 中读取，或通过指向成员相同的 Yo union 的指针读取：
+
+```yo
+Num :: union(i : i32, f : f32);
+{ CNum, num_make } :: c_include("\"num.h\"", CNum : c_type("union num"), num_make : (fn() -> CNum));
+
+u := unsafe(num_make());
+// SAFETY: `Num` 的成员与 `union num` 相同，而且 num_make 写入的是 `i`。
+n := unsafe((*Num)(addr_of(u)).*.i);
+```
+
+### 必须是常量的参数
+
+头文件中有些函数需要常量，例如 x86 intrinsic 的重排掩码。写作 `comptime(name) : T`，并传入字面量或 `::` 常量：
+
+```yo
+{ _mm_shuffle_epi32 } :: c_include(
+  "<emmintrin.h>",
+  __m128i : Type,
+  _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+);
+```
 
 ## 头文件检查声明
 
-Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是唯一的。C 编译器会用它检查程序
-用到的每个声明，与头文件不一致的声明是错误 E0638，位置就在声明所在的行：
+C 编译器会把程序用到的每个 `c_include` 成员与头文件比较。不一致的是 E0638，位置就在声明那一行：
 
 ```yo ignore
 { abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
@@ -131,42 +239,20 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
 //                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
 ```
 
-规则是**值在传递时保持不变**，而不是类型完全相同：
+规则是**值在 Yo 与 C 之间传递时必须保持不变**，类型不必相同：
 
-| 声明的成员 | 检查什么 |
-| --- | --- |
-| 函数 | 参数个数（可变参数函数的固定参数）、每个传入 C 的参数、从 C 传出的结果 |
-| 全局量或常量（`EOF : int`） | 从 C 传出的值 |
-| 由 `Name : Type` 采纳的 Yo 结构体 | 每个字段，双向；数组字段检查元素类型和大小 |
+- 对函数，检查参数的个数、每个传入的参数和传出的结果。对全局变量或常量，检查传出的值。对结构体，双向检查每个列出的字段。
+- 结果的类型可以更宽：`int` 可以写成 `i64` 或 `f64`。任何结果都可以写成 `-> unit`。
+- 更窄的结果（`size_t` 写成 `i32`）、改变的符号（`ssize_t` 写成 `usize`）以及用浮点数代替整数都会被拒绝。
+- 指针必须指向相同的类型。`const` 等限定符不计在内，回调的类型除外（[见下文](#回调以及把-c-函数当作值)）。
+- 值具有你声明的类型。`flags : u64` 对应 `unsigned` 时，`flags << u64(32)` 按 64 位移位。
 
-- 更宽的结果可以通过：C 的 `int` 声明为 `i64` 或 `f64`。`-> unit` 可以用于任何结果；`bool` 可以
-  用于 `int`，读取的是 C 的真假值。
-- 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
-  浮点类型都会被拒绝。
-- 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
-  可以通过。函数指针必须完全匹配：接受 `const` 指针的 C 回调
-  要用写明 `const` 的 `c_type` 来声明（见[下文](#带-const-参数的回调)）。
-- 被采纳结构体的位域可以读取（`f.high`）、写入（`f.high = v`），也可以用 `&f.high` 借给不保留引用的
-  调用，该调用得到的是一份副本。位域没有地址，因此 `&mut f.high` 以及被保留的 `&f.high` 是错误
-  E0968：请修改你自己的变量，再把它写回。位域比它的 Yo 类型窄时，gcc 会拒绝编译该结构体（E0638），
-  clang 则接受。对应 `int` 的 `bool` 字段遵循同样的规则：读到的是该整数的真值，而它没有作为 `bool` 的地址。
-- 值在任何位置都具有声明的类型。`flags : u64` 对应 C 的 `unsigned` 时，`flags << u64(32)` 按 64 位移位；
-  `mode : bool` 对应值为 2 的 `int` 时，`mode == true` 成立。宏是一个值，无论其文本含有哪些运算符：
-  对 `#define TOTAL 200 - 1`，`TOTAL % i32(10)` 是 9。
-- 头文件要求为常量的参数（例如 intrinsic 的立即数操作数）写作 `comptime(name) : T`：
+检查在编译 C 时进行：`yo compile`、`yo build` 和 `yo test` 会检查，`yo check` 不会。从未使用的成员不检查。
 
-  ```yo
-  { _mm_shuffle_epi32 } :: c_include(
-    "<emmintrin.h>",
-    __m128i : Type,
-    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
-  );
-  ```
+## 回调，以及把 C 函数当作值
 
-### 带 `const` 参数的回调
-
-在 C 中，`int (*)(const void *, const void *)` 与 `int (*)(void *, void *)` 是两个不同的类型。用 `c_type` 为
-`const` 类型命名，再指向它：
+C 需要函数指针的地方可以传 Yo 函数。它不能是带捕获的闭包，类型也必须与 C 的完全一致，包括 `const`。用 `c_type` 给 `const`
+类型命名：
 
 ```yo
 { const_void, qsort } :: c_include(
@@ -176,289 +262,118 @@ Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是�
 );
 
 ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
-  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  // SAFETY: `qsort` 传入的是 `i32` 数组中两个元素的地址。
   x := unsafe((*i32)(a).*);
   y := unsafe((*i32)(b).*);
   cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
 });
+
+main :: (fn() -> unit)({
+  mut(xs) := [i32(3), i32(1), i32(2)];
+  // SAFETY: 地址、个数和元素大小描述的正是 `xs`。
+  unsafe(qsort((*void)(addr_of(xs(usize(0)))), usize(3), size_of(i32), ascending));
+});
+export(main);
 ```
 
-同样，`c_type("const uint8_t")` 是 `const uint8_t *` 所指的类型。
-
-检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
-未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
-没有头文件，因此没有任何东西检查它：它的类型由作者负责。
-
-## 字符串字面量与 C 字符串
-
-字符串字面量是静态的、以 NUL 结尾的数据，所以凡是期望 `*char` 或 `*u8` 的地方，它就是 C 字符串本身：外部函数的参数、
-Yo 函数的参数（`f("abc")`，其中 `f :: (fn(s : *char) -> …)`），以及 C 可变参数位置（`printf("%s %zu\n", "abc", n)`）。
-`&str` 值则不同：它是一个（指针，长度）对，字节不一定以 NUL 结尾；它不能传给 `*char` 参数，放在 C 可变参数位置是一个错误
-（C 的 `...` 会把这个对读成两个参数）。请改传 C 字符串：对 `String` 或 `&str` 用 `s.to_cstr().ptr().unwrap()`，
-或者为 `%.*s` 传长度和指针。
-
-C 可变参数位置上的整数按其 Yo 类型对应的 C 类型传递：`usize` 是 `size_t`（`%zu`），`isize` 是 `intptr_t`（`%zd`），
-`i64` 是 `int64_t`，在每个目标上都如此，包括 32 位目标。
-
-## 限制
-
-- 把 Yo 结构体采纳为 C 结构体（`Point : Type`，而 `Point` 已经是一个 Yo `struct`）会把该
-  Yo 类型降低为 C 名字且不生成自己的定义；布局以头文件的定义为准。这样的字段就是已有的类型
-  本身，所以 glob 会保留已有的 `Point` 绑定，而不是重新绑定它（那会被禁止遮蔽规则拒绝）。
-- Yo 结构体可以只写出 C 的一部分字段；没有写出的字段在 Yo 构造的值中为零。`size_of(Point)` 与
-  `align_of(Point)` 就是 C 自己的值，因此集合或 `Box` 会留出 C 所需的空间。与 `size_of(int)` 一样，只有
-  C 编译器知道它们：不能用它们构成数组类型的长度或其他编译期值。请把 `c_include` 写在第一个需要该大小的
-  函数之前；写在其后，这次采纳就是错误 E0638。
-- 枚举以同样的方式采纳：`Heat :: enum(Cold = 1, Warm = 7)`。变体的名字可以与 C 的常量不同，因此请给每个
-  变体写出头文件中对应常量的数值：没有任何检查会比较它们。
-
-## 指针
-
-Yo 使用指针 (`*(T)`) 进行直接内存访问，类似 C。对原始指针的解引用、算术运算等危险操作需要显式 `unsafe(...)` 包装 — 详见下文 [内存安全](#内存安全)。
+反过来，把 C 函数用作 Yo 的函数值是原始操作（在 `unsafe(...)` 之外是 E1001）。通过函数值进行的调用不需要 `unsafe`，所以产生
+这个值的代码要为之后的每次调用负责：
 
 ```yo
-// 指针类型：*(T)
-mut(x) := i32(1);
-mut(y) := i32(2);
+C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
 
-swap :: (fn(a : *i32, b : *i32) -> unit)(
-  unsafe({
-    tmp := a.*; // 解引用指针
-    a.* = b.*;
-    b.* = tmp;
-  })
-);
-
-unsafe(swap(addr_of(x), addr_of(y))); // 传入 x 和 y 的指针
-// 现在 x == 2, y == 1
+// SAFETY: toupper 对 EOF 和 0..=255 有定义，97 在其中。
+upper := apply(unsafe(C.toupper), i32(97));
 ```
 
-日常的就地修改应优先使用 `name : &mut T` 参数形式（见[Type Methods](./FUNCTIONS.md#类型方法)）——它在 C 中降为相同的 `T*` ABI，但保持安全，调用方用 `&mut` 借出位置（`swap(&mut x, &mut y)`），而不是取裸地址。原始 `*(T)` 仅保留给 FFI 和本节涉及的底层场景。
+如果无法负责，就传一个先检查参数再调用它的 Yo 函数。`upper :: C.toupper` 不产生值。它是这个 C 函数的第二个名字，对它的调用
+就是 C 调用。
 
-当 `x` 是 `&T` 参数或其中的位置（`addr_of(x.field)`）时，`addr_of(x)` 是错误 E0921：`&T` 参数作为调用方值的副本传入，因此它的地址是被调用方的副本，调用返回后即悬空。需要调用方地址的代码应接受 `x : *T` 并由调用方传入 `addr_of(place)`，或接受按指针传递的 `x : &mut T`。对该参数的捕获指向同一个副本，因此在闭包、`io.async` 体或生成器中对捕获（`x`、`{ y : x }`、`{ y : &x.f }`）取 `addr_of` 同样是 E0921。结果可能持有该引用的函数（返回 `&T`、`&mut T`、`Option(&T)`，或 `Impl(...)`：闭包、future、迭代器）按指针接收 `&T` 参数，保留 `addr_of`，在它返回的体中也是如此；prelude 中 `Array` 的 `Index` 实现正是这样取得元素的。`T` 在自身存储中持有 `UnsafeCell` 的 `&T`（`Cell`、用户自定义的单元）同样如此：它的地址就是调用方的地址，`UnsafeCell.get` 与 `Cell.set` 正是这样到达调用方的单元的。
+## 两种后端的差别
 
-### 指针操作
+Yo 经由 LLVM IR 或经由 C 编译（[INSTALL.md](./INSTALL.md#c-还是-llvm-ir--backend)），一个绑定可能在其中一种可用，在另一种不可用。
+LLVM 后端不能编译某样东西时，构建以 E1510 停止并指出它，这时用 `--backend c`（`build.yo` 中是 `backend : .C`）可以构建这个程序：
+
+| 你的绑定中有 | LLVM 后端 | C 后端 |
+| --- | --- | --- |
+| 含位域的结构体，按值使用 | E1510 | clang 可用；gcc 可能拒绝（E0638） |
+| packed 结构体，按值使用 | E1510 | 可用 |
+| `__m128i` 这样的向量类型，按值使用 | E1510 | 可用 |
+| 写入对应 C 的 `int` 的 `bool` 字段 | E1510；请改为构造新的结构体值 | 可用 |
+| C 结构体的数组字段 | 可用 | C 编译器拒绝 |
+
+如果程序既需要数组字段，又需要其他几项之一，请为所用后端不支持的那部分写一个小的 C 函数。
+
+## 裸指针
+
+`*T` 是裸指针。持有、存储、比较和转换它都是安全的；透过它访问则不是。哪些操作需要 `unsafe(...)`，完整列表见
+[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe哪些操作写在里面)。在 Yo 代码中请优先使用 `&T`、`&mut T` 和集合；裸指针用于 C，
+以及数据结构的内部。
 
 ```yo
-// 使用 addr_of 创建指针
 mut(x) := i32(42);
-ptr := unsafe(addr_of(x)); // ptr: *(i32)
-// 使用 .* 解引用（需要 unsafe — 可能读取无效内存）
-value := unsafe(ptr.*); // value == 42
-// 通过指针修改（需要 unsafe — 可能写入悬空指针）
-unsafe(ptr.* = i32(100)); // x 现在是 100
-// 指针算术（需要 unsafe — 可能产生越界地址）
-arr := [i32(1), i32(2), i32(3), i32(4), i32(5)];
-first := unsafe(addr_of(arr(usize(0)))); // 指向第一个元素的指针
-third := unsafe(first.add(usize(2))); // 指向第三个元素
-three := unsafe(third.*); // three == 3
-// 指针类型转换（安全 — 只修改地址的类型标签）
-float_ptr := (*f32)(first); // 将指针转换为 *(f32)
+p := unsafe(addr_of(x)); // p : *i32
+v := unsafe(p.*); // 读取：42
+unsafe(p.* = i32(100)); // 写入：x 是 100
+
+arr := [i32(1), i32(2), i32(3)];
+first := unsafe(addr_of(arr(usize(0))));
+third := unsafe(first.add(usize(2))); // 向后两个元素
+three := unsafe(third.*); // 3
+
+bytes := (*u8)(first); // 转换只改变类型
 ```
 
-### 指针算术与比较
+### 取地址
 
-指针算术使用方法 — `p.add(n)`、`p.sub(n)`、`p.offset_from(q)` — 需要 `unsafe(...)` 包装；指针比较使用普通运算符（`==`、`!=`、`<`、`<=`、`>`、`>=`，经由 `*(T)` 上的 `Eq`/`Ord` impl）并保持安全 — 比较地址本身不会破坏内存安全。注意 `*(T) ==` 比较的是地址（同一性），而 `Rc(T)` 这样的句柄通过自己的 `Eq` impl 比较值。
+`addr_of(x)` 是绑定、字段或元素的地址。只要那个位置还存在、没有被移动，它就有效。
 
-```yo
-{ assert } :: import("std/assert");
+**对 `&T` 参数取 `addr_of` 是 E0921**，对它的字段或对它的捕获取地址也一样。较小的 `&T` 以副本传递，取到的会是副本的地址。需要
+调用者的地址时，请接受 `x : *T` 或 `x : &mut T`。有两种 `&T` 参数总是按地址传递，可以使用 `addr_of`：结果可能持有这个引用的函数
+的参数，以及类型中含有 `UnsafeCell` 的参数。
 
-test("Pointer arithmetic", {
-  x := 12;
-  p := unsafe(addr_of(x));
+### 算术与比较
 
-  // 加法和减法（需要 unsafe — 可能产生越界地址）
-  q := unsafe(p.add(2)); // 指针前进 2 个元素
-  z := unsafe(q.sub(2)); // 指针后退 2 个元素
-  // 比较运算符（安全 — 地址只是数据）
-  assert(q > p); // q 在 p 之后
-  assert(p < q); // p 在 q 之前
-  assert(q >= p); // 大于等于
-  assert(p <= q); // 小于等于
-  assert(z == p); // 相等（相同地址）
-  assert(p != q); // 不相等
-  // 指针差值同样需要 unsafe（假定两指针指向同一对象）
-  diff := unsafe(q.offset_from(p)); // 距离：2 个元素
-  assert(diff == 2);
-});
-```
+| 调用 | 结果 |
+| --- | --- |
+| `p.add(n)`、`p.sub(n)` | 向后或向前 `n` 个元素的指针；`n : usize` |
+| `p.offset_from(q)` | 以元素计的距离，类型是 `isize`；两者必须指向同一块分配 |
+| `p == q`、`p < q`…… | 比较地址；是安全的 |
+| `p.clone()` | 同一个指针，不是它指向的值。所指值的成员写作 `p.*.name` |
 
-### 指针操作参考
+一个元素是 `size_of(T)` 个字节。`*void`、指向不透明类型的指针和 `*[T]` 没有元素大小，对它们做算术是 E0639：请先转换成 `*u8`，按
+字节计数。对大小为 0 的类型，`add` 和 `sub` 返回同一个指针，`offset_from` 会 panic。
 
-算术（方法，需要 `unsafe(...)`）：
+### 写入新的内存：`consume`
 
-- `p.add(n)` ：前进 `n` 个元素
-- `p.sub(n)` ：后退 `n` 个元素
-- `p.offset_from(q)` ：带符号的元素距离（`isize`）
-
-在每个目标平台上，一个元素都是 `size_of(T)` 个字节：
-
-- 指向类型的大小为 0 时（例如 `*unit`），`add` 和 `sub` 返回原指针（计数仍会求值），`offset_from` 会 panic，因为没有任何元素个数能分隔两个地址。
-- `*void`、指向不透明 extern 类型的指针（`c_include` 中的 `FILE : Type`）以及指向非定长类型的指针（`*[T]`、`*str`）没有可用来计数的大小：三个方法都是编译期错误（E0639）。先转换：`(*u8)(p).add(n)` 以字节计数。
-
-比较（普通运算符，经由 `*(T)` 上的 `Eq`/`Ord` impl，安全）：
-
-- `==` / `!=` ：地址相等 / 不等
-- `<` / `<=` / `>` / `>=` ：地址排序
-
-### consume 函数
-
-`consume` 告诉编译器你正在初始化内存，而不是覆盖已有的值。这可以防止尝试 drop 未初始化的内存：
+`p.* = v` 先 drop `p` 处的旧值，再写入新值。新的内存里没有旧值，所以那里要写 `consume(p.* = v)`，它什么都不 drop：
 
 ```yo
-// 不使用 consume - 错误：尝试 drop 未初始化的值
-ptr.* = some_value; // 危险！
-// 使用 consume - OK：初始化，不 drop
-consume(ptr.* = some_value);
-```
+{ malloc, free } :: import("std/libc/stdlib");
 
-对其他任何参数，`consume(x)` 会移动 `x`（之后再使用会报 "use of moved value"）；由于它返回 `unit`，它就是该值的最后一个所有者：被拥有的值在 consume 处释放，与 `drop(x)` 的释放完全相同。不拥有其值的绑定（`&T` 借用）只会被标记为已移动。
-
-更多指针示例请参阅 `tests/ptr.test.yo`。
-
-### 可空指针
-
-Yo 使用 `Option(*(T))` 来表示可空指针：
-
-```yo
-// malloc 返回 Option(*(void))，它不是泛型函数，使用前先转换。
-some_ptr := unsafe(malloc(size_of(i32)));
 match(
-  some_ptr,
-  .Some(vp) => {
-    ptr := (*i32)(vp);
-    unsafe(consume(ptr.* = i32(42)));
-    unsafe(printf("value: %d\n", ptr.*));
-    unsafe(free(some_ptr));
+  unsafe(malloc(size_of(String))), // Option(*void)：malloc 可能失败
+  .Some(raw) => {
+    p := (*String)(raw);
+    // SAFETY: 这个块是新的，大小正好是一个 String。
+    unsafe(consume(p.* = String.from("made by hand")));
+    unsafe(drop_in_place(p)); // 释放 String 拥有的东西
+    unsafe(free(.Some(raw))); // 然后释放这个块
   },
-  .None => {
-    unsafe(printf("Allocation failed\n"));
-  }
+  .None => ()
 );
 ```
 
-**注意**：裸指针是不安全的。请尽可能使用 `Rc`、`Arc`、`Box` 和拥有所有权的集合来进行安全的内存管理。
+对其他任何参数，`consume(x)` 都会移动 `x` 并把它 drop，与 `drop(x)` 相同。
 
-### 句柄的 `Option` 就是一个指针
+### 可能为空的指针
 
-当 `T` 是裸指针**或**计数或装箱的句柄（`Rc`、`Arc`、`Box`）时，`Option(T)` 直接编译为裸指针，用 `NULL` 表示 `.None`。同样的 niche 优化也适用于「一个无字段变体 + 一个单字段句柄载荷」的二变体枚举。没有 tag 字、没有额外填充：`size_of` 就是指针本身的大小，对这类值的 `match` 编译为一次 NULL 判断。
+`*T` 不为空。C 的指针可能为空时，写 `Option(*T)` 或 `?*T`，并对它做 `match`。它占一个机器字，以 `NULL` 表示 `.None`，所以在参数、
+结果和字段中都与 C 的布局相同。`Rc`、`Arc` 或 `Box` 的 `Option` 同样占一个字；只有一个这样的载荷、另一个变体没有载荷的枚举也是如此：
 
 ```yo
-sz_opt :: size_of(Option(*i32)); // == size_of(*i32) —— 就是指针本身
-sz_box :: size_of(Box(i32)); // == size_of(*u8)   —— 就是句柄本身
+sz_opt :: size_of(Option(*i32)); // == size_of(*i32)
 Tree :: enum(Empty, Node(child : Rc(Self)));
-sz_tree :: size_of(Tree); // == size_of(*u8)   —— NULL 即 Empty
-```
-
-### 内存安全
-
-面向用户的指南见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md) —— 覆盖默认安全的契约、`&mut T` 参数、包住每个原始操作的 `unsafe(...)`、`// SAFETY:` 注释约定、`yo unsafe-report`、`unwrap` 与 `expect` 的前置条件，以及整数算术规则（溢出、除以零和越界移位都会中止程序）。
-
-所有权、移动与拷贝、`&T`/`&mut T` 引用及其来源，以及编译器检查的借用规则，见 [OWNERSHIP_AND_BORROWING.md](OWNERSHIP_AND_BORROWING.md)。
-
-Yo 的安全模型是分层的（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）：
-
-- **`Rc(T)`** 是引用计数的单元，在最后一个句柄处自动释放（环会泄漏，除非用 `Weak` 打破），从构造上保证内存安全。
-- **`Arc(T)`** 提供跨线程的原子 RC 共享所有权；`Send` 值通过移动转移到另一个线程。
-- **`*(T)` 原始指针**可以在任何文件中书写和持有。每个作用于它的操作都要写在 `unsafe(...)` 里，写在外面就是 E1001。
-
-`unsafe(...)` 是一个普通的内建函数调用，接受一个表达式作为参数。它纯粹是编译时标记 — 在代码生成阶段会被还原为其内部表达式，没有运行时开销。
-
-```yo
-// 指针解引用需要 unsafe：
-read :: (fn(p : *i32) -> i32)(unsafe(p.*));
-
-// 指针算术同样：
-advance :: (fn(p : *i32, n : usize) -> *i32)(unsafe(p.add(n)));
-
-// 使用块的多语句 unsafe：
-write_and_read :: (fn(p : *i32, v : i32) -> i32)(
-  unsafe({
-    p.* = v;
-    p.*
-  })
-);
-
-// 指针比较（==、< 等）和 *(T) 类型转换（如 (*u8)(p)）
-// 保持安全 — 它们不解引用，因此不被门控。
-```
-
-**需要 `unsafe(...)` 的操作**：指针解引用（`.*`）、`consume(p.* = v)`、指针算术（`.add(n)`、`.sub(n)`、`.offset_from(q)`）、`addr_of(x)`、C 调用、把 C 函数变成函数值、`asm(...)`、读取 union 成员，以及把原始指针传给签名接收它的函数。
-
-**不需要包装的操作**：书写指针类型、存储和返回指针、指针比较（`<`、`==` 等）、指针类型转换（`(*u8)(p)`）。
-
-不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。
-
-如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块和 `extern(...)` 声明，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
-
-```yo ignore
-main :: (fn() -> unit)({
-  x := i32(42);
-  p := addr_of(x); // error[E1001]：取地址是原始操作
-  v := unsafe(x); // error[E1002]：这个 `unsafe(...)` 没有包住任何原始操作
-});
-```
-
-```yo
-main :: (fn() -> unit)({
-  x := i32(42);
-  p := unsafe(addr_of(x));
-  v := unsafe(p.*); // OK
-});
-```
-
-### `&mut` 参数
-
-要在不使用原始指针的情况下实现原地修改，请使用 `name : &mut T` 参数。`&mut` 加在参数类型之前，参数行为类似于调用方变量的绑定 — 读取访问当前值，写入更新调用方的存储。在代码生成时 `name : &mut T` 在 C 中降低为 `T*`；调用方用 `&mut x` 借出该位置，编译器传递它的地址。
-
-```yo
-{ assert } :: import("std/assert");
-
-swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({
-  tmp := a.*;
-  a.* = b.*;
-  b.* = tmp;
-});
-
-increment :: (fn(n : &mut i32) -> unit)({
-  n.* = (n.* + i32(1));
-});
-
-main :: (fn() -> unit)({
-  mut(x) := i32(1);
-  mut(y) := i32(2);
-  swap(&mut x, &mut y); // 调用点用 `&mut` 借出每个位置
-  assert(x == i32(2), "swapped");
-  assert(y == i32(1), "swapped");
-
-  mut(counter) := i32(0);
-  increment(&mut counter);
-  increment(&mut counter);
-  assert(counter == i32(2), "incremented");
-});
-```
-
-编译期参数把模式写在类型上（`comptime(x) : &mut T`）。对于链式调用，将 `&mut T` 参数传递给另一个函数的 `&mut T` 参数按预期工作（该参数本身已持有借用，所以直接书写）：
-
-```yo
-double :: (fn(n : &mut i32) -> unit)({
-  n.* = (n.* + n.*);
-});
-
-double_both :: (fn(x : &mut i32, y : &mut i32) -> unit)({
-  double(x); // 将借用透传给 double 的 `&mut` 参数
-  double(y);
-});
-```
-
-### RAII（资源获取即初始化）
-
-Yo 自动管理内存：拥有所有权的值在其所有者的作用域结束时被 drop，计数单元（`Rc`、`Arc`）在引用计数降为零时被释放。
-
-```yo
-demo :: (fn() -> unit)({
-  x := String.from("World!"); // x 拥有缓冲区
-  // ... 使用 x ...
-  // 作用域结束时 x 被 drop，其缓冲区随之释放
-});
+sz_tree :: size_of(Tree); // == size_of(*u8)：NULL 就是 Empty
 ```

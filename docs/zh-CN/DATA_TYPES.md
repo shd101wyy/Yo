@@ -418,7 +418,7 @@ export(main);
 
 在内存中，枚举是一个标签加上所持变体的载荷，大小按最大的载荷计算。只有一个变体的枚举也带标签，所以只包一个值的类型应写成
 `newtype`，它没有开销。指针或句柄（`Rc`、`Arc`、`Box`）的 `Option` 没有标签：`.None` 就是空指针
-（[FFI.md](./FFI.md#句柄的-option-就是一个指针)）。
+（[FFI.md](./FFI.md#可能为空的指针)）。
 
 ```yo
 Option :: (fn(comptime(T) : Type) -> comptime(Type))(

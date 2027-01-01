@@ -154,8 +154,8 @@ Safe mode's promises cover **Yo-emitted C in files that do not carry
   `unsafe(...)`, union member reads (since 2026-09-28) — gated behind the pragma today (`src/evaluator/memory_safety.yo`),
   audited by `yo unsafe-report` / `public_safe_report`.
 - The C compiler and libc themselves (miscompiles, libc bugs).
-- Stack exhaustion on unbounded recursion — best-effort forever (1 GiB worker stack +
-  `YO_MAIN_STACK_MB`); even Rust does not promise this away.
+- Stack exhaustion on unbounded recursion — best-effort forever (`main_stack_size`, and
+  a message on stderr); even Rust does not promise this away.
 - Data races inside `AllowUnsafe` files. Safe parallelism is already designed
   (`Send`/`Acyclic`); this plan does not touch it.
 
