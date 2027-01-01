@@ -1256,8 +1256,7 @@ binds the refinement type itself).
 
 **std has ready-made refinements.** `std/spec/refine` has `NonZero(T)` and
 `Bounded(T, lo, hi)`; `std/spec/numeric` has `Positive(T)`, `Negative(T)`,
-`NonNegative(T)`, `NonPositive(T)`, `Even(T)` and `Odd(T)`. `Odd` says `(x % 2) == 1`,
-which no negative number satisfies. They attach concrete predicates by spelling the predicate ghost INSIDE the alias body — the
+`NonNegative(T)`, `NonPositive(T)`, `Even(T)` and `Odd(T)`. They attach concrete predicates by spelling the predicate ghost INSIDE the alias body — the
 alias's comptime parameters are in scope at ghost creation, so each
 `NonZero(i32)` evaluation creates a fully concrete predicate. Each family
 and its gate declare the bound their predicate needs: `NonZero`, `Positive`,

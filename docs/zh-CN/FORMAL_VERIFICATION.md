@@ -1093,7 +1093,7 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 
 **std 提供了现成的精化。** `std/spec/refine` 有 `NonZero(T)` 与 `Bounded(T, lo, hi)`；
 `std/spec/numeric` 有 `Positive(T)`、`Negative(T)`、`NonNegative(T)`、`NonPositive(T)`、`Even(T)` 与
-`Odd(T)`。`Odd` 的谓词是 `(x % 2) == 1`，任何负数都不满足它。它们通过在别名体**内部**拼写谓词幽灵来附加具体谓词——别名的编译期参数在创建幽灵时
+`Odd(T)`。它们通过在别名体**内部**拼写谓词幽灵来附加具体谓词——别名的编译期参数在创建幽灵时
 可见，所以每次求值 `NonZero(i32)` 都会创建一个完全具体的谓词。每个类型族及其门函数声明其
 谓词需要的约束：`NonZero`、`Positive`、`Negative`、`NonNegative`、`NonPositive`、`Even`
 与 `Odd` 接受 `where(T <: Integer)`，`Bounded` 接受 `where(T <: (Comptime, Ord(T)))`，
