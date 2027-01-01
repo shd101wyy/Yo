@@ -1,10 +1,9 @@
-//! A thread that the program starts has 2 MiB of stack on Linux and macOS
+//! A thread that the program starts has 2 MiB of stack on every platform
 //! (VERDICTS-142.main-thread). The C library's own default is 128 KB with musl
 //! and 512 KB on macOS, where the deep calls below ended the program with a
 //! signal. `main` has about 8 MiB; that it runs on the main thread is the cli-case
 //! `main-runs-on-the-main-thread`.
 pragma(Pragma.SkipWasm); // OS threads
-pragma(Pragma.SkipWindows); // a thread has 1 MiB there
 { assert } :: import("std/assert");
 { AtomicU64, MemoryOrder } :: import("std/sync/atomic");
 { Thread, ThreadPool, spawn, spawn_blocking } :: import("std/thread");
@@ -20,7 +19,8 @@ depth :: (fn(n : u64) -> u64)(
 /// About 0.9 MB without optimization.
 DEEP :: u64(9000);
 test("a call deeper than 2 MiB in main", {
-  // About 4 MB.
+  // About 4 MB: more than the 1 MiB that Windows gives a program whose linker
+  // was asked for nothing.
   assert(depth(u64(40000)) == u64(40000), "every level returned");
 });
 test("a deep call in a Thread", {

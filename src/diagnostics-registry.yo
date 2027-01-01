@@ -175,6 +175,10 @@ json :: import("std/encoding/json");
   E_BACKEND_OPTION,
   E_BACKEND_FUNCTION,
   E_BODY_TYPES,
+  E_C_LIBRARY_SOURCE,
+  E_OBJECTIVE_C,
+  E_FRAMEWORK_TARGET,
+  E_MODULE_LINKS_A_YO_LIBRARY,
   suggest_name
 } :: import("./diagnostics.yo");
 /// One registry entry: a code, its bilingual prose, and one bad→good
@@ -950,12 +954,12 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_RC_PAYLOAD_WRITE,
-      "a write through an `Rc` handle",
-      "经由 `Rc` 句柄的写入",
-      "A place in an `Rc`'s payload is written: an assignment to `h.*` or to a place under it, a `&mut` argument, or a `self : &mut Self` receiver whose place crosses the handle's dereference.",
-      "写入了 `Rc` 载荷中的位置：对 `h.*` 或其下的位置赋值，或者以 `&mut` 实参、`self : &mut Self` 接收者的形式借出跨过句柄解引用的位置。",
-      "An `Rc(T)` is Rust's `Rc`: copying the handle shares one cell, so the payload is read-only through the handle. A write through one handle would be seen through every other handle to the cell, and a borrow of the payload held elsewhere (a `&` lent to a future across an `await`, for one) would change under it. Shared state that is mutated goes through a door instead. `RefCell(T)` (`std/sync/refcell`) is the usual one: share an `Rc(RefCell(T))` and write inside `h.*.with_mut(v => ...)`, which checks at run time that no other access is running. `Rc.get_mut(&mut h)` gives `.Some(&mut T)` when no other `Rc` or `Weak` shares the cell, and `.None` otherwise; it never clones. `Rc.make_mut(&mut h)` (`T <: Clone`) gives `&mut T` after moving `h` to a fresh cell when the cell is shared, so the other handles keep the old value. `Rc.try_unwrap(h)` takes the payload out of the only handle. A value that is not shared at all is owned uniquely: a plain value, or a `Box(T)` for a stable address. Across threads, use `Arc(Mutex(T))`, `Arc(RwLock(T))` or atomics.",
-      "`Rc(T)` 就是 Rust 的 `Rc`：复制句柄会共享同一个单元，因此载荷经由句柄是只读的。经由一个句柄的写入会被指向该单元的所有其他句柄看到，而别处持有的载荷借用（例如跨越 `await` 借给 future 的 `&`）会在其下发生改变。需要修改的共享状态应改走“门”。最常用的是 `RefCell(T)`（`std/sync/refcell`）：共享 `Rc(RefCell(T))`，并在 `h.*.with_mut(v => ...)` 中写入，它会在运行时检查没有其他访问正在进行。`Rc.get_mut(&mut h)` 在没有其他 `Rc` 或 `Weak` 共享该单元时给出 `.Some(&mut T)`，否则为 `.None`；它从不克隆。`Rc.make_mut(&mut h)`（要求 `T <: Clone`）在单元被共享时先把 `h` 移到一个新单元，再给出 `&mut T`，因此其他句柄保留旧值。`Rc.try_unwrap(h)` 从唯一的句柄中取出载荷。根本不共享的值应唯一拥有：普通值，或需要稳定地址时用 `Box(T)`。跨线程请使用 `Arc(Mutex(T))`、`Arc(RwLock(T))` 或原子类型。",
+      "a write through an `Rc` or `Arc` handle",
+      "经由 `Rc` 或 `Arc` 句柄的写入",
+      "A place in the payload of an `Rc` or an `Arc` is written: an assignment to `h.*` or to a place under it, a `&mut` argument, a `&mut` borrow or result, or a `self : &mut Self` receiver whose place crosses the handle's dereference, a method of a `Dyn` included.",
+      "写入了 `Rc` 或 `Arc` 载荷中的位置：对 `h.*` 或其下的位置赋值，或者以 `&mut` 实参、`&mut` 借用或结果、`self : &mut Self` 接收者（包括 `Dyn` 的方法）的形式借出跨过句柄解引用的位置。",
+      "An `Rc(T)` is Rust's `Rc`: copying the handle shares one cell, so the payload is read-only through the handle. A write through one handle would be seen through every other handle to the cell, and a borrow of the payload held elsewhere (a `&` lent to a future across an `await`, for one) would change under it. Shared state that is mutated goes through a door instead. `RefCell(T)` (`std/sync/refcell`) is the usual one: share an `Rc(RefCell(T))` and write inside `h.*.with_mut(v => ...)`, which checks at run time that no other access is running. `Rc.get_mut(&mut h)` gives `.Some(&mut T)` when no other `Rc` or `Weak` shares the cell, and `.None` otherwise; it never clones. `Rc.make_mut(&mut h)` (`T <: Clone`) gives `&mut T` after moving `h` to a fresh cell when the cell is shared, so the other handles keep the old value. `Rc.try_unwrap(h)` takes the payload out of the only handle. A value that is not shared at all is owned uniquely: a plain value, or a `Box(T)` for a stable address. The payload of an `Arc` is read-only in the same way, and a write would be a data race besides: across threads, use `Arc(Mutex(T))`, `Arc(RwLock(T))` or atomics; `Arc` has `get_mut`, `make_mut` and `try_unwrap` too.",
+      "`Rc(T)` 就是 Rust 的 `Rc`：复制句柄会共享同一个单元，因此载荷经由句柄是只读的。经由一个句柄的写入会被指向该单元的所有其他句柄看到，而别处持有的载荷借用（例如跨越 `await` 借给 future 的 `&`）会在其下发生改变。需要修改的共享状态应改走“门”。最常用的是 `RefCell(T)`（`std/sync/refcell`）：共享 `Rc(RefCell(T))`，并在 `h.*.with_mut(v => ...)` 中写入，它会在运行时检查没有其他访问正在进行。`Rc.get_mut(&mut h)` 在没有其他 `Rc` 或 `Weak` 共享该单元时给出 `.Some(&mut T)`，否则为 `.None`；它从不克隆。`Rc.make_mut(&mut h)`（要求 `T <: Clone`）在单元被共享时先把 `h` 移到一个新单元，再给出 `&mut T`，因此其他句柄保留旧值。`Rc.try_unwrap(h)` 从唯一的句柄中取出载荷。根本不共享的值应唯一拥有：普通值，或需要稳定地址时用 `Box(T)`。`Arc` 的载荷同样是只读的，写入还会造成数据竞争：跨线程请使用 `Arc(Mutex(T))`、`Arc(RwLock(T))` 或原子类型；`Arc` 也有 `get_mut`、`make_mut` 和 `try_unwrap`。",
       "main :: (fn() -> unit)({\n  count := Rc.new(i32(0));\n  other := Rc.clone(count);\n  other.* = i32(1);\n});\nexport(main);\n",
       "{ RefCell } :: import(\"std/sync/refcell\");\nmain :: (fn() -> unit)({\n  count := Rc.new(RefCell(i32).new(i32(0)));\n  other := Rc.clone(count);\n  other.*.with_mut(v => {\n    v.* = i32(1);\n  });\n});\nexport(main);\n",
       "`other` and `count` are two handles to one cell, whose payload is read-only through either; the `RefCell` inside the cell is the door that lets a handle write it, and `count.*.with(v => v)` then reads 1.",
@@ -1584,7 +1588,7 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "`main_stack_size` 不是栈大小，或不在根模块中",
       "`main_stack_size` is declared outside the root module of a program, in a library build, or with a value that is not a `usize` above 0.",
       "`main_stack_size` 声明在程序的根模块之外、声明在库构建中，或者它的值不是大于 0 的 `usize`。",
-      "`main` runs on the process's main thread, with the stack the system gives it: usually 8 MiB (on Windows, on a thread of 1 GiB). A program whose recursion needs more declares `main_stack_size :: usize(n);` in its root module, the file given to `yo compile` or named as `root` in `build.yo`, and its `main` then runs on a thread with a stack of `n` bytes. A module the root imports cannot choose, and a library has no `main`. WebAssembly ignores the declaration.",
+      "`main` runs on the process's main thread, with the stack the system gives it: usually 8 MiB. A program whose recursion needs more declares `main_stack_size :: usize(n);` in its root module, the file given to `yo compile` or named as `root` in `build.yo`, and its `main` then runs on a thread with a stack of `n` bytes. A module the root imports cannot choose, and a library has no `main`. WebAssembly ignores the declaration.",
       "`main` 运行在进程的主线程上，使用系统给它的栈：通常是 8 MiB。递归需要更多栈的程序，在根模块（传给 `yo compile` 的文件，或 `build.yo` 中 `root` 指定的文件）中声明 `main_stack_size :: usize(n);`，它的 `main` 就运行在一个栈为 `n` 字节的线程上。被根模块导入的模块不能选择，库也没有 `main`。WebAssembly 忽略此声明。",
       "main_stack_size :: i32(67108864);\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "main_stack_size :: usize(67108864);\nmain :: (fn() -> unit)(());\nexport(main);\n",
@@ -2599,6 +2603,66 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "$ yo compile app.yo   # after the call is written with one type for both values",
       "A workaround is often to give the two values one type of the program's own, or to call a function that is not generic.",
       "常见的绕过方法是让两个值使用程序自己定义的同一种类型，或调用一个非泛型函数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_C_LIBRARY_SOURCE,
+      "not a source of a C library",
+      "不是 C 库的源文件",
+      "A source of build.c_library is a .c or a .m file, and its path stays inside the package.",
+      "build.c_library 的源文件是 .c 或 .m 文件，并且其路径在包内。",
+      "The C toolchain of yo brings no C++ library for a program, so C++ and Objective-C++ are not built here: build such a library with its own build system, give it a C interface (extern \"C\"), and link the archive with build.system_library. Assembly and headers are no sources either: a header is found through include_dirs. A path is relative to the directory of build.yo and has no `..`, so that all the C which a package brings is in the package and can be read there.",
+      "yo 的 C 工具链不为程序提供 C++ 库，因此这里不构建 C++ 和 Objective-C++：请用该库自己的构建系统构建它，给它一个 C 接口（extern \"C\"），再用 build.system_library 链接归档文件。汇编文件和头文件也不是源文件：头文件通过 include_dirs 找到。路径相对于 build.yo 所在目录，并且不含 `..`，这样一个包带来的所有 C 代码都在包内，可以在那里阅读。",
+      "shell :: build.c_library(.{\n  name : \"shell\",\n  sources : comptime_list(\"native/shell.cpp\")\n});",
+      "shell :: build.c_library(.{\n  name : \"shell\",\n  sources : comptime_list(\"native/shell.c\"),\n  include_dirs : comptime_list(\"native\")\n});",
+      "Every source is C or Objective-C, and lies below build.yo.",
+      "每个源文件都是 C 或 Objective-C，并位于 build.yo 之下。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_OBJECTIVE_C,
+      "Objective-C needs a macOS target and Apple's SDK",
+      "Objective-C 需要 macOS 目标和 Apple 的 SDK",
+      "A .m file is compiled for macOS alone, on a Mac that has Apple's SDK.",
+      ".m 文件只为 macOS 编译，并且只能在装有 Apple SDK 的 Mac 上编译。",
+      "Objective-C is used for Apple's frameworks, whose headers are in the SDK of Xcode or of the Command Line Tools. yo brings nothing of that SDK, so a .m file cannot be built on another system either. Choose the sources by build.target, which is the triple of --target, or this machine's without it; `platform` in a build file is always this machine's.",
+      "Objective-C 用于 Apple 的框架，这些框架的头文件在 Xcode 或 Command Line Tools 的 SDK 中。yo 不附带该 SDK 的任何内容，因此在其他系统上也不能构建 .m 文件。请按 build.target 选择源文件：它是 --target 的三元组，没有该选项时是本机的三元组；构建文件中的 `platform` 始终是本机平台。",
+      "shell :: build.c_library(.{\n  name : \"shell\",\n  sources : comptime_list(\"native/shell_mac.m\")\n});\n$ yo build                     # on Linux\nerror[E1513]: native/shell_mac.m is Objective-C, which is built for macOS alone, and the target is x86_64-unknown-linux-gnu",
+      "macos :: (build.platform_of(build.target) == Platform.Macos);\nshell :: build.c_library(.{\n  name : \"shell\",\n  sources : cond(macos => comptime_list(\"native/shell_mac.m\"), true => comptime_list(\"native/shell_linux.c\"))\n});",
+      "Each target gets the sources that are for it.",
+      "每个目标得到适合它的源文件。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_FRAMEWORK_TARGET,
+      "a macOS framework for another target",
+      "为其他目标链接 macOS 框架",
+      "build.framework names a framework of macOS, and the artifact that links it is built for another system.",
+      "build.framework 指定 macOS 的框架，而链接它的产物是为其他系统构建的。",
+      "Frameworks such as AppKit and Metal are a part of macOS, and no other linker knows them. Link one only where build.target is a macOS target. An artifact with a `target` of its own takes that one into account, and --target on the command line goes before it.",
+      "AppKit 和 Metal 等框架是 macOS 的一部分，其他系统的链接器不认识它们。只在 build.target 是 macOS 目标时链接框架。有自己的 `target` 的产物按该目标处理，而命令行上的 --target 优先于它。",
+      "app.link(build.framework(\"AppKit\"));\n$ yo build --target x86_64-unknown-linux-gnu\nerror[E1514]: \"app\" links the framework AppKit, and its target is x86_64-unknown-linux-gnu",
+      "macos :: (build.platform_of(build.target) == Platform.Macos);\ncond(macos => app.link(build.framework(\"AppKit\")), true => ());",
+      "The framework is linked for macOS alone.",
+      "框架只为 macOS 链接。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_MODULE_LINKS_A_YO_LIBRARY,
+      "a Yo library linked to a module",
+      "把 Yo 库链接到模块",
+      "A module links C: a C library, a system library or a framework. The library here is made from Yo.",
+      "模块链接的是 C：C 库、系统库或框架。这里的库由 Yo 构建。",
+      "A module is compiled into every program that imports it, and mod.link names the C that it calls. What another Yo module has is imported, not linked: write import(\"<package>/<module>\"), or a path. To call the exports of a Yo library through extern(\"Yo\", ...), link the library to the program itself: app.link(lib).",
+      "模块会编译进每个导入它的程序，而 mod.link 指明它所调用的 C。另一个 Yo 模块的内容是导入的，不是链接的：请写 import(\"<package>/<module>\") 或路径。要通过 extern(\"Yo\", ...) 调用 Yo 库的导出，请把库链接到程序本身：app.link(lib)。",
+      "lib :: build.static_library(.{ name : \"lib\", root : \"./src/lib.yo\" });\nmod :: build.module(.{ name : \"default\" });\nmod.link(lib);",
+      "lib :: build.static_library(.{ name : \"lib\", root : \"./src/lib.yo\" });\napp :: build.executable(.{ name : \"app\", root : \"./src/main.yo\" });\napp.link(lib);",
+      "The program links the library, whatever modules it imports.",
+      "无论导入哪些模块，都由程序链接该库。"
     )
   );
   out

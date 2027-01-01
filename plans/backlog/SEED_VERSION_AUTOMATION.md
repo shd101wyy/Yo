@@ -121,6 +121,14 @@ wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-ch
 `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` name it. All three get it together, once `SEED_VERSION` is v0.2.99: the builtins of
 v0.2.98 refuse it for the two libraries, the seed evaluates `std/build.yo`, and one refused call fails the whole module.
 
+## Seed-gated follow-up (2027-01-01): the C libraries of `std/build.yo` get builtins of their own (VERDICTS-142 A1)
+
+`build.c_library`, `build.framework` and `build.target`/`platform_of` go through older builtins with more arguments, and
+three `comptime_assert`s in `std/build.yo` tell a `yo` that does not know them what to do. **Generation A, once
+`SEED_VERSION` carries the release that has them:** `__yo_build_c_library`, `__yo_build_framework` and
+`__yo_build_platform_of` in `src/evaluator/builtins/build.yo`, beside the long forms. **Generation B, a seed later:** the
+wrappers call those, and the long forms and the asserts go.
+
 ## Seed-gated follow-up (2026-12-31): the heap reports' label is a `cond` value (v0.2.99)
 
 `std/heap/debug.yo` and `std/heap/tlsf.yo` write the label of their report line into a local buffer with `snprintf`.

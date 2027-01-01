@@ -1,0 +1,18 @@
+build :: import("std/build");
+
+which :: build.option(.{ name : "case", description : "What is wrong", default : "" });
+app :: build.executable(.{ name : "viewer", root : "./src/main.yo" });
+mod :: build.module(.{ name : "default" });
+install :: build.step("install", "Build it");
+install.depend_on(app);
+cond(
+  (which == "cpp") => app.link(build.c_library(.{ name : "shell", sources : comptime_list("native/shell.cpp") })),
+  (which == "outside") => app.link(build.c_library(.{ name : "shell", sources : comptime_list("native/../../shell.c") })),
+  (which == "absolute") => app.link(build.c_library(.{ name : "shell", sources : comptime_list("/native/shell.c") })),
+  (which == "none") => app.link(build.c_library(.{ name : "shell", sources : comptime_list("").cdr() })),
+  (which == "object") => app.link(build.c_library(.{ name : "shell", sources : comptime_list("native/shell.m"), c_flags : "-O2 native/other.o" })),
+  (which == "objective-c") => app.link(build.c_library(.{ name : "shell", sources : comptime_list("native/shell.m") })),
+  (which == "framework") => app.link(build.framework("AppKit")),
+  (which == "yo-library") => mod.link(build.static_library(.{ name : "helper", root : "./src/helper.yo" })),
+  true => ()
+);

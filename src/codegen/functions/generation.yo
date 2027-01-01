@@ -36,7 +36,7 @@
 { generate_sys_runtime, generate_tls_runtime } :: import("../async/runtime-io-common.yo");
 { generate_async_runtime } :: import("../async/runtime.yo");
 { native_io_entry_c_name } :: import("../async/runtime-core.yo");
-{ WINDOWS_MAIN_STACK_SIZE, generate_stack_runtime } :: import("./stack-runtime.yo");
+{ generate_stack_runtime } :: import("./stack-runtime.yo");
 { generate_parallelism_runtime } :: import("../parallelism/runtime.yo");
 { generate_ref_struct_constructor_functions, generate_ref_enum_constructor_functions, generate_closure_constructor_functions } :: import("./constructors.yo");
 { codegen_fatal } :: import("../constants.yo");
@@ -795,8 +795,8 @@ emit_thread_local_accessors :: (
 /// Generate the C `main()` wrapper that calls `__yo_user_main`. The program
 /// body runs on the process's main thread, or, when the root module declares
 /// `main_stack_size`, on a thread of that stack (`YO_MAIN_STACK_MB` is read by
-/// such a program only). On Windows it always runs on a thread of its own.
-/// WebAssembly has the one thread and ignores the declaration.
+/// such a program only). WebAssembly has the one thread and ignores the
+/// declaration.
 ///
 /// `module_vars` (from emit_module_level_variable_declarations) are initialized
 /// first, by `__yo_main_module_init()`, on the thread the body runs on.
@@ -896,15 +896,10 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
     context.base.emitter.emit_string_line(String.from("}"));
   });
   // The size the root asked for, with `YO_MAIN_STACK_MB` over it.
-  own_stack := match(
-    main_stack_size_decl(),
-    .Some(decl) => Option(u64).Some(decl.bytes),
-    .None => if(is_target_windows(&context.base.target_info), Option(u64).Some(u64(WINDOWS_MAIN_STACK_SIZE)), Option(u64).None)
-  );
   stack_size_lines := match(
-    own_stack,
-    .Some(bytes) =>
-      `  size_t __yo_main_stack = (size_t)${bytes}ULL;
+    main_stack_size_decl(),
+    .Some(decl) =>
+      `  size_t __yo_main_stack = (size_t)${decl.bytes}ULL;
   {
     const char* __yo_stack_mb = getenv("YO_MAIN_STACK_MB");
     if (__yo_stack_mb != NULL) {
@@ -915,7 +910,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
 `,
     .None => String.new()
   );
-  own_thread := own_stack.is_some();
+  own_thread := main_stack_size_decl().is_some();
   if(is_target_posix(&context.base.target_info), {
     init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
     thread_entry := if(
@@ -967,18 +962,44 @@ ${run_body}  return 0;
     context.base.emitter.emit_string(&block);
   }, {
     init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
+    // The stack Windows reserves for the main thread is a word of the linker's
+    // (`src/cli.yo`, `WINDOWS_MAIN_STACK_SIZE`).
     if(is_target_windows(&context.base.target_info), {
-      block :=
+      thread_entry := if(
+        own_thread,
         `
 static DWORD WINAPI __yo_main_thread_entry(LPVOID __yo_unused_arg) {
   (void)__yo_unused_arg;
   __YO_THREAD_FPU_INIT();
+  __yo_main_body();
+  return 0;
+}
+`,
+        String.new()
+      );
+      run_body := if(
+        own_thread,
+        `${stack_size_lines}  // The flag makes the size a reservation, as pthread_attr_setstacksize's is.
+  // Without it Windows commits all of the stack when the program starts.
+  HANDLE __yo_main_thread = CreateThread(
+      NULL, (SIZE_T)__yo_main_stack, __yo_main_thread_entry, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  if (__yo_main_thread != NULL) {
+    WaitForSingleObject(__yo_main_thread, INFINITE);
+    CloseHandle(__yo_main_thread);
+  } else {
+    __yo_main_body();
+  }
+`,
+        String.from("  __yo_main_body();\n")
+      );
+      block :=
+        `
+static void __yo_main_body(void) {
   __yo_is_main_thread = true;
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
-${thread_exit}${dbg_mark}  return 0;
-}
-
+${thread_exit}${dbg_mark}}
+${thread_entry}
 // UTF-8 console I/O for the program's lifetime. Yo emits UTF-8 bytes, but a
 // console decoding them with a legacy ANSI code page (GBK 936, Shift-JIS 932,
 // ...) mojibakes every non-ASCII character, so switch the attached console's
@@ -1018,17 +1039,7 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
   __yo_args = (Slice_uint8_t_u42_){ .data = (uint8_t**)argv, .length = (size_t)argc };
   __yo_win_console_cp_enter();
 
-${stack_size_lines}  // The flag makes the size a reservation, as pthread_attr_setstacksize's is.
-  // Without it Windows commits all of the stack when the program starts.
-  HANDLE __yo_main_thread = CreateThread(
-      NULL, (SIZE_T)__yo_main_stack, __yo_main_thread_entry, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-  if (__yo_main_thread != NULL) {
-    WaitForSingleObject(__yo_main_thread, INFINITE);
-    CloseHandle(__yo_main_thread);
-  } else {
-    __yo_main_thread_entry(NULL);
-  }
-  __yo_win_console_cp_exit();
+${run_body}  __yo_win_console_cp_exit();
   return 0;
 }
 `;

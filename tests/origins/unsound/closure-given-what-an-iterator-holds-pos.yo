@@ -1,0 +1,32 @@
+// expect: accept
+// A closure that captures a reference is given what an iterator holds: by a bound that names the item, by one behind a bare
+// `I <: Iterator` of the impl, and by reference where only the result has the item's type.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+some :: (fn(generic(A : Type, S : Type, F : Type), it : S, pred : F, where(S <: Iterator(Item :: A)), where(F <: (FnMut(item : A) -> bool))) -> bool)({
+  mut(iter) := it;
+  match(iter.next(), .Some(x) => pred(x), .None => false)
+});
+impl(
+  generic(I : Type),
+  where(I <: Iterator),
+  I,
+  first_is : (fn(generic(A : Type, F : Type), self : Self, pred : F, where(Self <: Iterator(Item :: A)), where(F <: (FnMut(item : A) -> bool))) -> bool)({
+    mut(iter) := self;
+    match(iter.next(), .Some(x) => pred(x), .None => false)
+  })
+);
+counts :: (fn(xs : &ArrayList(String), t : &str) -> unit)({
+  a := some(xs.iter(), { t }(s) => (s.len() == t.len()));
+  b := xs.iter().first_is({ t }(s) => (s.len() == t.len()));
+  c := xs.iter().any({ t }(s) => (s.len() == t.len()));
+  d := match(xs.iter().find({ t }(s) => (s.len() == t.len())), .Some(s) => s.len(), .None => usize(0));
+  println(`${a} ${b} ${c} ${d}`);
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("one"));
+  counts(&xs, "two");
+});
+export(main);

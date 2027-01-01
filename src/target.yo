@@ -333,6 +333,13 @@ set_current_target :: (fn(t : &TargetInfo) -> unit)({
 get_current_target :: (fn() -> TargetInfo)(
   g_current_target.with(o => match(o, .Some(t) => t.clone(), .None => host_target()))
 );
+/// What `yo build --target` names: the target of every artifact, whatever its own `target` says.
+(g_build_target : RefCell(Option(String))) = RefCell(Option(String)).new(Option(String).None);
+set_build_target :: (fn(triple : &String) -> unit)({
+  _before := g_build_target.replace(Option(String).Some(triple.clone()));
+});
+/// `build.target` of a build file: the triple of `--target`, or this machine's without it.
+get_build_target :: (fn(ensures(!r.is_empty())) -> (r : String))(g_build_target.with(t => t.clone()).unwrap_or(host_target().triple.clone()));
 // ── Parse target triple ───────────────────────────────────────────────
 /// `parse_os` plus the two cfg names a user is likely to type into a triple
 /// by mistake (`macos`, `wasi`) — used ONLY to phrase a did-you-mean hint,
@@ -591,6 +598,8 @@ export(
   host_target,
   set_current_target,
   get_current_target,
+  set_build_target,
+  get_build_target,
   parse_target,
   clang_triple,
   zig_triple,

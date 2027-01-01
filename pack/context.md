@@ -25,7 +25,7 @@ yo fmt file.yo             # format; --check verifies
 yo build                   # a project: build.yo + yo.toml (yo init creates both)
 ```
 
-- `check` reports `test(...)` body errors only with `--test-bodies`;
+- `check` counts the `test(...)` bodies it did not judge, `--test-bodies` says why;
   `--error-format json` emits spans and repairs. A hollow `io.async` body
   (E0905) is codegen-only: gate with `yo compile --skip-c-compiler`.
 
