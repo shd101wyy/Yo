@@ -19,7 +19,7 @@ and both backends give the same. Nothing compared these before: `backend-llvm.ym
 | `sanitize-address-bare-output-name`, `sanitize-address-keeps-the-heap-calls` | the bundled toolchain has no sanitizer on Windows | as documented |
 | `a-failed-write-keeps-the-old-file` | `ulimit -f` is not there | the case |
 
-`build-cache` has a report of its own (`issues/2027-01-01-on-windows-yo-build-builds-an-unchanged-artifact-again.md`).
+`build-cache` has a report of its own (`issues/fixed/2027-01-01-on-windows-yo-build-builds-an-unchanged-artifact-again.md`).
 
 ## To do
 
