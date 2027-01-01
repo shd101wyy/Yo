@@ -14,7 +14,7 @@
 | 错误 | 在 Yo 中会怎样 |
 | --- | --- |
 | 引用比它指向的值活得更久 | 编译错误：E0911、E0912、E0923 |
-| 值被移动之后再使用，或释放两次 | 编译错误：E0901。一个值只有一个所有者，只被 drop 一次 |
+| 值被移动之后再使用，或释放两次 | 编译错误：E0901。一个值只有一个所有者，只被丢弃一次 |
 | 列表的元素正被借用时让列表增长 | 编译错误：E0911 |
 | 空指针 | 引用永远不为空；可能没有的值是 `Option` |
 | 变量还没有值就读取它 | 写不出来：每个绑定都有值 |
@@ -69,7 +69,7 @@ or_call := scores.max().unwrap_or_else(() => recompute());
 
 ## 引用环会泄漏
 
-`Rc` 或 `Arc` 的单元随最后一个句柄释放。在环中，每个单元都维持着下一个单元存活，所以谁也不会被释放，它们的 `Drop`
+`Rc` 或 `Arc` 的单元随最后一个句柄释放。在环中，每个单元都让下一个单元保持存活，所以谁也不会被释放，它们的 `Drop`
 也永远不会运行。Yo 没有环回收器。泄漏并非不安全：没有任何东西指向已释放的内存。
 
 ```yo
@@ -158,8 +158,8 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 
 ### 原地销毁一个值：`drop_in_place`
 
-`drop_in_place(p)` 把 `p` 处的值 drop 掉，而不移出它：它的 `Drop` 会运行，它拥有的一切都被释放。之后这个位置上是无效的
-字节。请在那里写入新值或释放它，不要读取，也不要再次 drop：
+`drop_in_place(p)` 丢弃 `p` 处的值，而不移出它：它的 `Drop` 会运行，它拥有的一切都被释放。之后这个槽位里是无效的
+字节。请在那里写入新值，或释放这个槽位；不要读取它，也不要再次丢弃：
 
 ```yo
 { free } :: import("std/libc/stdlib");
@@ -215,9 +215,9 @@ export(main);
   或释放。公开的指针字段，或谁都能写的全局值，都是不写 `unsafe` 的代码也能改变的状态。
 - **`&T` 还在使用时，没有人写入它所指的位置**，`UnsafeCell` 的内部除外。`&mut T` 还在使用时，它是到达那个位置的唯一
   途径。
-- **每个值只被 drop 一次。** 通过指针按位复制会产生第二个所有者，除非遗忘第一个。
+- **每个值只被丢弃一次。** 通过指针按位复制会产生第二个所有者，除非遗忘第一个。
 - **你告诉 C 函数的都是真的**：参数类型、长度、由谁释放什么，以及 C 不会留着指向某个值的指针，而这个值之后又被 Yo 移动或
-  drop（[FFI.md](./FFI.md)）。
+  丢弃（[FFI.md](./FFI.md)）。
 
 编译器会用到第三条承诺。它把较小的 `&T` 作为值的副本传递，所以下面的结果取决于 `P` 的大小。这是程序的 bug，
 `yo check --report` 标为 `proved` 的契约在这个程序中也可能不成立：
@@ -274,7 +274,7 @@ impl(
 
 - **分配器比它的内存块和由它得到的每个 `Allocator` 值活得更久**，而且在使用期间它的状态不移动。`Allocator.from(&STATE)`
   只接受模块级的状态，所以不会出错。对 `unsafe(Allocator.from_raw(p))` 则没有任何检查。std 自己那些基于缓冲区的分配器，如果在
-  还有存活的块时被 drop，会 panic。
+  还有存活的块时被丢弃，会 panic。
 - **`Allocator.alloc` 得到的块是裸指针。** `Allocator.free(ptr, size, align)` 需要分配时所用的大小和对齐。
 
 `Io.from_raw(ctx, vtable)` 是建立在你自己的执行器之上的 `Io`，它对 `ctx` 有同样的要求。
@@ -365,7 +365,7 @@ error: the unsafe functions of 1 module(s) rose above the unsafe baseline (RV-1,
 在有 AddressSanitizer 的平台上，`yo test` 在它之下运行每个测试，并让泄漏的测试失败。`yo test --allocator debug` 在所有平台上
 都可用。它让每个测试程序运行在一个会跟踪自己堆的分配器上，并能发现：
 
-- **双重释放，或释放不是它分配的指针。** 程序中止，消息是
+- **重复释放，或释放不是它分配的指针。** 程序中止，消息是
   `debug allocator: double free: free of block #N (S bytes), already freed`，或给出这个指针。
 - **通过悬垂指针写入。** 已释放的块会填上固定的字节，并保留一段时间（最多 64 MiB）。其中的改变在块被放行时或退出时报告：
   `block #N (S bytes) was written after it was freed (first changed byte at offset K)`。
@@ -381,7 +381,7 @@ error: the unsafe functions of 1 module(s) rose above the unsafe baseline (RV-1,
 
 程序可以把 `Debug` 声明为全局分配器来检查自己的堆
 （[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md#进程堆global_allocator)）。那是一个更轻的分配器，没有表，也不保留已释放的块。
-它凭每个块旁边的校验字发现大多数双重释放和外来指针，退出时的报告从不改变退出状态。
+它凭每个块旁边的校验字发现大多数重复释放和外来指针，退出时的报告从不改变退出状态。
 
 ## 这个模型不保证什么
 
