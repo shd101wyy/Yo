@@ -1450,7 +1450,7 @@ impl(
    ```
 
 3. **泛型消费者就是普通的泛型函数。** `where(S <: Stream)`、
-   `where(S <: Stream(Item := i32))` 以及带泛型 `A` 的 `where(S <: Stream(Item := A))`
+   `where(S <: Stream(Item :: i32))` 以及带泛型 `A` 的 `where(S <: Stream(Item :: A))`
    都能接受流的源头和组合链。泛型 `A` 会从实参的 `Stream` impl 中绑定，函数体可以使用它
    （`ArrayList(A)`、`A <: Add(A)`），也可以在该参数上调用 blanket 组合子
    （`s.collect(io)`、`s.map(f)`）。

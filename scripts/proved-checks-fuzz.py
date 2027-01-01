@@ -672,10 +672,10 @@ class Later:
         elif self.kind == 'task':
             self.text = f'fn{n} :: (fn({p}, io : Io) -> u32)(io.await(io.async({{ p0, p1 }}(io) => {{\n  {lines};\n  {x}\n}})));\n'
         elif self.kind == 'gen':
-            self.text = f'it{n} :: (fn({p}) -> Impl(Iterator(Item := u32)))(gen({{ p0, p1 }}() => {{\n  {lines};\n  yield({x});\n}}));\n'
+            self.text = f'it{n} :: (fn({p}) -> Impl(Iterator(Item :: u32)))(gen({{ p0, p1 }}() => {{\n  {lines};\n  yield({x});\n}}));\n'
             step = 'match(g.next(), .Some(v) => { last = v; }, .None => { break; })'
         else:
-            self.text = f'it{n} :: (fn({p}) -> Impl(Coroutine(u32)(Yield := u32, Return := u32)))(coro({{ p0, p1 }}(first : u32) => {{\n  consume(first);\n  {lines};\n  {x}\n}}));\n'
+            self.text = f'it{n} :: (fn({p}) -> Impl(Coroutine(u32)(Yield :: u32, Return :: u32)))(coro({{ p0, p1 }}(first : u32) => {{\n  consume(first);\n  {lines};\n  {x}\n}}));\n'
             step = 'match(g.resume(p1.wrapping_add(last)), .Yielded(v) => { last = v; }, .Complete(_) => { break; })'
         if self.kind in ('gen', 'coro'):
             between = rnd.choice(['poke(p0)', 'poke(last)', 'total = p1', 'poke(turn.wrapping_mul(p1))'])
@@ -1083,8 +1083,8 @@ impl(Steps, Iterator(Item : u32, next : (fn(self : &mut Self) -> Option(u32))({
 })));
 steps :: (fn(x : &mut u32) -> Steps)(unsafe(Steps(_at : addr_of(x.*), n : u32(2))));
 // A value inside something that waits.
-in_gen :: (fn(g : Ring) -> Impl(Iterator(Item := u32)))(gen({ g }() => { yield(u32(1)); consume(g.named()); yield(u32(2)); }));
-in_coro :: (fn(g : Ring) -> Impl(Coroutine(u32)(Yield := u32, Return := u32)))(coro({ g }(first : u32) => { a := yield(first); consume(g.named()); a }));
+in_gen :: (fn(g : Ring) -> Impl(Iterator(Item :: u32)))(gen({ g }() => { yield(u32(1)); consume(g.named()); yield(u32(2)); }));
+in_coro :: (fn(g : Ring) -> Impl(Coroutine(u32)(Yield :: u32, Return :: u32)))(coro({ g }(first : u32) => { a := yield(first); consume(g.named()); a }));
 '''
 
 
@@ -1113,8 +1113,8 @@ class Called:
         ('Tell', 'tell(&mut @)', ['consume(`${c}`)', 'consume(c.clone())', 'consume(c == c)', 'mut(q) := HashMap(Tell, u32).new(); consume(q.insert(c, v))']),
         ('ArrayList(Tell)', 'two_tells(tell(&mut @))', ['consume(c.clone())', 'consume(c == c)', 'consume(c.contains(&c(usize(0))))']),
         ('Steps', 'steps(&mut @)', ['mut(q) := c; consume(q.next())', 'for(c, w => consume(w))', 'consume(c.collect(ArrayList(u32)))', 'consume(c.fold(v, (a, b) => a.wrapping_add(b)))']),
-        ('Impl(Iterator(Item := u32))', 'in_gen(ring(&mut @))', ['consume(c)', 'mut(q) := c; consume(q.next())', 'mut(q) := c; consume(q.next()); consume(q.next()); consume(q.next())', 'for(c, w => consume(w))']),
-        ('Impl(Coroutine(u32)(Yield := u32, Return := u32))', 'in_coro(ring(&mut @))', ['consume(c)', 'mut(q) := c; consume(q.resume(v))', 'mut(q) := c; consume(q.resume(v)); consume(q.resume(v))']),
+        ('Impl(Iterator(Item :: u32))', 'in_gen(ring(&mut @))', ['consume(c)', 'mut(q) := c; consume(q.next())', 'mut(q) := c; consume(q.next()); consume(q.next()); consume(q.next())', 'for(c, w => consume(w))']),
+        ('Impl(Coroutine(u32)(Yield :: u32, Return :: u32))', 'in_coro(ring(&mut @))', ['consume(c)', 'mut(q) := c; consume(q.resume(v))', 'mut(q) := c; consume(q.resume(v)); consume(q.resume(v))']),
         # The block of a task comes from an allocator, and it ends with what it holds.
         ('Allocator', 'pays(&mut t)', ['consume(io.spawn(io.async({ v }(_io) => v), alloc : .Some(c)).await())', 'j := io.spawn(io.async({ v }(_io) => v), alloc : .Some(c)); consume(j.await())']),
         ('Ring', 'ring(&mut @)', ['consume(io.spawn(io.async({ c }(_io) => consume(c.named()))).await())', 'io.await(io.async({ c }(_io) => consume(c.named())))']),
