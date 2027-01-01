@@ -41,6 +41,7 @@
 { AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name, module_text, trace_warm, line_of_row, row_in_text } :: import("../../utils.yo");
 { use_of_moved_value_error, moved_value_type, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
+{ is_constant_of_instance, constant_of_self } :: import("../values/impl-constant.yo");
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
 (g_audit_reference_mode : bool) = debug_knob(`YO_AUDIT_VARIABLE_TY`).is_some();
 { raise_flow_violation, propagate_def_time_errors } :: import("../../types/flowability.yo");
@@ -596,8 +597,14 @@ evaluate_identifier_and_operator :: (
     true => variable_value_type(&variable)
   );
   info := new_expr_info(env, &read_ty);
+  // A constant of the impl that is being evaluated has a value for each instance.
+  read_value := match(
+    &resolved_value,
+    .Some(held) => if(is_constant_of_instance(held), Option(EvalValue).Some(try(constant_of_self(expr, &read_ty, env, ctx))), resolved_value.clone()),
+    .None => Option(EvalValue).None
+  );
   // A reference is the place's runtime address, never a known value.
-  info.set_value(if(reads_reference || is_self_place, Option(EvalValue).None, resolved_value));
+  info.set_value(if(reads_reference || is_self_place, Option(EvalValue).None, read_value));
   expr_info_set_origin_type(&info, Option(TypeValue).Some(if(is_self_place, Rc.clone(read_ty), variable_value_type(&variable))));
   info.set_variable_name(Option(String).Some(variable.*.name.clone()));
   info.set_source_variable(Option(Variable).Some(Rc.clone(variable)));

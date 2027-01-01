@@ -236,25 +236,19 @@ _borrowed_root_walk :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalContex
     .None => Option(Variable).None
   )
 );
-/// Whether a step of the place `lhs` reads the `&mut` reference that a field or a tuple
+/// Whether a step of the place `at` reads the `&mut` reference that a field or a tuple
 /// part holds.
-_goes_through_mut_reference_field :: (fn(lhs : &AstExpr) -> bool)({
-  (cur : AstExpr) = ast_rewritten_node(lhs);
-  while(true, {
-    if(match(reference_field_read_mode(ast_expr_id(&cur)), .Some(is_mut) => is_mut, .None => false), {
-      return(true);
-    });
-    cur = match(
-      Rc.clone(cur),
-      Rc(.FnCall(_, callee, Rc(args), _, _)) => if(
-        ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))),
-        match(args.get(usize(0)), .Some(obj) => ast_rewritten_node(obj), .None => return(false)),
-        ast_rewritten_node(&callee)
-      ),
-      Rc(.Atom(..)) => return(false)
-    );
-  });
-  false
+_goes_through_mut_reference_field :: (fn(at : &AstExpr) -> bool)({
+  step := ast_rewritten_node(at);
+  match(reference_field_read_mode(ast_expr_id(&step)), .Some(is_mut) => is_mut, .None => false) || match(
+    &step,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => if(
+      ast_expr_is_fn_call_of(&step, BF_DOT, Option(usize).Some(usize(2))),
+      match(args.get(usize(0)), .Some(object) => recur(object), .None => false),
+      recur(callee)
+    ),
+    Rc(.Atom(..)) => false
+  )
 });
 /// The binding whose own storage the place `lhs` writes, walking only the
 /// steps that stay inside a copy (see `_borrowed_root_walk`); `.None` when a

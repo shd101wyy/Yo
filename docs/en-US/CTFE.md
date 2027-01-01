@@ -461,8 +461,9 @@ test("Compile-time assertions", {
 });
 ```
 
-A condition that reads a run-time value (a parameter, a local, a call of a function that runs, `runtime(..)`) and
-that nothing decides at compile time is an error: it would check nothing. Use `assert` for it. What a type says about a
+A condition that nothing decides at compile time is an error: it would check nothing. It reads a run-time value (a
+parameter, a local, a call of a function that runs, such as `f()`, `x.m()` or `T.f()`, `runtime(..)`). Use `assert` for
+it. In a generic function each instance decides the condition. What a type says about a
 run-time value is known at compile time, so `comptime_assert(size_of(type_of(x)) == usize(4))` is checked.
 
 ### Compile-Time Expected Errors
