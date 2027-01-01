@@ -2,6 +2,8 @@
 
 **Severity:** S2: `ppp.*.clone()` with `ppp : & & &Foo` has type `& &Foo` where VERDICTS-122 rule 3 says `&Foo`. A program that annotates `&Foo` is refused (E0601), and one that annotates `& &Foo` is accepted.
 
+**Status:** FIXED in v0.2.99.
+
 - Filed: 2026-12-18, found by the `v0292/v122q2` lane (VERDICTS-122 Q2) on the tree-built stage 1 of `origin/integ/v0291` (`4674428bd1`). The lane's head behaves the same.
 - Rule: `plans/verdicts/VERDICTS-122.md` §2. `clone` takes one reference off. `x.clone()` with `x : &U` is `U`'s `clone`. At `U = &Foo` that is the copy of the `&Foo`, so the result has type `&Foo`.
 
@@ -47,3 +49,9 @@ The correct lowering reads through once (`ppp.*.*`, a place of type `&Foo`) and 
 ## Test to land with the fix
 
 In `tests/ref-of-ref.test.yo`, next to "clone takes one reference off": `(q : &_RrOne) = ppp.*.clone();` with `ppp := &pp`.
+
+## Fixed
+
+`_try_structural_copy_clone` reads through a receiver that is a value of type `& &U` once and copies that (`_clone_reads_through_the_value`). A name or a field reads through its own reference before that, and a type parameter `F` at `F = & &U` clones `F`: which of the two references was read is asked of the parameter's own type. The same question repaired `x.v.clone()` with `x.v : T` at `T := &U` (E1301), and the clones of an `Option`, a tuple and a list over `& &U` (E0601).
+
+Test: `tests/reference-type-arguments-nested.test.yo`, "clone takes one reference off, and a type parameter's clone none".
