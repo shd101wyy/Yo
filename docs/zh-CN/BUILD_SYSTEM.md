@@ -35,12 +35,12 @@ my-project/
 │   └── lib.test.yo       ← 库的测试
 ├── .gitignore
 ├── .gitattributes
-├── AGENTS.md             ← AI 编码代理的指引（以 `yo context` 开头）
+├── AGENTS.md             ← AI 编程智能体的指引（以 `yo context` 开头）
 ├── CLAUDE.md             ← 一行：@AGENTS.md
 └── README.md
 ```
 
-这些面向代理的文件仅在不存在时创建。它们不含语言规则的副本，只说明要运行 `yo context`，由它打印所安装版本的规则。
+这些面向智能体的文件仅在不存在时创建。它们不含语言规则的副本，只说明要运行 `yo context`，由它打印所安装版本的规则。
 
 构建输出位于 `yo-out/<target>/` 目录下，按目标三元组组织（类似 Cargo）：
 
@@ -105,7 +105,7 @@ test_step.depend_on(tests);
 | `root`      | `comptime_str` | _（必填）_         | 主源文件路径                           |
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
-| `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
+| `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                 |
 | `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c`。这样的步骤需要 `backend : .C` |
 | `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件。它只影响 `backend : .C`：通过 LLVM 的构建总是分成单元 |
 | `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
@@ -130,7 +130,7 @@ test_step.depend_on(tests);
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
 | `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
-共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。Windows 在程序所在目录查找库，因此 `yo build` 会把所链接的每个 `.dll` 复制一份到 `yo-out/<target>/bin/`。
+共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它的输出方式与静态库相同——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。Windows 在程序所在目录查找库，因此 `yo build` 会把所链接的每个 `.dll` 复制一份到 `yo-out/<target>/bin/`。
 
 ### `TestSuite`
 
@@ -140,7 +140,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_    | 测试文件或目录路径                                             |
 | `target`   | `comptime_str` | `target_host` | 目标三元组                                                     |
 | `exclude`  | `comptime_str` | `""`          | 以逗号分隔、相对项目根的路径，遍历时跳过                       |
-| `verbose`  | `bool`         | `false`       | 逐个打印测试名（`yo test --verbose`）；`yo build --verbose` 会强制开启。`--verbose` 下批量编译还会打印自己的 C 编译命令行（`Compiling with: …`），转发标志是否真正到达 C 编译器在日志里可见 |
+| `verbose`  | `bool`         | `false`       | 逐个打印测试名（`yo test --verbose`）；`yo build --verbose` 会强制开启。`--verbose` 下批量编译还会打印自己的 C 编译命令行（`Compiling with: …`），因此可以在日志里看到转发的标志是否到达 C 编译器 |
 | `bail`     | `bool`         | `false`       | 遇到第一个失败的测试即停止（`yo test --bail`）                 |
 | `parallel` | `usize`        | `1`           | 以 `yo test --parallel N` 传给子进程；该选项被接受但不起作用：测试文件逐个运行 |
 | `timeout`  | `usize`        | `60`          | 每个测试的时间上限（秒，即 `yo test --timeout`）；`0` 表示不限时 |
@@ -163,7 +163,7 @@ test_step.depend_on(tests);
 | ----------------- | ------------------------------------------ |
 | `Backend.Default` | 目标的默认值，与不带该标志的 `yo compile` 相同 |
 | `Backend.C`       | C                                          |
-| `Backend.Llvm`    | LLVM IR（见 INSTALL.md 的“C 还是 LLVM IR”） |
+| `Backend.Llvm`    | LLVM IR（[C 还是 LLVM IR](INSTALL.md#c-还是-llvm-ir--backend)） |
 
 `yo build --backend <c|llvm>` 对每个步骤都优先于该字段。
 
@@ -175,8 +175,8 @@ test_step.depend_on(tests);
 之上做检查和计数）。`yo test --allocator debug` 是测试的泄漏检查
 （[内存安全](MEMORY_SAFETY.md#yo-test---allocator-debug运行时的泄漏与堆误用)）。
 
-`Mimalloc`（`std/heap/mimalloc`）链接与 `std/` 同级的 `vendor/mimalloc` 中捆绑的
-mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模块。缺少它时编译失败，并给出
+`Mimalloc`（`std/heap/mimalloc`）链接与 `std/` 同级的 `vendor/mimalloc` 中自带的
+mimalloc：每个发行包都附带它，源码检出中它是一个 git 子模块。缺少它时编译失败，并给出
 查找的路径；不会退回到系统分配器。在源码检出中运行
 `git -c protocol.file.allow=always submodule update --init`。`scripts/install.sh`
 由发布的单文件 `yo.c` 构建的安装（使用 `--from-source`、`--c-compiler` 或 `--c-flags` 时）
@@ -213,18 +213,18 @@ mingw-w64 的文本在 C 工具链里：`yo toolchain path` 打印的目录中�
 WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许可证文本在这些工具里。以上是我们对许可证的
 理解，不是法律意见。
 
-### 检测器
+### Sanitizer
 
 | 值                 | 描述                               |
 | ------------------ | ---------------------------------- |
-| `Sanitize.None`    | 不使用检测器（默认）               |
+| `Sanitize.None`    | 不使用 sanitizer（默认）               |
 | `Sanitize.Address` | AddressSanitizer 内存错误/泄漏检测 |
 | `Sanitize.Leak`    | LeakSanitizer 仅检测泄漏           |
 | `Sanitize.Thread`  | ThreadSanitizer 检测数据竞争       |
 
 ### 编译目标
 
-`CompilationTarget` 为支持的目标三元组提供了符号名称。推荐使用这些常量，而不是硬编码目标字符串：
+`CompilationTarget` 为支持的目标三元组提供了符号名称。请使用这些常量，而不是硬编码目标字符串：
 
 | 值                                       | 目标三元组             | 说明                       |
 | ---------------------------------------- | ---------------------- | -------------------------- |
@@ -263,7 +263,7 @@ Level 1: app                    （依赖 lib-a, lib-b）
 Level 2: install                （依赖 app, tests）
 ```
 
-**依赖失败的节点不会执行**：它会被标记为 `FAILED` 且没有耗时，整个构建以非零码退出——这样一个编译错误就不会再引出"运行一个根本没构建出来的程序"的第二个错误。
+**依赖失败的节点不会执行**：它会被标记为 `FAILED` 且没有耗时，整个构建以非零码退出——这样一个编译错误就不会再引出第二个错误：运行一个根本没有构建出来的程序。
 
 **名字共用一个命名空间。** 步骤、产物、测试套件、运行步骤与文档步骤都用裸名字标识，而 `depend_on` 是按注册表逐个查找、取第一个命中——因此重名会让其中一个永远无法被解析到。重复的名字会在注册时报错，并指出该名字已经被哪一类占用。
 
@@ -353,7 +353,7 @@ default = "src/lib.yo"
 shapes  = "src/shapes.yo"
 ```
 
-`build.yo` 在需要给模块附加系统库时才引用它。每个直接或通过其他模块导入该模块的构件都会用这些库来编译和链接：既包括本包的构件，也包括依赖本包的其他包的构件，后者的构建文件无需提到它们：
+`build.yo` 在需要给模块附加系统库时才引用它。每个直接或通过其他模块导入该模块的产物都会用这些库来编译和链接：既包括本包的产物，也包括依赖本包的其他包的产物，后者的构建文件无需提到它们：
 
 ```yo
 build :: import("std/build");
@@ -390,7 +390,7 @@ install.depend_on(exe);
 
 ### 导入依赖的模块
 
-`build.yo` 中无需任何接线：在 `yo.toml` 中声明的依赖可按其名称导入，其命名模块按 `name/module` 导入：
+`build.yo` 中什么也不用写：在 `yo.toml` 中声明的依赖可按其名称导入，其命名模块按 `name/module` 导入：
 
 ```yo
 raylib :: import("raylib-yo"); // 依赖的 [modules] default
@@ -578,16 +578,16 @@ pkgpath :: build.env("PKG_CONFIG_PATH", "");
 | | |
 | --- | --- |
 | `build.env(name, fallback)` | 变量的值；未设置时为 `fallback` |
-| `build.env_is_set(name)` | 变量是否存在——否则「值恰好等于 fallback」与「未设置」无法区分 |
+| `build.env_is_set(name)` | 变量是否存在。不用它，就无法区分“值恰好等于 `fallback`”与“未设置” |
 
-**优先使用 `build.option` 与 `-Dname=value`。** option 是显式声明的，会被
+**优先使用 `build.option` 与 `-Dname=value`。** 选项是显式声明的，会被
 `yo build --list-options` 列出，也会体现在产生该次构建的命令里。只有在确实属于
 环境的场景才用 `env`：CI 检测、`PKG_CONFIG_PATH`、依赖具体机器的默认值。
 
 两条保证使它足够安全：
 
 - **只有构建文件能读。** 普通模块若读取环境，在 `yo build`、`yo check`、
-  `yo test` 和编辑器下会表示不同的程序，因此该 builtin 在其他任何位置都是编译
+  `yo test` 和编辑器下会表示不同的程序，因此在其他任何位置使用这个内置函数都是编译
   错误——错误信息会指出改用 `-D`。
 - **每次读取都是输入。** 变量名与取值会并入产物的输入指纹，因此构建文件所依赖的
   变量一旦变化就会重新构建，而不是沿用过期产物。`env_is_set` 探测同样计入：
@@ -657,7 +657,7 @@ yo build --target wasm32-unknown-emscripten
 - **`.html`（默认）：** emcc 会生成浏览器外壳页面，同时生成 `.js` 胶水代码和 `.wasm` 二进制文件。适用于独立 Web 应用和 GitHub Pages 部署。
 - **`.js`（使用 `-sMODULARIZE`）：** emcc 的 `-sMODULARIZE` 标志与 `.html` 输出不兼容，因此构建系统会自动切换为 `.js` 输出。适用于将输出作为 JavaScript 模块使用的场景（如打包工具、动态导入或自定义 HTML 页面）。
 
-通过 `yo build run` 运行 WASM 构件时，无论主输出文件是 `.html` 还是 `.js`，构建系统始终使用 Node.js 执行 `.js` 文件。
+通过 `yo build run` 运行 WASM 产物时，无论主输出文件是 `.html` 还是 `.js`，构建系统始终使用 Node.js 执行 `.js` 文件。
 
 要运行输出文件，需使用本地 HTTP 服务器（WASM 需要 HTTP，不支持 `file://`）：
 
@@ -709,13 +709,13 @@ Options:
   --cc <compiler>        C 编译器：clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          详细构建输出
   --dry-run              解析构建图并打印，不执行任何构建
+  --list-steps           列出可用的构建步骤
   --list-options         列出此构建文件声明的选项
   -D<name>=<value>       设置构建文件声明的选项
   -p, --package <name>   构建该工作区成员
   --summary              打印构建摘要树
   --report               列出该包的每项检查：已证明、会运行或无法运行
   -j, --jobs <N>         同一 DAG 层级最多同时运行 N 个节点（默认 1）
-  --list-steps           列出可用的构建步骤
   --locked               若解析依赖会改动 yo.lock 则失败
   --offline              若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen               同时 --locked 与 --offline
@@ -742,7 +742,7 @@ Options:
   (cached: inputs unchanged, skipping compile)
 ```
 
-新的输入不可能凭空出现而旧输入毫无变化——总得有谁 import 它，而那个 importer 已经
+新的输入不可能凭空出现而旧输入毫无变化——总得有模块导入它，而那个模块已经
 在清单里——所以上一次构建的清单足以决定这一次。产物的首次构建还没有清单，会退回到
 对项目下所有 `.yo` 以及整个标准库求哈希；记录的输入中有文件已被删除时同样如此。
 
@@ -811,7 +811,7 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 
 通过 LLVM 的构建不带该选项也会分成单元：LLVM IR 的和 C 的，按模块分组，数量与 `auto` 相同。选项和缓存都一样。
 
-`--chunk-fallback` 让分块变成一种意愿：使用 gcc，或者 clang 没有能读取 LLVM bitcode 的链接器时，程序是一个 C
+`--chunk-fallback` 让分块变成“能用则用”：使用 gcc，或者 clang 没有能读取 LLVM bitcode 的链接器时，程序是一个 C
 文件，并有一行说明原因。`yo build` 对设置了 `emit_chunks` 的产物会传递它。
 
 ## `yo init` 参考
@@ -988,7 +988,7 @@ install.depend_on(exe);
 | `rev`     | 一个精确提交                                                                             |
 | `path`    | 与 `git` 同用：包在仓库内的目录。单独使用：本地路径依赖（相对于 `yo.toml`）                 |
 
-git 条目最多锁定 `version` / `tag` / `branch` / `rev` 之一；只有 `git` 时跟随远端默认分支。其他任何键都是错误——拼写错误永远不会悄悄变成"默认分支"。
+git 条目最多锁定 `version` / `tag` / `branch` / `rev` 之一；只有 `git` 时跟随远端默认分支。其他任何键都是错误——拼写错误永远不会悄悄变成“默认分支”。
 
 同一远端的两种写法指同一个包：协议名与主机名按小写比较，末尾的 `/` 以及随后的 `.git` 被忽略，因此 `https://GitHub.com/user/repo.git/` 与 `https://github.com/user/repo` 共用一个锁条目、一个镜像和一份标签列表。本地路径保留其 `.git`（在本地，`x.git` 与 `x` 可能是两个不同的目录）。
 
@@ -1020,9 +1020,9 @@ yo add ./libs/mylib               # 本地路径依赖
 yo add user/snapshot-yo --dev     # 写入 [dev-dependencies]
 ```
 
-`yo add` 连同新依赖一起解析并抓取全部 git 依赖，写入 `yo.lock`，再把条目原地写入 `yo.toml`（保留注释与格式）。解析或抓取失败时，两个文件都保持原样。不带 `@…` 时用 `git ls-remote --tags` 查找最新发布标签并写成 caret 范围；没有发布标签的仓库按名字锁定到默认分支。导入名默认是仓库（或目录）名——用 `--name` 覆盖。
+`yo add` 连同新依赖一起解析并抓取全部 git 依赖，写入 `yo.lock`，再把条目原地写入 `yo.toml`（保留注释与格式）。解析或抓取失败时，两个文件都保持原样。不带 `@…` 时用 `git ls-remote --tags` 查找最新发布标签并写成 `^` 范围；没有发布标签的仓库按名字锁定到默认分支。导入名默认是仓库（或目录）名——用 `--name` 覆盖。
 
-`yo remove <name>` 删除条目并剪除 `yo.lock`。
+`yo remove <name>` 删除条目，并清除它在 `yo.lock` 中的记录。
 
 ### 安装与更新：`yo install`、`yo update`
 
@@ -1035,7 +1035,7 @@ yo update raylib-yo   # 只更新一个
 yo update --latest    # 并把 yo.toml 中的每个版本范围提升到最新发布版
 ```
 
-`yo install` 运行**解析器**：从 `yo.toml` 出发遍历依赖图——每个抓取到的包自己的 `yo.toml` 也会读取，因此依赖的依赖以各自的名字加入图——并为**每个包决定一个 ref**，同时满足所有对它的需求。`version` 范围选取落在所有指名该包的范围之内的最高标签；`tag`/`rev`/`branch` 即其本身，且每个需求方必须以同样的方式锁定（是版本号的 `tag` 还必须落在范围内）。两个需求方无法共用一个 ref 时报错并同时点名：
+`yo install` 运行**解析器**：从 `yo.toml` 出发遍历依赖图——每个抓取到的包自己的 `yo.toml` 也会读取，因此依赖的依赖以各自的名字加入图——并为**每个包决定一个 ref**，同时满足所有对它的需求。`version` 范围选取落在所有指名该包的范围之内的最高标签；`tag`/`rev`/`branch` 即其本身，且每个需求方必须以同样的方式锁定（如果 `tag` 是版本号，它还必须落在范围内）。两个需求方无法共用一个 ref 时报错，并同时指出两者：
 
 ```
 Error: no tag of https://github.com/user/utils satisfies every requirement on "utils":
@@ -1047,14 +1047,14 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 
 | 标志 | 含义 |
 | --- | --- |
-| `--locked` | 若解析会改动 `yo.lock` 则失败（rc 1，打印差异）——用于 CI，锁的漂移应当被评审，而不是静默更新 |
+| `--locked` | 若解析会改动 `yo.lock` 则失败（rc 1，打印差异）——用于 CI，锁的变化应当经过评审，而不是静默更新 |
 | `--offline` | 若解析需要联网（标签列表、提交、缓存缺失的克隆）则失败 |
 | `--frozen` | 两者兼有 |
 | `yo update --latest` | 解析前查找每个指名依赖的最新发布版，若在当前 `version` 范围之外，则把 `yo.toml` 中的范围提升为 `^X.Y.Z`；解析或抓取失败时该文件保持原样 |
 
 `yo build` 也接受 `--locked`、`--offline` 和 `--frozen`，含义相同：`yo.lock` 不再满足 `yo.toml` 时，`yo build --locked` 以 E1503 失败，与 `yo install --locked` 完全一致。
 
-`yo.lock` 记录解析出的依赖图——请提交到版本控制。不再被任何包依赖的条目会在下一次 `yo install` 时剪除。
+`yo.lock` 记录解析出的依赖图——请提交到版本控制。不再被任何包依赖的条目会在下一次 `yo install` 时清除。
 
 #### 认证与重试
 
@@ -1109,13 +1109,13 @@ mylib :: import("mylib"); // 依赖的默认模块
 
 `import("name/sub")` 是依赖声明的 `[modules] sub`，否则是默认根旁的 `sub.yo`。没有 `yo.toml` 的依赖也可以——按惯例根文件解析，且它没有自己的依赖。
 
-解析在**每个**命令中都由清单驱动：编译器在被编译文件所在目录及以上找到最近的 `yo.toml`，读取闭包——项目自己的 `[modules]`、每个依赖以其名称暴露的模块，以及传递地每个依赖以**它们的**名称暴露的依赖——并在任何 `import` 求值之前完成名称映射。因此 `yo check src/main.yo`、`yo test ./tests`、`yo doc` 和 LSP 看到的导入与 `yo build` 相同。每个项目一个扁平命名空间：同一导入名指向两个不同文件是错误，并会报出两者。已声明但尚未抓取的依赖以 `import("x"): git dependency "x" is not installed — run \`yo install\`` 失败，而不是"module not found"。
+解析在**每个**命令中都由清单驱动：编译器在被编译文件所在目录及以上找到最近的 `yo.toml`，读取闭包——项目自己的 `[modules]`、每个依赖以其名称暴露的模块，以及（逐层传递）每个依赖自己的依赖，以**它们的**名称暴露——并在任何 `import` 求值之前完成名称映射。因此 `yo check src/main.yo`、`yo test ./tests`、`yo doc` 和 LSP 看到的导入与 `yo build` 相同。每个项目一个扁平命名空间：同一导入名指向两个不同文件是错误，并会报出两者。已声明但尚未抓取的依赖以 `import("x"): git dependency "x" is not installed — run \`yo install\`` 失败，而不是“module not found”。
 
 在 `yo build` 下，运行器把同一映射写到 `yo-out/<target>/<kind>/<artifact>.imports`，并以 `--imports <file>` 传给子编译（该标志也可手工使用：每行一个 `name=/abs/root.yo`）。
 
 ### 传递依赖
 
-每个依赖自己的 `yo.toml` 也会被读取，因此它的依赖可由它的模块按名称导入，整个闭包作为一组抓取；依赖的 git 依赖记录在根项目的 `yo.lock` 中。依赖的 `[dev-dependencies]` 是它自己的事，不会被解析。对某个包的每一项需求——根项目的和各依赖的——由解析器统一为一个 ref（见[安装与更新](#安装与更新yo-installyo-update)）：落在所有范围内的最高标签，或它们一致同意的那个锁定；两个包用同一个名字指向两个**不同**仓库是错误，并同时点名两个需求方（`dependency name "x" refers to two different packages: …`）。
+每个依赖自己的 `yo.toml` 也会被读取，因此它的依赖可由它的模块按名称导入，整个闭包作为一组抓取；依赖的 git 依赖记录在根项目的 `yo.lock` 中。依赖的 `[dev-dependencies]` 是它自己的事，不会被解析。对某个包的每一项需求——根项目的和各依赖的——由解析器统一为一个 ref（见[安装与更新](#安装与更新yo-installyo-update)）：落在所有范围内的最高标签，或它们一致同意的那个锁定；两个包用同一个名字指向两个**不同**仓库是错误，并同时指出两个需求方（`dependency name "x" refers to two different packages: …`）。
 
 ### 依赖产物与 `build.dependency`
 
@@ -1139,7 +1139,7 @@ Building demo    → yo-out/<target>/bin/demo
 
 依赖的产物是从**依赖所在目录**构建的：它的 `root` 相对于该包，编译时用的是该包自己 `yo.toml` 的闭包（它的模块与它的依赖，而不是你的），输出落在 `deps/<包名>/` 下，因此两个包可以定义同名的库。命令行上的 `-D<依赖名>.<选项>=<值>` 会去掉前缀后传给该依赖的 `build.option("<选项>")`；你自己的 `-D` 选项对它不可见。若依赖没有 `build.yo`，或它的构建文件没有定义同名产物，构建会直接报错说明；`.artifact()` 只接受静态库。
 
-依赖自己的构建文件附加到某个模块的系统库会随该模块的导入一起生效，这里不需要写任何内容。`.module("x").link(sys)` 则把本构建文件中声明的另一个系统库附加到依赖的模块 `x`。静态库所需的系统库由链接该静态库的构件来链接。
+依赖自己的构建文件附加到某个模块的系统库会随该模块的导入一起生效，这里不需要写任何内容。`.module("x").link(sys)` 则把本构建文件中声明的另一个系统库附加到依赖的模块 `x`。静态库所需的系统库由链接该静态库的产物来链接。
 
 ### 全局缓存
 
@@ -1214,13 +1214,13 @@ integrity = "yo1-sha256-9a0b2e..."
 size = 88120
 ```
 
-`source` 是 `git+<url>#<ref>` 或 `path+<相对 yo.toml 的路径>`；`version` 是所选标签的语义化版本（分支、提交或路径没有）；`dependencies` 列出该包自己的依赖名；`size` 是参与哈希的源码树字节数。路径包没有提交和哈希——它是实时的。文件的 `version` 是 3；其他版本的锁不会被读取，由 `yo install` 重新生成。
+`source` 是 `git+<url>#<ref>` 或 `path+<相对 yo.toml 的路径>`；`version` 是所选标签的语义化版本（分支、提交或路径没有）；`dependencies` 列出该包自己的依赖名；`size` 是参与哈希的源码树字节数。路径包没有提交和哈希——它始终是当前的内容。文件的 `version` 是 3；其他版本的锁不会被读取，由 `yo install` 重新生成。
 
 1. **抓取时** — `yo install` 只把需要的那一个提交抓进远端的裸仓库（`git fetch --depth 1 <url> <commit>`；不肯按 id 发送提交的服务器则改为完整抓取其分支与标签），在存储旁以临时名字检出源码树，对它做哈希（见下文），再重命名为 `store/sha256/<hash>`，设为只读（文件与目录，与 Go 的模块缓存相同）并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
 
 2. **每次使用时** — 复用锁条目的包按哈希查找，存储树每次都会重新哈希，`yo install` 如此，每次 `yo build` 也如此（`.verified` 标记只说明该树落地时哈希正确）。不再对应其名字的树在落地后被写入过：`yo install` 会删除并重新抓取它；`yo build` 则以 E1504 和修复命令（`yo install`）停止，而不是编译被改动的源码。重新哈希一个 3.7 MB 的依赖（markdown-yo，134 个文件）约耗 60 ms CPU。`yo cache clean` 与 `yo cache gc` 删除树之前会恢复写权限；手工删除时请先 `chmod -R u+w`。
 
-**哈希**（`yo1-sha256-…`）的构造方式与 Go 的 `h1:` 模块哈希相同：每个文件一行 `<文件字节的 SHA-256>  <路径>\n`，各行按路径（字节序）排序，再对这些行求 SHA-256。每个文件都计入，包括点目录下的文件，字节原样计入；仓库中的符号链接检出为一个内容是其目标的普通文件。权限位不计入，存储树也不保留任何权限位：每个文件都以 `0444`、每个目录都以 `0555` 落地，因此在任何主机上，一棵树都只由它的哈希决定。所以依赖中的脚本要通过解释器运行（`sh scripts/x.sh`），而不能写成 `./scripts/x.sh`。同一依赖在任何主机上哈希都相同，是因为源码树以 `core.autocrlf=false` 和 `core.eol=lf` 检出，而不是因为哈希折叠了换行符。这遵循 Zig 对提取内容而非归档字节做哈希的模型。
+**哈希**（`yo1-sha256-…`）的构造方式与 Go 的 `h1:` 模块哈希相同：每个文件一行 `<文件字节的 SHA-256>  <路径>\n`，各行按路径（字节序）排序，再对这些行求 SHA-256。每个文件都计入，包括点目录下的文件，字节原样计入；仓库中的符号链接检出为一个内容是其目标的普通文件。权限位不计入，存储树也不保留任何权限位：每个文件都以 `0444`、每个目录都以 `0555` 落地，因此在任何主机上，一棵树都只由它的哈希决定。所以依赖中的脚本要通过解释器运行（`sh scripts/x.sh`），而不能写成 `./scripts/x.sh`。同一依赖在任何主机上哈希都相同，是因为源码树以 `core.autocrlf=false` 和 `core.eol=lf` 检出，而不是因为哈希统一了换行符。这遵循 Zig 对提取内容而非归档字节做哈希的模型。
 
 ### 系统库（pkg-config）
 
@@ -1279,7 +1279,7 @@ yo add <spec> [options]
 yo remove <name> [--verbose]
 ```
 
-从 `yo.toml`（`[dependencies]` 或 `[dev-dependencies]`）删除依赖并剪除其 `yo.lock` 条目。
+从 `yo.toml`（`[dependencies]` 或 `[dev-dependencies]`）删除依赖并清除其 `yo.lock` 条目。
 
 ## `yo install` 参考
 
@@ -1293,7 +1293,7 @@ yo install [options]
   -v, --verbose              显示详细进度
 ```
 
-把 `yo.toml` 声明的依赖图——包括每个包自己的 `yo.toml`——解析为每个包一个同时满足所有需求的 ref（复用仍满足需求的 `yo.lock` 条目），抓取全局缓存缺少的内容，校验完整性哈希，剪除过期条目并写入 `yo.lock`。锁完整且缓存完好时不需要网络。
+把 `yo.toml` 声明的依赖图——包括每个包自己的 `yo.toml`——解析为每个包一个同时满足所有需求的 ref（复用仍满足需求的 `yo.lock` 条目），抓取全局缓存缺少的内容，校验完整性哈希，清除过期条目并写入 `yo.lock`。锁完整且缓存完好时不需要网络。
 
 ## `yo update` 参考
 
@@ -1336,7 +1336,7 @@ Yo 支持四种文档注释样式，与 Rust 的约定一致：
 | `/** */` | `/** 将两个数相加。 */`    | 外部块文档 — 记录下一个声明 |
 | `/*! */` | `/*! 模块级文档。 */`      | 内部块文档 — 记录所属模块   |
 
-普通注释（`//`、`/* */`）**不是**文档注释 — 它们是内部注解和属性载体。
+普通注释（`//`、`/* */`）**不是**文档注释 — 它们是内部说明和属性载体。
 
 ````yo
 //! Yo 标准库的数学工具模块。
@@ -1374,13 +1374,13 @@ yo doc --format json        # 机器可读的 JSON
 yo doc -o docs/api          # 自定义输出目录
 yo doc --title "My Library" # 站点标题
 yo doc --version v1.0.0     # 设置版本号（未指定时自动从 git 检测）
-yo doc --allow-token-only   # 对求值器无法加载的模块接受仅词法（token-only）文档
+yo doc --allow-token-only   # 对求值器无法加载的模块接受只按 token 生成的文档
 ```
 
 求值器无法加载的模块——通常是因为本次运行解析到的 std 与源码所属的
 不一致，用 `--std-path <dir>` 指向正确的 std 即可修复——会使运行**失败**
 （`doc: N of M module(s) failed to evaluate ...`），而不是悄悄生成没有签名、
-成员无类型的页面。仅词法输出需要显式选择：加上 `--allow-token-only`
+成员无类型的页面。只按 token 的输出需要显式选择：加上 `--allow-token-only`
 后，降级模块照常渲染，文档注释挂在对应的条目上，每个模块按导出的
 顶层声明计数一次。
 
@@ -1448,7 +1448,7 @@ yo build --list-steps # 查看所有步骤（包括 doc）
 
 **Markdown**：生成 `README.md`（模块索引）和 `module/<name>.md`（每模块页面）。适合嵌入 GitHub 仓库或其他基于 Markdown 的文档系统。
 
-**JSON**：将完整的文档模型序列化为 `doc.json`。适合自定义工具链、IDE 集成或接入其他渲染器。
+**JSON**：将完整的文档模型序列化为 `doc.json`。适合自定义工具、IDE 集成或接入其他渲染器。
 
 ## `yo doc` 参考
 
@@ -1467,7 +1467,7 @@ yo doc [path]
   --version <v>          发布版本（省略时从 git 检测）
   --logo <path>          侧边栏顶部显示的图片
   --favicon <path>       站点图标
-  --allow-token-only     求值器无法加载的模块只按词法记号生成文档
+  --allow-token-only     求值器无法加载的模块只按 token 生成文档
   --std-path <dir>       指定 std 库目录
   -v, --verbose          详细输出
 ```
