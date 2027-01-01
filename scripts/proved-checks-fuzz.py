@@ -1373,7 +1373,7 @@ class Turns:
 
     def test(self):
         r = self.rnd
-        turns = [x for x in self.names if x.startswith('it')]
+        turns = [x for x in self.names if x.startswith('turn')]
         if turns and r.random() < 0.6:
             return f'({r.choice(turns)} {r.choice(["==", "==", ">", "!=", "<"])} u32({r.randint(0, 3)}))'
         return f'({r.choice(self.places + ["p0", "p1"])} {r.choice(["==", "!=", "<", ">"])} {r.choice([self.lit(), "p0", "p1"])})'
@@ -1409,7 +1409,7 @@ class Turns:
             v = self.new('v')
             ways += [lambda: f'{v} := h; h = Box(u32).new({v}.*.wrapping_add({self.lit()}))', lambda: f'h = Box(u32).new({self.value()})']
         if 'e' in self.has and depth and 'e(usize(0))' in self.places:
-            ways.append(lambda: f'e(usize({r.choice([x for x in self.names if x.startswith("it")])} % u32(3))) = {self.value()}')
+            ways.append(lambda: f'e(usize({r.choice([x for x in self.names if x.startswith("turn")])} % u32(3))) = {self.value()}')
         if 'o' in self.has:
             k = self.new('k')
             ways += [lambda: f'match(o, .Some({k}) => {{ {at} = {k}; }}, .None => {{ o = .Some({self.value()}); }})', lambda: f'o = {r.choice([".None", f".Some({self.value()})"])}']
@@ -1440,7 +1440,7 @@ class Turns:
     def turns(self, steps, depth):
         """A loop over the statements that `steps()` writes. Nothing else sets its counter, so it ends."""
         r = self.rnd
-        i = self.new('it')
+        i = self.new('turn')
         end = r.choice(['u32(1)', 'u32(2)', 'u32(3)', 'u32(4)', '(p1 % u32(4))', '(p0 % u32(3))'] + ([] if depth else ['u32(9)', '(p1 % u32(12))']))
         known = len(self.saved)
         says = ''.join(f' invariant({self.truth()}),' for _ in range(r.choice([0, 0, 0, 1, 1, 2])))
