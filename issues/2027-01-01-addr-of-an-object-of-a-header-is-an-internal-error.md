@@ -2,7 +2,7 @@
 
 **Severity:** S2: a program that `yo check` accepts has no C.
 
-- Filed: 2027-01-01, found while the values of a header's objects were repaired.
+- Filed: 2027-01-01, found while the values of a header's objects were repaired, and by the prover's fourth reader with `static long long gi = 7;` bound as `gi : i64`.
 - Status: open. v0.2.98 as well: there the C compiler refuses the text, `expected expression`.
 
 `g.h` is `static unsigned flags = 7;`.
@@ -22,7 +22,7 @@ error[E1301]: internal compiler error: there is no C for the function __yo_user_
 at g.yo:3:24
 ```
 
-`--backend llvm` ends with E1510 and the same reason. `&flags` as an argument works: the call is lent a copy.
+`--backend llvm` ends with E1510 and the same reason. Reading `flags` works. `&flags` as an argument works too: the call is lent a copy.
 
 ## Workaround
 
@@ -34,4 +34,4 @@ Not known. The lowering (`src/evaluator/yir-build/`) refuses the operand of `add
 
 ## Fix direction
 
-Lower it to the address of the object's place. An object whose C type has another size or is no `bool` needs the check that a field has (E0968), and a macro that is a value has no address: that one stays an error, with a code.
+Lower it to the address of the object's place. An object whose C type has another size or is no `bool` needs the check that a field has (E0968), and a macro that is a value (`SUMM : i64`) has no address, which C refuses too: that one stays an error, with a code.
