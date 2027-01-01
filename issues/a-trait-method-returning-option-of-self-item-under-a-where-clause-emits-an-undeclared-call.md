@@ -2,6 +2,8 @@
 
 **Severity:** S2: a valid program that `check` accepts fails in the C compiler.
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). The program is `repros/a-trait-method-returning-option-of-self-item-under-a-where-clause-emits-an-undeclared-call.yo` (undeclared C function; LLVM: E1510).
+
 **Status: OPEN.** Found 2026-10-03 while documenting trait where-clause projection (agent-knowledge consolidation K1). **Measured on:** yo 0.2.49, `--std-path ./std`.
 
 ## Symptom

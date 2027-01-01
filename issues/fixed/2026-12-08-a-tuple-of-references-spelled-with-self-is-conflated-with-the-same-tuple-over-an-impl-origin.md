@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a std signature that spells its result's origin as `self` breaks an unrelated iterator of the same element types later in the module (E0923); std spells `HashMap.get_key_value`'s result without an origin instead.
 
+**Fixed (2026-12-31):** with `HashMap.get_key_value` spelled `Option(Tuple(&(K, self), &(V, self)))` in a copy of std, `yo check tests/collections/hash-map.test.yo --test-bodies` passes with yo-b1d; the repairing commit was not identified. No test: the fault needs that std spelling.
+
 Found 2026-12-08 by lane v86-p1p4 (STD_RUST_ALIGNMENT P-1). Seen on the v0.2.84 seed.
 
 ## Reproducer
