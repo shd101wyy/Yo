@@ -11,6 +11,10 @@ pragma(Pragma.SkipWindows); // descriptors and handles are numbered apart
 { Command } :: import("std/process/command");
 { sleep } :: import("std/sys/timer");
 { yield_now } :: import("std/async/waker");
+{ DirEntry } :: import("std/fs/dir");
+{ IoError } :: import("std/sys/errors");
+{ RefCell } :: import("std/sync/refcell");
+{ ArrayList } :: import("std/collections/array-list");
 IO_file :: import("std/sys/file");
 _next_fd :: (fn() -> i32)({
   path := `/dev/null`.to_cstr();
@@ -53,4 +57,51 @@ test("an aborted read_dir closes its directory", {
   });
   after := _next_fd();
   assert(after == before, `descriptors leaked: the next one was ${before}, now ${after}`);
+});
+// The open is still pending when the abort comes: its result arrives for
+// nobody (issues/fixed/2026-12-31-an-aborted-open-loses-the-descriptor-the-kernel-delivers.md).
+test("a read_dir aborted before its open completes closes the descriptor", {
+  here := Path.new(".");
+  _w := io.await(read_dir(&here, io));
+  before := _next_fd();
+  h := io.spawn(read_dir(&here, io));
+  h.abort();
+  _r := h.await();
+  io.await(sleep(u64(50), io));
+  after := _next_fd();
+  assert(after == before, `descriptors leaked: the next one was ${before}, now ${after}`);
+});
+_Listing :: JoinHandle(Result(ArrayList(DirEntry), IoError));
+// Its own open is submitted before the victim's, so both complete together and
+// it runs first: the victim's open is done, and nothing has read it.
+_abort_after_an_open :: (fn(victims : Rc(RefCell(ArrayList(_Listing))), io : Io) -> Impl(Future(unit)))(
+  io.async({ victims }(e : Io) => {
+    path := `/dev/null`.to_cstr();
+    fd := e.await(unsafe(IO_file.openat(i32(-100), path.ptr().unwrap(), i32(0), i32(0), e)));
+    match(victims.*.with_mut(xs => xs.pop()), .Some(h) => h.abort(), .None => assert(false, "the victim"));
+    // `fd` is the lower of the two, so it stays open: a leak of the other shows.
+    IO_file.close_sync(fd);
+  })
+);
+// The sum of the next two descriptors: a leak above a freed one shows too.
+_next_two_fds :: (fn() -> i32)({
+  path := `/dev/null`.to_cstr();
+  a := unsafe(IO_file.open_sync(path.ptr().unwrap(), i32(0), i32(0)));
+  b := unsafe(IO_file.open_sync(path.ptr().unwrap(), i32(0), i32(0)));
+  IO_file.close_sync(a);
+  IO_file.close_sync(b);
+  a + b
+});
+test("a read_dir aborted after its open completed, before it ran again, closes the descriptor", {
+  here := Path.new(".");
+  _w := io.await(read_dir(&here, io));
+  before := _next_two_fds();
+  victims := Rc.new(RefCell(ArrayList(_Listing)).new(ArrayList(_Listing).new()));
+  aborter := io.spawn(_abort_after_an_open(victims.clone(), io));
+  h := io.spawn(read_dir(&here, io));
+  victims.*.with_mut({ h }(xs) => xs.push(h));
+  _a := aborter.await();
+  io.await(sleep(u64(50), io));
+  after := _next_two_fds();
+  assert(after == before, `descriptors leaked: the next two summed to ${before}, now ${after}`);
 });
