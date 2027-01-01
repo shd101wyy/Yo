@@ -43,7 +43,7 @@ closure: `(g : Impl(Fn() -> i32)) = (() => f()); a := Arc.new(g);`.
 
 ## Sharing state that is written
 
-An `Arc`'s payload is read-only through the handle, and a write is an error. Put the state behind a
+An `Arc`'s payload is read-only through the handle, and a write is E0919. Put the state behind a
 lock or in an atomic ([PARALLELISM.md](./PARALLELISM.md)), and share that:
 
 ```yo

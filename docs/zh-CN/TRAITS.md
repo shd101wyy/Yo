@@ -901,7 +901,7 @@ assert(b.*.norm1() == 9);
 - **位置。** 在 `Box` 上，载荷的成员是一个位置：`b.*.x = v` 以及
   `&mut self` 调用（如 `b.*.items.push(v)`）都写入载荷。通过 `Rc` 的同样写法
   是 E0919（见下文）：`Rc` 没有 `DerefMut`，其载荷通过句柄只读。在
-  `unsafe(...)` 之外，通过 `Arc` 写入同样会被拒绝
+  `unsafe(...)` 之外，通过 `Arc` 写入同样是 E0919
   （`a.*.n = v`，或 `self : &mut Self` 的 `a.*.bump()`）：请通过 `Mutex` 或原子
   类型修改 `Arc` 的载荷。
 - **在 prelude 之外，`Deref` 需要非定长的 `Target`。** prelude 之外的 `Deref`

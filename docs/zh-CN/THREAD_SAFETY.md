@@ -4,8 +4,7 @@
 [PARALLELISM.md](./PARALLELISM.md)。
 
 这些规则的设计目标是这样一个保证：没有 `unsafe(...)` 的程序**没有数据竞争**。两个线程只能通过 `std/sync`
-的类型接触同一份可变数据，其他任何途径都是编译错误，只有一种编译器不会拒绝：通过 `Arc(Dyn(...))` 调用 `&mut Self` 方法
-（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#位置b-与-size_of_val)）。这些规则建立在借用检查器之上，它经过测试，但没有被证明
+的类型接触同一份可变数据，其他任何途径都是编译错误。这些规则建立在借用检查器之上，它经过测试，但没有被证明
 （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。
 
 ## 共享数据
@@ -46,12 +45,12 @@ export(main);
 | 首次使用时创建一次的值 | `Arc(OnceLock(T))`：`c.*.get_or_init(() => …)` |
 | 从一个线程交给另一个线程的值 | `Channel(T)`，不需要 `Arc`（[PARALLELISM.md](./PARALLELISM.md#channel---线程间通信)） |
 
-`Arc` 的载荷是只读的，因为其他线程可能同时在读它。在安全代码中，通过句柄赋值是错误，把载荷传给会被写入的 `&mut` 参数也是错误：
+`Arc` 的载荷是只读的，因为其他线程可能同时在读它。在安全代码中，通过句柄赋值是 E0919，以 `&mut` 借出载荷或它的一部分也是：作为实参、调用 `&mut Self` 方法（包括 trait 对象的方法），或用 `for` 做 `&mut` 遍历。即使得到 `&mut` 的函数只读取，也是同样的错误，它的参数应写成 `&T`：
 
 ```yo ignore
 a := Arc.new(Counter(n : i32(0)));
 a.*.n = i32(5); // 错误：`Arc` 的载荷是只读的
-a.*.bump(); // 错误：`bump` 接受 `self : &mut Self` 并通过它写入
+a.*.bump(); // 错误：`bump` 接受 `self : &mut Self`
 println(`${a.*.n}`); // 读没有问题
 ```
 

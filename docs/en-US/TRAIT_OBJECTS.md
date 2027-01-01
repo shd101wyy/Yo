@@ -261,10 +261,10 @@ export(main);
 can be borrowed (`&b.*`, and `&mut b.*` through a `Box`), and methods are called through it. The box
 owns its object, so `&mut b.*` and a `&mut Self` method need `mut(b)` (E0917). The place
 is never bound, moved, assigned or matched by value: `x := b.*` is E0619, since the place has no
-size of its own. Through an `Rc` or `Arc` the payload is read-only, so `&mut h.*` is an error (E0919 for an
-`Rc`), and so is a `&mut Self` method through an `Rc`. **Do not call a `&mut Self` method through an
-`Arc(Dyn(...))`**: the compiler does not refuse it, and it is a data race when another thread uses the
-object. Give the trait `&self` methods, and keep what they change in a `Mutex` or an atomic.
+size of its own. Through an `Rc` or `Arc` the payload is read-only, so `&mut h.*` and a
+`&mut Self` method are E0919, also where the method only reads. For an object that several handles
+change, give the trait `&self` methods, and keep what they change in a `RefCell`, or in a `Mutex` or an
+atomic under an `Arc`.
 
 `size_of_val(d)` and `align_of_val(d)` read the payload's size and alignment from the vtable;
 `size_of(Box(Dyn(T)))` is two pointers.
