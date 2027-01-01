@@ -58,7 +58,7 @@
 { Graph } :: import("../../yir/graph.yo");
 { Bits } :: import("../../yir/bits.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
-{ VarId, LoanId, Loan, Facts, Spared, STATIC_VAR, known_inside, ask, Atom, Fixed, Cause, Put, Trail } :: import("./facts.yo");
+{ VarId, LoanId, Loan, Facts, Spared, STATIC_VAR, known_inside, is_known_static, ask, Atom, Fixed, Cause, Put, Trail } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // Rules, switches, entries
 // ---------------------------------------------------------------------------
@@ -589,11 +589,11 @@ _find :: (fn(parent : &mut ArrayList(u32), v : u32, requires(usize(v) < parent.l
 });
 /// Two classes may become one: each named origin of one is known to be
 /// inside each of the other and the other way round, and none is made equal
-/// to `static`, which nothing is known to be inside.
+/// to `static` but one that is known to be (`is_known_static`).
 _may_be_one :: (
   fn(body : &Body, a : &ArrayList(OriginId), a_static : bool, b : &ArrayList(OriginId), b_static : bool, ensures(may || !(a.is_empty() && b.is_empty()))) -> (may : bool)
 )({
-  if((a_static && !b.is_empty()) || (b_static && !a.is_empty()), {
+  if((a_static && !b.iter().all(o => is_known_static(body, o.*))) || (b_static && !a.iter().all(o => is_known_static(body, o.*))), {
     return(false);
   });
   (mut(i) : usize) = usize(0);
@@ -613,12 +613,8 @@ _may_be_one :: (
 _joined :: (
   fn(body : &Body, a : &ArrayList(OriginId), a_static : bool, b : &ArrayList(OriginId), b_static : bool, requires((a_static || !a.is_empty()) && (b_static || !b.is_empty())), ensures(match(&cause, .Joined(..) => true, _ => false))) -> (cause : Cause)
 )({
-  if(a_static && !b.is_empty(), {
-    return(Cause.Joined(a : Fixed.Static, b : Fixed.Named(id : b(usize(0)))));
-  });
-  if(b_static && !a.is_empty(), {
-    return(Cause.Joined(a : Fixed.Named(id : a(usize(0))), b : Fixed.Static));
-  });
+  if(a_static, match(b.iter().find(o => !is_known_static(body, o.*.*)), .Some(o) => return(Cause.Joined(a : Fixed.Static, b : Fixed.Named(id : o.*))), .None => ()));
+  if(b_static, match(a.iter().find(o => !is_known_static(body, o.*.*)), .Some(o) => return(Cause.Joined(a : Fixed.Named(id : o.*), b : Fixed.Static)), .None => ()));
   (mut(i) : usize) = usize(0);
   while(i < a.len(), i = (i + usize(1)), {
     (mut(k) : usize) = usize(0);
@@ -2038,7 +2034,7 @@ _judge_put :: (
         is_loan => if(_of_frame(body, facts, t, atom), {
           _refuse(out, t, s, Rule.N3, Code.E0912, atom, Fixed.Static);
         }),
-        is_static => (),
+        (is_static || is_known_static(body, atom - t.loan_count)) => (),
         true => _refuse(out, t, s, Rule.N3, Code.E0923, atom, Fixed.Static)
       );
     });

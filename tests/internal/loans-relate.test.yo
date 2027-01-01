@@ -500,7 +500,7 @@ _fn_of :: (fn(a : &TypeValue, r : &TypeValue) -> TypeValue)(t_fn_trait(&String.f
 /// the slots `slots`, whose binders `names` are bound to `types`.
 _flows :: (fn(slots : &ArrayList(TypeValue), names : &(str, static), types : &ArrayList(TypeValue), from : &(str, static), into : &(str, static)) -> bool)({
   bindings := match(bind_by_name(slots, &_strs(names), types), .Ok(bs) => bs, .Err(e) => panic(&shape_error_text(&e)));
-  flows := match(bound_flows(slots, &ArrayList(TypeValue).new(), &bindings), .Ok(fs) => fs, .Err(e) => panic(&shape_error_text(&e)));
+  flows := match(bound_flows(slots, slots, &ArrayList(TypeValue).new(), &bindings), .Ok(fs) => fs, .Err(e) => panic(&shape_error_text(&e)));
   flows.iter().any({ from, into }(f) => ((f.from == `${from}_id`) && (f.into == `${into}_id`)))
 });
 test("§4.6 a call: a variable that only a bound writes has its type, and passes on what it holds", {
@@ -701,24 +701,19 @@ test("§3 a field's positions: a mark that came with what replaced a type variab
   _same(_part_of(&pair, TypeStep.Field(at : usize(0))), "[0 ]", "a is A's");
   _same(_part_of(&pair, TypeStep.Field(at : usize(1))), "[1 ][0 2 ]", "b's own is B's; what S holds is not told from A by its shape alone");
 });
-test("§3 a field's positions: what a `Dyn` in a field erases is `static`, whatever its trait names", {
+test("§3 a field's positions: what a `Dyn` in a field erases is `static`, whatever its trait names, and a lent one has the origin of the lend", {
   // `G(T) :: struct(f : Box(Dyn(Fn() -> T)))`: the payload was erased as one
   // that holds nothing that ends, so it has no `T` that ends to return.
   r := _ref(&t_i32(), "p");
   g := _struct("g_t", "G", "ctor_g", "f", _one(&_box(&t_dyn_simple(_one(&t_trait_simple(&String.from("Fn")))))), _one(&r), false);
   _same(_positions_of(&g), "R H ", "T's, and the static");
   _same(_part_of(&g, TypeStep.Field(at : usize(0))), "[1 ]", "f is the static");
-  // `Hd(p) :: struct(d : &(Dyn(Tr), p))`: the lend is `p`'s, the payload is not.
+  // `Hd(p) :: struct(d : &(Dyn(Tr), p))`: a lent `Dyn` erases nothing, and what the value
+  // behind it holds is in the lend.
   d := t_reference_with_origin(&t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))), false, &_origin("p"));
   h := _struct("hd_t", "Hd", "ctor_hd", "d", _one(&d), _one(&_origin("p")), false);
-  _same(_positions_of(&h), "A H ", "p's, and the static");
-  _same(_part_of(&h, TypeStep.Field(at : usize(0))), "[0 ][1 ]", "the lend and the payload");
-  mut(w) := _new_walk();
-  match(
-    positions(&mut w, &type_view(&h)),
-    .Ok(ps) => assert(_places_of(&ps.positions(usize(1))) == Option(usize).Some(usize(0)), "the payload's origin is `static`"),
-    .Err(e) => panic(&shape_error_text(&e))
-  );
+  _same(_positions_of(&h), "A ", "p's alone");
+  _same(_part_of(&h, TypeStep.Field(at : usize(0))), "[0 ]", "the lend");
 });
 test("§3 no silent hole: an instance of one id inside another is not skipped", {
   // A combinator applied twice nests under one id (`src/types/type-key.yo`).
@@ -1276,14 +1271,14 @@ test("§4.1 `dyn(p)` and `upcast`: what the value holds goes to the one position
   d := t_dyn_simple(_one(&t_trait_simple(&String.from("Tr"))));
   e := t_dyn_simple(_one(&t_trait_simple(&String.from("Up"))));
   h := _opt(&_ref(&t_i32(), "p"));
-  _same(_related(&_ref(&h, "q"), &_ref(&d, "s")), "0>0 1>1 ", "&T to &Dyn");
-  _same(_related(&_mut_ref(&h, "q"), &_mut_ref(&d, "s")), "0>0 1=1 ", "&mut T to &mut Dyn");
+  _same(_related(&_ref(&h, "q"), &_ref(&d, "s")), "0>0 ", "&T to &Dyn: `_erase` says where the rest goes");
+  _same(_related(&_mut_ref(&h, "q"), &_mut_ref(&d, "s")), "0>0 ", "&mut T to &mut Dyn");
   _same(_related(&_box(&h), &_box(&d)), "0>0 ", "Box(T) to Box(Dyn)");
-  _same(_related(&_ref(&d, "q"), &_ref(&e, "s")), "0>0 1>1 ", "upcast: a `Dyn` holds nothing that ends");
+  _same(_related(&_ref(&d, "q"), &_ref(&e, "s")), "0>0 ", "upcast: what the value holds is in the lend");
 });
 test("§4.1 `downcast`: what a `Dyn` holds may be at every position of the type it is read as", {
   d := t_dyn_simple(_one(&t_trait_simple(&String.from("Tr"))));
-  _same(_related(&_ref(&d, "q"), &_ref(&_tuple(&_ref(&t_i32(), "x"), &_ref(&t_i32(), "y")), "s")), "0>0 1>1 1>2 ", "&Dyn to &T");
+  _same(_related(&_ref(&d, "q"), &_ref(&_tuple(&_ref(&t_i32(), "x"), &_ref(&t_i32(), "y")), "s")), "0>0 0>1 0>2 ", "&Dyn to &T");
 });
 test("§3 relate: an `Impl` is read as the type behind it and as no other", {
   hidden := _opt(&_ref(&t_i32(), "p"));

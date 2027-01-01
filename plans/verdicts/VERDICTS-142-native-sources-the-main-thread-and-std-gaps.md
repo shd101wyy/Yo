@@ -142,7 +142,7 @@ No other language moves `main` away. **Measured in Yo:**
 | The main thread's stack on Linux | grows to what `setrlimit` says at start: 60 MB used of 64, 124 of 128. The kernel keeps at least 128 MiB below it (K) |
 
 **The ruling.** *(The maintainer changed the sizes on 2027-01-01, "rust's size": the main thread's own stack, usually 8 MiB, with no `setrlimit` and no linker
-option but 8 MiB on Windows, and 2 MiB for another thread. It is built in that form for Linux and macOS; Windows follows after a green run there, and the registry row has it. The points below are as ruled first.)*
+option but 8 MiB on Windows, and 2 MiB for another thread. It is built for v0.3.0 in that form, and the registry row has it. The points below are as ruled first.)*
 
 1. **`main` runs on the process's main thread, in every program, on Linux, macOS and Windows**, with a stack of 64 MiB: `-stack_size` on macOS, the image's stack reserve on Windows, and
    `setrlimit` up to the hard limit before the body on Linux, as Zig does. It is address space and not memory. 64 MiB is what Linux grants without a second `exec`, and eight times a Rust program's.

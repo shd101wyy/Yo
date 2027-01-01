@@ -209,6 +209,8 @@ def parse_line(line):
         for field in fields[2:]:
             if field.startswith("checker="):
                 code = field[len("checker="):]
+        if fields[1] == "executed":
+            return (fields[1], parse_entry(f"{code}@{fields[-1]}", False))
         return (fields[1], code)
     body = Body()
     body.key = fields[1].split("#", 1)[0]
@@ -405,8 +407,12 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     ident = unit.ident
     for line in unit.bad:
         report.fail(ident, f"a [loan-facts] line that does not parse: {line}")
-    for code in unit.executed:
-        report.fail(ident, f"an owned code raised while a function runs at compile time ({code}): it has no ruling yet")
+    # A function literal in the body of a compile-time function is judged as a body of its
+    # own while that function runs: its refusal has the body's line and this one.
+    of_bodies = {entry.key() for body in unit.bodies.values() for entry in body.checker}
+    for entry in unit.executed:
+        if entry.key() not in of_bodies:
+            report.fail(ident, f"an owned code raised while a function runs at compile time ({entry.code}): it has no ruling yet")
     if unit.signature:
         report.count("signature")
     if unit.expect.startswith("E") and unit.expect not in OWNED:
@@ -711,6 +717,8 @@ def self_test():
         ("signature", "E0923", "[loan-facts] signature checker=E0923 at k.yo:2:3"),
         ("signature-and-bodies", "E0923", "[loan-facts] signature checker=E0923 at s.yo:2:3\n[loan-facts] s.yo:9:1#7 instance=- checker=ACCEPT pass=ACCEPT"),
         ("signature-other-code", "E0911", "[loan-facts] signature checker=E0923 at t.yo:2:3\n[loan-facts] t.yo:9:1#7 instance=- checker=ACCEPT pass=ACCEPT"),
+        ("executed-body", "E0911", "[loan-facts] x.yo:1:1#7 instance=- checker=E0911@x.yo:4:8 pass=E0911@x.yo:4:3:C1\n[loan-facts] executed checker=E0911 at x.yo:4:8"),
+        ("executed-alone", "E0911", "[loan-facts] executed checker=E0911 at y.yo:4:8"),
         ("not-owned", "E0909", "error[E0909]: second class"),
         ("ended", "E0911", "error[E0909]: a holder outlives its place"),
         ("no-verdict", "E0911", "[loan-facts] l.yo:1:1#7 instance=- checker=E0911@l.yo:4:8 pass=skip:facts:unlowered"),
@@ -769,6 +777,7 @@ def self_test():
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
         "trial-alone: the checker's E0911@tc.yo:2 has no pair and no row (precision, pass-bug, site, code or follow-on)",
         "open-alone: the pass has no verdict (skip:open) on td.yo:1:1",
+        "executed-alone: an owned code raised while a function runs at compile time (E0911): it has no ruling yet",
         "signature-other-code: the pass says accept and the row expects E0911, with no row for the difference",
         "silent: nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept",
         "run/src: the pass has no verdict (skip:unlowered) on v.yo:1:1",
@@ -838,7 +847,7 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 4, "agree:reject": 11, "explained": 9, "trial": 3, "no-verdict:skip:open": 2, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 4, "agree:reject": 12, "explained": 9, "trial": 3, "no-verdict:skip:open": 2, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1, "ended-by:E0909": 1,
         "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 4, "no-verdict-elsewhere:skip:unlowered": 2,
         "no-verdict-elsewhere:skip:refused": 2, "silent": 1,

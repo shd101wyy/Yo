@@ -42,8 +42,8 @@ main wrapper asks for its size itself.
 
 ## Fix
 
-Every thread that Yo starts asks for a stack of 2 MiB and a guard of 1 MiB below it, on Linux and macOS (`src/codegen/functions/stack-runtime.yo`,
-`THREAD_STACK_SIZE`); a thread on Windows keeps the 1 MiB that the linker gives every thread there, whatever the C library. VERDICTS-142 said 8 MiB; the maintainer chose Rust's size, and a trial over the language suite, the manuals' programs and five
+Every thread that Yo starts asks for a stack of 2 MiB and a guard of 1 MiB below it, on every hosted target (`src/codegen/functions/stack-runtime.yo`,
+`THREAD_STACK_SIZE`). VERDICTS-142 said 8 MiB; the maintainer chose Rust's size, and a trial over the language suite, the manuals' programs and five
 example projects found no program that needs more. An exhausted stack prints `stack overflow` and the thread's name before the signal ends the process.
 A program that recurses deeper declares `main_stack_size :: usize(...)` in its root module and does the work in `main`.
 

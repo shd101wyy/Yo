@@ -165,18 +165,20 @@ registered_associated_type :: (fn(t : &TypeValue, label : &String, trait_id : &S
   );
   Option(TypeValue).None
 });
-/// The trait at one read of a member that is no function. `by_name`: the
+/// The trait at one read of a member of a type parameter. `by_name`: the
 /// parameters in the trait's arguments are found by their names
-/// (`trait_args_named_in`).
-_MemberSite :: struct(trait_ty : TypeValue, by_name : bool);
+/// (`trait_args_named_in`). `several`: another bound declares a function of that
+/// name too.
+_MemberSite :: struct(trait_ty : TypeValue, by_name : bool, several : bool);
 derive(_MemberSite, Clone);
 (g_trait_member_sites : RefCell(HashMap(String, _MemberSite))) = RefCell(HashMap(String, _MemberSite)).new(HashMap(String, _MemberSite).new());
 /// Note that `X.member`, with `member_tok` its last token and `X` a type
-/// parameter, reads a constant or an associated type of `trait_ty`.
-note_trait_member_site :: (fn(member_tok : &Token, trait_ty : &TypeValue, env : &Environment, ensures(!g_trait_member_sites.with(m => m.is_empty()))) -> unit)({
+/// parameter, reads a member of `trait_ty`; `several` when it is one of the functions
+/// that two bounds declare.
+note_trait_member_site :: (fn(member_tok : &Token, trait_ty : &TypeValue, several : bool, env : &Environment, ensures(!g_trait_member_sites.with(m => m.is_empty()))) -> unit)({
   mut(ids) := ArrayList(String).new();
   ids.push(type_id_or_empty(trait_ty));
-  noted := _MemberSite(trait_ty : Rc.clone(trait_ty.*), by_name : trait_args_named_in(&ids, env));
+  noted := _MemberSite(trait_ty : Rc.clone(trait_ty.*), by_name : trait_args_named_in(&ids, env), several : several);
   site := bound_method_site(member_tok);
   in_default := site_in_default(&site, &type_id_or_empty(trait_ty));
   g_trait_member_sites.with_mut({ site, in_default, noted }(m) => {
@@ -184,12 +186,22 @@ note_trait_member_site :: (fn(member_tok : &Token, trait_ty : &TypeValue, env : 
     _own := m.insert(in_default.clone(), noted.clone());
   });
 });
-/// The trait that was noted at `member_tok`, with its arguments as `env` binds
-/// them. In a default member of the trait `of_default`, what that trait noted.
-trait_of_member_site :: (fn(member_tok : &Token, of_default : &String, env : &Environment, ensures(r.is_none() || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : Option(TypeValue)))({
+/// What was noted at `member_tok`; in a default member of the trait `of_default`,
+/// what that trait noted.
+_member_site_at :: (fn(member_tok : &Token, of_default : &String, ensures(r.is_none() || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : Option(_MemberSite)))({
   site := bound_method_site(member_tok);
   own := site_in_default(&site, of_default);
-  noted := match(g_trait_member_sites.with({ &site, &own }(m) => match(m.get(own), .Some(n) => Option(_MemberSite).Some(n.clone()), .None => m.get(site).cloned())), .Some(n) => n, .None => return(Option(TypeValue).None));
+  g_trait_member_sites.with({ &site, &own }(m) => match(m.get(own), .Some(n) => Option(_MemberSite).Some(n.clone()), .None => m.get(site).cloned()))
+});
+/// Whether two bounds declare the function that was noted at `member_tok`: the call
+/// selects one of them, or none.
+is_site_of_several_bounds :: (fn(member_tok : &Token, of_default : &String, ensures(!r || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : bool))(
+  _member_site_at(member_tok, of_default).is_some_and(n => n.several)
+);
+/// The trait that was noted at `member_tok`, with its arguments as `env` binds
+/// them.
+trait_of_member_site :: (fn(member_tok : &Token, of_default : &String, env : &Environment, ensures(r.is_none() || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : Option(TypeValue)))({
+  noted := match(_member_site_at(member_tok, of_default), .Some(n) => n, .None => return(Option(TypeValue).None));
   Option(TypeValue).Some(
     match(
       &noted.trait_ty,
@@ -199,4 +211,4 @@ trait_of_member_site :: (fn(member_tok : &Token, of_default : &String, env : &En
     )
   )
 });
-export(trait_id_in_env, trait_args_named_in, note_trait_member_site, trait_of_member_site, all_member_entries, member_entry_of_trait, registered_associated_type);
+export(trait_id_in_env, trait_args_named_in, note_trait_member_site, is_site_of_several_bounds, trait_of_member_site, all_member_entries, member_entry_of_trait, registered_associated_type);

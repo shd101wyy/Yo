@@ -44,7 +44,7 @@
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
+{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, fn_result_pointee, is_origin_kind, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { bump_type_walk_epoch, note_type_fact_missing, type_fact_added, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, value_args_beside, is_open_value_argument } :: import("./creators.yo");
 { is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, unsafe_cell_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type }
@@ -5362,6 +5362,23 @@ fn_type_unrepresentable_impl :: (fn(ty : &TypeValue) -> Option(TypeValue))(
     _ => Option(TypeValue).None
   )
 );
+/// The `Impl(...)` result of the function type `given`, when `held` is the type of a
+/// function with such a result too and the two are not one: each function hides a
+/// type of its own, so a slot that holds the one function takes no other. `.None`
+/// for a future (`futures_differ` judges it).
+second_hidden_result :: (
+  fn(held : &TypeValue, given : &TypeValue, ensures(result.is_none() || (is_function_type(held) && is_function_type(given)))) -> (result : Option(TypeValue))
+)(
+  match(
+    (fn_result_pointee(held), fn_result_pointee(given)),
+    (Rc(.SomeT({ id : held_id, name : held_name })), Rc(.SomeT({ id, name, bounds }))) => if(
+      (held_name.* == "Impl") && (name.* == "Impl") && (held_id.* != id.*) && !_any_future_trait(&bounds.required()),
+      .Some(fn_result_pointee(given)),
+      .None
+    ),
+    _ => .None
+  )
+);
 /// The `Impl(...)` types in `t` whose one type is not known: all of them, or
 /// with `inside` those that another type holds (`Option(Impl(Fn() -> i64))`),
 /// not `t` itself. The types a function type, a `Dyn` or a bound spells are
@@ -6443,7 +6460,7 @@ export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_type
 export(resolve_cell_chain, resolution_chain_end);
 export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
-export(fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
+export(fn_type_unrepresentable_impl, second_hidden_result, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
 export(get_size_of_type, get_alignment_of_type, holds_open_length);
 export(type_representation_contains_raw_ptr, type_exposes_raw_pointer);
 /// Does `ty` mention a trait's `Self` (a SomeT named `Self`)?

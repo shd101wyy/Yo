@@ -510,6 +510,7 @@ The module declares the functions with `c_include` ([FFI.md](./FFI.md)) and find
 - **Objective-C needs macOS as the target, and Apple's SDK**, which comes with Xcode and with Apple's Command Line Tools. Without one of them the build stops with E1513.
 - **C is cross-compiled like a program**, with the C compiler and the C library of the target ([Cross-Compilation](#cross-compilation)).
 - A sanitizer of the program does not reach the library: `-fsanitize=address` in its `c_flags` does.
+- **OpenSSL of this machine is there for C that calls it**, when `pkg-config` or Homebrew has it, and the program names its libraries only if something uses them. With `--cc zig` on macOS the program names them always.
 
 `build.framework("AppKit")` is a framework of macOS. Linked to a C library or to a module, it comes with them to whatever links those. A program of another target that links one is an error (E1514), so the build file asks for the platform first, as above.
 

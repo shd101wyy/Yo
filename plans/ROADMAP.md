@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-31.** One line per item; the linked doc holds the detail and
+**Updated 2027-01-02.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -21,14 +21,14 @@ is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and on Windows in the same release or the next one, before v0.3.0.
 The C backend stays maintained.
 
-## Now: v0.2.99 to v0.2.101, then v0.3.0
+## Now: v0.2.100, perhaps v0.2.101, then v0.3.0
 
-Last published: v0.2.98 (2026-12-31), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.98>.
+Last published: v0.2.99 (2027-01-02), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.99>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
-v0.2.100.
+v0.2.100, not v0.3.0.
 
 YIR is the lowered form of a function body, one explicit list of steps that the
 borrow checker, the C printer and the prover all read. Its plan is
@@ -41,8 +41,7 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5): no function is left to the old emitter on any of the five targets; one complete run on the release's commit is open. |
-| v0.2.100 | **LLVM is the default backend on Linux, macOS and Windows**; `--backend c` builds through C. All three together is the aim (maintainer, 2027-01-01); Windows is left out only if its gate is red. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `--proved-checks erase` leaves the proved checks out (step KE). **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `yo` itself is still built through C. On Linux and macOS `main` runs on the process's main thread and other threads have 2 MiB of stack, a root asks for more with `main_stack_size`, and an exhausted stack says so (VERDICTS-142 §A2). std's parsers of JSON, TOML and regexes take 128 levels of nesting and refuse a deeper text. `yo build` makes a library of C and Objective-C sources and links macOS frameworks ([`VERDICTS-142`](verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §A1). | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit. KE has its own gate (an independent reader and 1,000 generated programs find no wrong proof) and holds nothing: else v0.3.1 |
+| v0.2.100 | **LLVM is the default backend on Linux, macOS and Windows**; `--backend c` builds through C. All three together is the aim (maintainer, 2027-01-01); Windows is left out only if its gate is red. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `--proved-checks erase` leaves the proved checks out (step KE). **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `yo` itself is still built through C. `main` runs on the process's main thread, other threads have 2 MiB of stack, a root asks for more with `main_stack_size`, and an exhausted stack says so (VERDICTS-142 §A2). std's parsers of JSON, TOML and regexes take 128 levels of nesting and refuse a deeper text. `yo build` makes a library of C and Objective-C sources and links macOS frameworks ([`VERDICTS-142`](verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §A1). | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit. KE has its own gate (an independent reader and 1,000 generated programs find no wrong proof) and holds nothing: else v0.3.1 |
 | v0.2.101 | Only if Windows missed v0.2.100: **LLVM is the default backend there**, x64 and arm64. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
 | v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. `README.md` loses its line "Work in Progress :) Not Ready!" in the release PR (maintainer, 2026-12-31). | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
