@@ -8,7 +8,7 @@ only the `ensures` are known; members that an impl leaves to the default of its 
 tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait;
 `unsafe` helpers that keep a reference, a cell or a closure behind a raw pointer and get it out again; allocators, destructors,
 texts, copies, hashes and iterators of the program that write a place when the run time or std calls them; reads of a
-`thread_local` or a C macro, and waits, that run code) and random claims about them: `ensures` and `assert`. Most claims are false for some
+`thread_local` or a C macro, and waits for a signal or for another thread, that run code) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
 fails is a fault of the prover, and the script names the program.
@@ -1179,7 +1179,9 @@ static inline uint32_t fuzz_tick(void) { if (fuzz_tick_at) ++*fuzz_tick_at; retu
 static inline void fuzz_tick_to(void *at) { fuzz_tick_at = (uint32_t *)at; }
 #endif
 '''
-READ = '''{ sleep_blocking } :: import("std/time/sleep");
+READ = '''{ atomic_int } :: import("std/libc/stdatomic");
+{ Thread } :: import("std/thread");
+{ sleep_blocking } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 { on_signal, Signal } :: import("std/signal");
 { FUZZ_TICK, fuzz_tick_to } :: c_include("\\"fuzz_tick.h\\"", FUZZ_TICK : u32, fuzz_tick_to : (fn(at : ?*void) -> unit));
@@ -1195,23 +1197,37 @@ nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(6))));
 Lazy :: struct(n : u32, k : u32);
 derive(Lazy, Copy, Clone);
 seen_one :: (fn(x : &u32) -> u32)(x.*);
+// Another thread writes the place between `go` and `done`, and the reader of `done` waits for it: nobody races.
+Flags :: struct(go : atomic_int, done : atomic_int);
+Far :: struct(x : *u32, f : *Flags);
+unsafe(impl(Far, Send()));
+far_to :: (fn(x : &mut u32, f : &mut Flags) -> Far)(Far(x : unsafe(addr_of(x.*)), f : unsafe(addr_of(f.*))));
+other_to :: (fn(x : &mut u32, f : &mut Flags) -> Thread(unit))({
+  far := far_to(&mut x.*, &mut f.*);
+  Thread(unit).spawn({ far }(io) => {
+    while(unsafe(i32(far.f.*.go)) == i32(0), ());
+    unsafe({ far.x.* = far.x.*.wrapping_add(u32(1)); far.f.*.done = atomic_int(i32(1)); });
+  })
+});
+is_done :: (fn(f : &mut Flags) -> bool)(i32(f.done) != i32(0));
 '''
 
 
 class Read:
     """A read, or a wait, that runs code: the first read of a `thread_local` runs its initializer, a name of a C header may be
-    a macro that calls something, and a signal handler runs while the thread sleeps."""
+    a macro that calls something, a signal handler runs while the thread sleeps, and a plain read of an atomic is an acquire:
+    what another thread wrote before its store is there afterwards."""
 
     def __init__(self, rnd, n):
         self.n, self.kind = n, 'plain'
         lit = lambda: f'u32({rnd.choice([0, 1, 2, 7, 100, 4294967295])})'
-        what = rnd.choice(['lazy', 'lazy', 'field', 'mut', 'macro', 'macro', 'signal'])
+        what = rnd.choice(['lazy', 'lazy', 'field', 'mut', 'macro', 'macro', 'signal', 'wait', 'wait'])
         out, z = [], f'lz{n}'
         if what in ('lazy', 'mut'):
             out.append(f'(thread_local({z if what == "lazy" else f"mut({z})"}) : u32) = read_writes();')
         elif what == 'field':
             out.append(f'(thread_local({z}) : Lazy) = Lazy(n : read_writes(), k : u32(3));')
-        e = {'lazy': z, 'mut': z, 'field': rnd.choice([f'{z}.n', f'{z}.k']), 'macro': 'FUZZ_TICK', 'signal': ''}[what]
+        e = {'lazy': z, 'mut': z, 'field': rnd.choice([f'{z}.n', f'{z}.k']), 'macro': 'FUZZ_TICK'}.get(what, '')
         acts = [f'y := {e}; consume(y)', f'(mut(y) : u32) = v; y = {e}; consume(y)', f'if({e} > v, consume(v))', f'consume({e}.wrapping_add(v))']
         if what not in ('macro', 'mut'):
             acts += [f'consume(seen_one(&{e}))']
@@ -1219,28 +1235,40 @@ class Read:
             acts += [f'{z} = v', f'{z} = {z}.wrapping_add(v)']
         if what == 'signal':
             acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(6)))']
+        if what == 'wait':
+            acts = ['while(i32(f.done) == i32(0), ())', '(mut(w) : i32) = i32(0); while(w == i32(0), { w = i32(f.done); })',
+                    'while(!(is_done(&mut f.*)), ())', 'while(i32(f.done) == i32(0), consume(is_done(&mut f.*)))']
         act = rnd.choice(acts)
         spot = rnd.choice(['local', 'local', 'local', 'field', 'handed'])
         decl, place = {'local': ('(mut(x) : u32) = p0', 'x'), 'field': ('mut(x) := Two(a : p0, b : p1)', 'x.a'), 'handed': ('x.* = p0', 'x.*')}[spot]
-        body = [decl, '(mut(z) : u32) = p1', f'{ {"macro": "tick_to", "signal": "ring_soon"}.get(what, "read_to") }(&mut {place})']
+        body = [decl, '(mut(z) : u32) = p1']
+        if what == 'wait':
+            body += ['mut(flags) := Flags(go : atomic_int(i32(0)), done : atomic_int(i32(0)))', f't := other_to(&mut {place}, &mut flags)']
+        else:
+            body.append(f'{ {"macro": "tick_to", "signal": "ring_soon"}.get(what, "read_to") }(&mut {place})')
         if what != 'signal' and rnd.random() < 0.5:
             body.append(f'{place} = {rnd.choice(["p0", "p1", lit()])}')
         body.append(f'before := {place}')
         far = rnd.choice(['here', 'here', 'near', 'again', 'long', 'clause'])
-        head = f'act{n} :: (fn(m : u32, v : u32'
+        head = f'act{n} :: (fn(m : u32, v : u32' + (', f : &mut Flags' if what == 'wait' else '')
+        f = ', &mut f.*' if what == 'wait' else ''
         if far == 'near':
             out.append(f'{head}) -> unit)({{ consume(m); {act}; }});')
         elif far == 'again':
-            out.append(f'{head}) -> unit)({{ if(m > u32(0), {{ recur(m - u32(1), v); return(()); }}); {act}; }});')
+            out.append(f'{head}) -> unit)({{ if(m > u32(0), {{ recur(m - u32(1), v{f}); return(()); }}); {act}; }});')
         elif far == 'long':
             out.append(f'{head}) -> unit)({{ consume(m); (mut(y0) : u32) = v; ' + ' '.join(f'y0 = (y0.wrapping_mul(u32({2 * j + 3})) ^ u32({j}));' for j in range(60)) + f' consume(y0); {act}; }});')
         elif far == 'clause':
-            clause = f'(({e} ^ m) >= u32(0))' if what != 'signal' else f'napped{n}()'
+            clause = {'signal': f'napped{n}()', 'wait': f'waited{n}(m, v, &mut f.*)'}.get(what, f'(({e} ^ m) >= u32(0))')
             if what == 'signal':
                 out.append(f'napped{n} :: (fn() -> bool)({{ nap(); true }});')
+            elif what == 'wait':
+                out.append(f'waited{n} :: (fn(m : u32, v : u32, f : &mut Flags) -> bool)({{ consume(m); consume(v); {act}; true }});')
             far_address = 'mut(far) := v; consume(unsafe(addr_of(far)));' if rnd.random() < 0.6 else 'consume(v);'
             out.append(f'{head}, {rnd.choice(["requires", "ensures"])}({clause})) -> unit)({{ {far_address} }});')
-        does = [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])})']
+        does = [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])}{f})']
+        if what == 'wait':
+            does = ['flags.go = atomic_int(i32(1))', 'f := &mut flags'] + does
         claim = f'assert({place} {rnd.choice(["==", "==", "==", "<=", ">=", "!="])} before, "claimed")'
         k = rnd.random()
         if k < 0.3:
@@ -1254,6 +1282,8 @@ class Read:
             if rnd.random() < 0.3:
                 body += ['one := FUZZ_TICK', 'two := FUZZ_TICK', f'assert(one {rnd.choice(["==", "!=", "<="])} two, "claimed")']
             body.append('unsafe(fuzz_tick_to(.None))')
+        elif what == 'wait':
+            body += ['flags.go = atomic_int(i32(1))', 't.join()']
         else:
             body.append('read_at = .None')
         body.append(f'assert(z {rnd.choice(["==", "<="])} p1, "claimed")')
