@@ -1,8 +1,10 @@
 # A backslash immediately before `${...}` in a template suppresses the interpolation
 
+**Status: FIXED** (closed 2026-12-30). Fixed 2026-10-14 with `issues/fixed/template-string-backslash-before-interpolation-eats-both.md`, which is the same fault: `` `\\${v}` `` is a backslash and the value. Test: "a backslash before an interpolation keeps both" in `tests/template-string-specs.test.yo`. The workaround in `src/cli.yo` is gone too.
+
 **Severity:** S3 — the template silently produces a LITERAL `${name}` (and drops the backslashes) instead of interpolating, so path-building code quietly computes a nonexistent path
 
-- **Status**: OPEN (one of the two affected sites was fixed on branch
+- **Status then**: (one of the two affected sites was fixed on branch
   `s3/batch-0-fixes` because the ASan restore depended on it — see
   ["Affected sites"](#affected-sites); the other is a degraded error
   message below)

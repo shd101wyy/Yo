@@ -1,5 +1,7 @@
 # A derive with `where` on both sides of the target drops the second clause
 
+**Status: FIXED** (closed 2026-12-30). Fixed with `issues/fixed/2026-12-24-a-derive-drops-the-bounds-of-a-second-where.md`, which is the same fault. Test: "where repeats in a derive, before and after the target" in `tests/repeated-clauses.test.yo`.
+
 **Severity:** S3 — `derive(generic(T : Type), where(T <: Eq(T)), Pair(T), where(T <: Clone), Clone)` forgets `T <: Clone`, so `Pair(NoClone).clone()` fails with E0610 inside auto-generated code instead of E0602 at the call.
 
 Filed 2026-11-26 by the `bound-s1` lane while wiring the `where` form check into `derive`.

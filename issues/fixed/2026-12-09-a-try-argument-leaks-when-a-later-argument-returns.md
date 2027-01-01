@@ -1,5 +1,7 @@
 # A `try` argument leaks when a later argument returns
 
+**Status: FIXED** (closed 2026-12-30). Fixed in the tree of v0.2.97: the first value is dropped once in every row of the table. Checked 2026-12-30 with a type that counts its drops: "a `try` argument is dropped once when a later argument returns" in `tests/try.test.yo`.
+
 **Severity:** S2. In `.Ok(P(a : try(f()), b : try(g())))` the first `try`'s value is evaluated into a temporary,
 then the second `try` returns its `Err`: nothing drops the temporary (LeakSanitizer: one leak per exit, the size of
 the first value). The same holds for a plain call, `two(try(f()), try(g()))`. A bounded leak on the error path only,

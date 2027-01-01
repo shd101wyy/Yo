@@ -1,6 +1,7 @@
 # A program that names `Box(&i32)` before a `Box(&(i32, x))` loses the E0923 of the second
 
 **Severity:** S2
+**Status:** closed in v0.2.99: v0.2.96 already gives the E0923, whatever stands before; which change did it was not looked for. The reproducer is `tests/origins/unsound/b1-box-store-after-another-box.yo`.
 
 A slot whose origin is spelled, `Box(&(i32, x))`, may not be given a reference to another place through
 `&mut` (E0923, O3-3). The check is lost when the same reference type stands in a `Box` earlier in the

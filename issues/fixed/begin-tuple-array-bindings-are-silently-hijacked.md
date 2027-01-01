@@ -1,5 +1,7 @@
 # `begin`, `tuple` and `array` bindings are silently hijacked — missing from the reserved-builtin list
 
+**Status: FIXED** (closed 2026-12-30). Fixed: `begin`, `tuple` and `array` are reserved (E0407). Test: "the identifier-spelled call-heads begin/tuple/array cannot be bound" in `tests/basic.test.yo`.
+
 **Severity:** S3 — `yo check` accepts a binding of these names and the program
 then misbehaves silently (`begin`/`tuple`: the definition never runs and calls
 evaluate to unit) or fails later with a hard-to-read error (`array`: the
