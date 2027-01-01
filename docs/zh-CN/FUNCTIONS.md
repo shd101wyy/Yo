@@ -70,7 +70,7 @@ total :: (fn(c : &Counter, more : &i32) -> i32)(c.n + more.*);
 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#函数与参数)。
 
 **模式是函数类型的一部分。** `fn(x : &mut i32) -> unit`、`fn(x : &i32) -> unit` 和 `fn(x : i32) -> unit` 是三种类型，
-函数值只能放进模式相同的位置：带类型的名字、实参、字段、结果或 `dyn(...)`。闭包字面量采用它所在位置的模式。
+函数值只能放进模式相同的槽位：带类型的名字、实参、字段、结果或 `dyn(...)`。闭包字面量采用它所在槽位的模式。
 函数类型中的每个参数都有标签：写 `Fn(v : &T) -> R`，不写 `Fn(&T)`。
 
 ```yo

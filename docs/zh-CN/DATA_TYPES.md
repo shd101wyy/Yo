@@ -273,7 +273,7 @@ Yo 中不存在指向堆的切片类型。底层缓冲区释放后可能悬垂�
   字符串字面量的区间是 `&(str, static)`。`String` 的区间、`s.as_str()` 与 `&s.*`
   都是借用该字符串的 `&str`。
 - **元素访问借出引用，从不交出裸指针** —— `xs.get(i)` 返回 `Option(&T)`，
-  引用存活期间列表被冻结（`xs.get(i).copied()` 拷出 `Copy` 元素，
+  引用存活期间列表被冻结（`xs.get(i).copied()` 复制出 `Copy` 元素，
   `xs.get(i).cloned()` 克隆其余元素，`Rc` 元素得到第二个句柄，容器增长后依然有效；
   写入用 `xs(i) = v`），见
   [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#元素访问与迭代)。

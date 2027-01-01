@@ -14,7 +14,7 @@ Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)
 | 违反契约 | `requires` 或 `assert` 为假、整数溢出、索引越界、同一线程对同一把锁加锁两次 | panic：消息及其位置写到 stderr，进程中止（在 Linux 与 macOS 上退出状态为 134） |
 | 内存不足 | 分配器拒绝请求 | 能够报告它的操作（`try_push` 及其他 `try_` 方法）返回带 `AllocError.OutOfMemory` 的 `.Err`；不能报告它的操作（`push`、`Box.new`）panic |
 | 操作失败 | 文件不存在、连接已关闭、文本无法解析、键不在映射中 | 一个值：`Result(T, E)`；如果唯一的失败是“不存在”，则为 `Option(T)` |
-| 任务被中止 | `handle.abort()`、超时的 `timeout` | 一个值：任务的局部变量被释放，等待其句柄得到 `.None`（[ASYNC_AWAIT.md](./ASYNC_AWAIT.md#取消任务)） |
+| 任务被中止 | `handle.abort()`、超时的 `timeout` | 一个值：任务的局部变量被丢弃，等待其句柄得到 `.None`（[ASYNC_AWAIT.md](./ASYNC_AWAIT.md#取消任务)） |
 
 前三种结束程序。最后两种是由调用方处理的值。内存不足属于哪一边，由调用方选择。
 
@@ -84,15 +84,15 @@ export(main);
 
 ## 用 `try` 传播
 
-`try(expr)` 解包 `Result` 或 `Option`，或者带着失败结束它所在的体：
+`try(expr)` 解包 `Result` 或 `Option`，或者带着失败结束它所在的函数体：
 
 - 对 `Result(T, E)`，`.Ok(v)` 得到 `v`，`.Err(e)` 则从外围的函数、闭包或
   `io.async` 体返回 `.Err(e)`；
 - 对 `Option(T)`，`.Some(v)` 得到 `v`，`.None` 则返回 `.None`。
 
-外围体必须返回同一种类：`Result` 操作数要求外围体的结果是 `Result`，`Option`
+所在的函数体必须返回同一种类：`Result` 操作数要求函数体的结果是 `Result`，`Option`
 操作数要求结果是 `Option`（E0934）。二者之间用 `opt.ok_or(err)` 和 `res.ok()`
-转换。当外围体的错误类型与操作数的不同时，错误经由外围体错误类型的 `From`
+转换。当函数体的错误类型与操作数的不同时，错误经由函数体错误类型的 `From`
 实现按值转换，与 Rust 的 `?` 相同；没有该实现则是 E0935（见[一个错误枚举覆盖多个](#一个错误枚举覆盖多个)）。
 
 ```yo
@@ -124,16 +124,16 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-这个提前退出就是普通的 `return(...)`。此处仍存活的局部变量会被释放（操作数已移走的值不会再次释放），
-函数的运行时 `ensures` 也会在它返回的值上检查。在闭包或 `io.async` 体内，`try` 从该闭包或体返回，
+这个提前退出就是普通的 `return(...)`。此处仍存活的局部变量会被丢弃（操作数已移走的值不会再次丢弃），
+函数的运行时 `ensures` 也会在它返回的值上检查。在闭包或 `io.async` 体内，`try` 从该闭包或该体返回，
 而不是从外围的函数返回；在 `io.async` 体内它也可用于等待得到的结果，即 `try(io.await(f))`。
 `test(...)` 体不返回值，因此其中不能使用 `try`：请 `match` 该值，或调用 `expect`。
 
-在 `gen` 体中，`try` 会结束生成器，而生成器不返回任何值：项的类型必须是 `Result`（否则是 E0946），
-遇到 `.Err(e)` 时生成器把 `.Err(From.from(e))` 作为最后一项交出。在 `coro` 体中，它以该失败作为结果
+在 `gen` 体中，`try` 会结束生成器，而生成器不返回任何值：元素类型必须是 `Result`（否则是 E0946），
+遇到 `.Err(e)` 时生成器把 `.Err(From.from(e))` 作为最后一个元素交出。在 `coro` 体中，它以该失败作为结果
 完成协程（[GENERATORS.md](./GENERATORS.md)）。
 
-若要原地恢复而不是把失败传递出去，就在调用处 `match`。各分支能看到调用方的局部变量：
+若要就在调用处恢复，而不是把失败传递出去，就对调用的结果 `match`。各分支能看到调用方的局部变量：
 
 ```yo ignore
 entries := match(
@@ -146,7 +146,7 @@ entries := match(
 ## `Error` trait 与 `AnyError`
 
 `Error` 是错误类型实现的 trait（它要求 `Display`）。`AnyError` 是
-`Box(Dyn(Error))`：任何实现了 `Error` 的类型的一个自有、只能移动的错误，用于失败
+`Box(Dyn(Error))`：任何实现了 `Error` 的类型的一个拥有所有权、只能移动的错误，用于失败
 来自多个来源的函数，相当于 Rust 程序中的 `Box<dyn Error>` 或 `anyhow::Error`。
 
 ```yo
@@ -173,7 +173,7 @@ impl(
   Error()
 );
 derive(MathError, Clone);
-// `try` 可以把 MathError 从错误类型为 AnyError 的体中传递出去，这里无需
+// `try` 可以把 MathError 从错误类型为 AnyError 的函数体中传递出去，这里无需
 // 手写任何实现：每个实现了 `Error` 和 `Clone` 的错误都会转换为
 // `AnyError`（std/error 的一个 blanket `From` 实现负责装箱）。
 
@@ -201,7 +201,7 @@ export(main);
 ```
 
 每个实现了 `Error` 和 `Clone` 的错误都会转换为 `AnyError`——`std/error` 中的一个
-blanket `From` 实现负责装箱——因此 `try` 能从错误类型为 `AnyError` 的体中把任何这样
+blanket `From` 实现负责装箱——因此 `try` 能从错误类型为 `AnyError` 的函数体中把任何这样
 的错误传递出去，无需按类型手写实现。`source()` 以 `Option(&Dyn(Error))` 借出错误的
 原因；`root_cause(&err.*)` 与 `error_chain(&err.*)`（`std/error`）沿这条链遍历而不
 复制，`Context` 为错误附加一条消息。
@@ -275,15 +275,15 @@ export(main);
   的错误时，它会打印要添加的那一行：
   `` impl(AppError, From(ParseError)(from : (e -> .Parse(e)))); ``。
 - **叶子枚举保持不变。** `ParseError` 不接收任何其他失败：没有为它编写来自枚举或
-  结构体的 `From`，也没有变体持有实现了 `Error` 的类型。当外围体的错误类型是这样的
+  结构体的 `From`，也没有变体持有实现了 `Error` 的类型。当函数体的错误类型是这样的
   枚举时，E0935 不会要求给它加变体，而是打印覆盖两种失败的枚举和它的 `impl`，可以
   直接粘贴。
 - **没有 `ParseError | NetError` 这种写法。** 两个类型之间的 `|` 是 E0642，它的帮助
   信息会打印同样的两行。
 - **处理仍然是 `match`。** 只处理一个成员、其余继续传出的调用方，匹配那个成员，
   其他一切原样返回。
-- **嵌套的结果每层一个 `try` 展平。** 对可失败 future 加超时得到
-  `Result(Result(T, E), TimeoutError)`。若外围体的错误类型有 `From(E)` 和
+- **嵌套的结果每层一个 `try` 展平。** 给可能失败的 future 加上超时，得到
+  `Result(Result(T, E), TimeoutError)`。若函数体的错误类型有 `From(E)` 和
   `From(TimeoutError)`，`try(try(io.await(timeout(f, d, io))))` 会把任一失败传出。
 - 当源的集合是开放的，或调用方只需报告失败时，改为返回 `AnyError`，下面仍保留
   有类型的枚举。
@@ -363,12 +363,12 @@ export(main);
 ## panic 会结束整个进程
 
 panic 把消息和位置写到 stderr，刷新 stdout，然后中止进程。无论它发生在哪里都是如此：
-`main` 中、`Thread` 的体中、`ThreadPool` 的任务中，还是异步任务中。
+`main` 中、`Thread` 的函数体中、`ThreadPool` 的任务中，还是异步任务中。
 
 - **它之后没有任何代码运行。** 其他线程和任务停在原地。`Drop` 也不会运行，所以临时
   目录或锁文件会留在磁盘上。
 - **没有任何东西把它返回。** `Thread.join`、`ThreadPool.join_all` 和 `JoinHandle`
-  给出的是体返回的值；发生 panic 的体什么都不返回，本来在等待它的线程也随之结束。标准库
+  给出的是函数体返回的值；发生 panic 的函数体什么都不返回，本来在等待它的线程也随之结束。标准库
   没有任何函数把 panic 变成值。
 - **没有人会看到做了一半的工作。** 由于进程结束，没有线程能读到 panic 的线程在锁后面
   只写了一半的数据，锁也没有需要检查的“中毒”状态。
