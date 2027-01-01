@@ -31,6 +31,7 @@ fs_file :: import("std/fs/file");
 { CNames, CSymbol, CFuture, CAwait, CAwaited } :: import("../../src/codegen/yir/names.yo");
 { CLine } :: import("../../src/codegen/yir/core.yo");
 { CFrame, print_body } :: import("../../src/codegen/yir/printer.yo");
+{ disagreements_in } :: import("../../src/codegen/yir/agree.yo");
 { reached_functions, Calls, all_called } :: import("../../src/codegen/yir/collect.yo");
 // ---------------------------------------------------------------------------
 // The C program around a body
@@ -616,6 +617,8 @@ _definition :: (fn(body : &Body) -> String)({
   assert(broken.len() == usize(0), `the body of ${body.name} is not valid: ${if(broken.len() > usize(0), broken(usize(0)).message.clone(), String.new())}`);
   _waits_whole(body);
   frame := _frame(body);
+  mut(names) := _Names(symbols : _symbols());
+  for(disagreements_in(dyn(&mut names), body, .Some(Rc.clone(frame.sig))), wrong => assert(false, `${body.name}: ${wrong.what}`));
   params := c_params(&frame.sig, false);
   mut(text) := `${frame.result} ${body.name}(`;
   for(params.indices(), i => {
@@ -826,6 +829,56 @@ test("yir printer: a closure's body and an async body are printed into closures 
     whys := _whys(&_finish(b));
     assert(whys == if(kind.* == BodyKind.Closure, "closure: a closure's body in a function that is none\n", "closure: an async body in a function that is no closure\n"), &whys);
   });
+});
+// ---------------------------------------------------------------------------
+// One value, one type (`agree.yo`)
+// ---------------------------------------------------------------------------
+/// What is wrong with a function that gives its parameter, of type `given`, to
+/// `callee`, which the call takes for one of `typed` and which is one of `real`.
+_given_to :: (fn(given : &TypeValue, typed : &TypeValue, real : &TypeValue) -> String)({
+  mut(b) := _start("gives", &ArrayList(TypeValue).from([Rc.clone(given),]), &t_unit());
+  sig := _sig(&ArrayList(TypeValue).from([Rc.clone(typed),]), &t_unit());
+  callee := b.add_fn(`callee`, FuncId.new(`callee`), &sig, &sig, &ArrayList(TypeArg).new(), .Some(FuncId.new(`callee`)));
+  args := b.operand_list(&ArrayList(Operand).from([_copy(&b, u32(1)),]));
+  _c := b.eval(Rvalue.Call(callee : Callee.Direct(f : callee), args : args), _at(u32(3)));
+  _e := b.push(Stmt.Return, _at(u32(4)));
+  mut(names) := _Names(symbols : ArrayList(CSymbol).from([_symbol("callee", ArrayList(TypeValue).from([Rc.clone(real),]), t_unit()),]));
+  found := disagreements_in(dyn(&mut names), &_finish(b), .None);
+  assert(found.len() <= usize(1), `${found.len()} findings for one argument`);
+  if(found.is_empty(), {
+    return(String.new());
+  });
+  assert(found(usize(0)).at.*.row == u32(3), "the finding is at the call");
+  found(usize(0)).what.clone()
+});
+/// What is wrong with a function that returns its parameter, of type `given`, as
+/// a `result`.
+_returned_as :: (fn(given : &TypeValue, result : &TypeValue) -> String)({
+  body := _one("returns", &ArrayList(TypeValue).from([Rc.clone(given),]), result, (b : &mut BodyBuilder) -> Rvalue.Use(operand : _copy(b, u32(1))));
+  mut(names) := _Names(symbols : ArrayList(CSymbol).new());
+  disagreements_in(dyn(&mut names), &body, .None).get(usize(0)).map(wrong => wrong.what.clone()).unwrap_or(String.new())
+});
+_shared :: (fn(of : &TypeValue) -> TypeValue)(t_reference(of, false));
+test("yir printer: a call is compared with the function that is really called", {
+  assert(_given_to(&t_u8(), &t_u8(), &t_u8()).is_empty(), "the same type");
+  wrong := _given_to(&t_u8(), &t_u8(), &t_i32());
+  assert(wrong == "a value of type u8 is where parameter 0 of callee has type i32", &wrong);
+  assert(!_given_to(&_shared(&t_i32()), &_shared(&t_i32()), &_shared(&t_f32())).is_empty(), "a reference to another type");
+  assert(!_given_to(&_shared(&t_i32()), &_shared(&t_i32()), &t_reference(&t_i32(), true)).is_empty(), "a shared reference where the function writes");
+  // The two sides may differ by the reference around the value.
+  assert(_given_to(&_shared(&t_i32()), &_shared(&t_i32()), &t_i32()).is_empty(), "a lent copy");
+});
+test("yir printer: a value and its place have one type", {
+  assert(!_returned_as(&t_ptr(&t_i32()), &t_ptr(&t_f32())).is_empty(), "a pointer to another type");
+  void_ptr := t_ptr(&Rc.new(TypeValueNode.Void));
+  assert(_returned_as(&t_ptr(&t_i32()), &void_ptr).is_empty() && _returned_as(&void_ptr, &t_ptr(&t_i32())).is_empty(), "a pointer to void takes and gives any");
+  assert(!_returned_as(&t_u16(), &t_i32()).is_empty(), "a number is no other number");
+  assert(!_returned_as(&t_bool(), &t_u8()).is_empty(), "a bool is no number");
+  assert(!_returned_as(&t_array(&t_i32(), usize(3)), &t_array(&t_i32(), usize(4))).is_empty(), "the length of an array counts");
+  one := _sig(&ArrayList(TypeValue).from([t_i32(),]), &t_i32());
+  assert(_returned_as(&one, &one).is_empty(), "a function");
+  assert(!_returned_as(&one, &_sig(&ArrayList(TypeValue).from([t_i64(),]), &t_i32())).is_empty(), "the parameter of a function counts");
+  assert(!_returned_as(&one, &_sig(&ArrayList(TypeValue).from([t_i32(),]), &t_i64())).is_empty(), "the result of a function counts");
 });
 // ---------------------------------------------------------------------------
 // The data beside the text

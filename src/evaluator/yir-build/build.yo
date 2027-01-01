@@ -49,7 +49,6 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
-{ Backend, backend_asked } :: import("../../backend.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution, unsize_reference_mode } :: import("../../expr-info.yo");
@@ -103,24 +102,14 @@ derive(YirMode, Copy, Clone, Eq(YirMode));
 /// (`YO_YIR=loans`, or no knob: what the loans pass judges), 0 for off
 /// (`YO_BORROW_FACTS=off` with no `YO_YIR`), 2 for `All`
 /// (`dump`, `dump:<name>`, `all` and any other value of `YO_YIR`, so that a
-/// typing mistake does not pass for a clean run). A program printed from its
-/// lowered bodies needs all of them, whatever the other two say.
+/// typing mistake does not pass for a clean run). A command that writes code
+/// needs all of them, whatever the two say (`yir_emit_c`).
 _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
-  if(
-    _other_backend(),
-    u8(2),
-    match(
-      debug_knob(`YO_YIR`),
-      .Some(v) => if(v == "loans", u8(1), u8(2)),
-      .None => if(match(debug_knob(`YO_BORROW_FACTS`), .Some(v) => (v == "off"), .None => false), u8(0), u8(1))
-    )
+  match(
+    debug_knob(`YO_YIR`),
+    .Some(v) => if(v == "loans", u8(1), u8(2)),
+    .None => if(match(debug_knob(`YO_BORROW_FACTS`), .Some(v) => (v == "off"), .None => false), u8(0), u8(1))
   )
-);
-/// Whether the backend that was asked for (`--backend`, else `YO_BACKEND`) is
-/// another than C's: it reads lowered bodies. A command that writes code asks
-/// for them without it (`yir_emit_c`).
-_other_backend :: (fn(ensures(on == (backend_asked() != Backend.C))) -> (on : bool))(
-  backend_asked() != Backend.C
 );
 /// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
@@ -160,13 +149,13 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// for the lines that name a fault or a body without a verdict.
 (g_counts_asked : bool) = _counts_asked_at_start();
 /// Whether what became of each body is kept for `yir_take_kept`.
-(mut(g_keep) : bool) = _other_backend();
+(mut(g_keep) : bool) = false;
 /// Whether a reader asked for the bodies (`yir_keep_bodies`,
 /// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
 /// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
 (mut(g_whole) : bool) = false;
 /// Whether codegen prints functions from what is kept.
-(mut(g_emits) : bool) = _other_backend();
+(mut(g_emits) : bool) = false;
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
