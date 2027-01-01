@@ -1,6 +1,6 @@
 # 显式分配器
 
-Yo 的每个值都有唯一的所有者，所有者消失时值被销毁；共享的 `Rc` 或 `Arc` 单元随最后
+Yo 的每个值都有唯一的所有者，所有者消失时值被丢弃；共享的 `Rc` 或 `Arc` 单元随最后
 一个句柄释放。**显式分配器**提供了另一个
 相互独立的选择：对象的字节放在**哪里**。你可以把一次计算产生的所有对象放进一个
 分配器，统计某个库的每一次分配，或者给一个子系统单独的内存预算，而对象的用法和释放
@@ -29,13 +29,13 @@ Yo 的每个值都有唯一的所有者，所有者消失时值被销毁；共�
 
 **分配器决定放置位置，所有权决定生命周期。** 这是两件独立的事：
 
-- 由显式分配器放置的对象，依然在所有者销毁它时立刻释放，与其他对象完全一样。
+- 由显式分配器放置的对象，依然在所有者丢弃它时立刻释放，与其他对象完全一样。
   不会有任何东西在“分配器消失时”背着你被释放。
 - 释放总是把内存块还给创建它的分配器。每个块在返回指针前面都带有一个所有者前缀
   （16 字节；块的对齐更大时取其对齐），所以即使在另一个线程释放，或者在创建它的代码早已返回之后释放，块
   也会回到正确的地方。不可能把块释放到错误的分配器里。
 
-Yo 不检查的是分配器自身相对于它的块的生命周期：它的上下文和 vtable 必须比它分配出去的每个块
+Yo 不检查的是分配器自身相对于它的块的生命周期：它的上下文和虚表必须比它分配出去的每个块
 活得更久。`ctx` 指向的状态还必须比由它构造的每个 `Allocator` 值活得更久。`Allocator.from(&STATE)`
 只接受在整个程序期间存活的状态，因此没有什么需要承诺；`Allocator.from_raw(p)` 接受裸指针，
 承诺就由包住这个调用的 `unsafe(...)` 作出（见[编写自己的分配器](#编写自己的分配器)和
@@ -81,7 +81,7 @@ export(main);
 句柄构造函数 `Box.new`、`Rc.new` 和 `Arc.new`（写出类型时为 `Box(T).new`、`Rc(T).new`、
 `Arc(T).new`）接受可选的 `alloc : Option(Allocator)`。`.Some(a)` 把单元放在 `a`
 中；默认值 `.None` 把它放在全局分配器上。单元通过放置它的分配器释放，无论最后一个
-句柄在哪个线程上被 drop。Yo 不会把值自动包装成 `Option`，所以调用方要写
+句柄在哪个线程上被丢弃。Yo 不会把值自动包装成 `Option`，所以调用方要写
 `.Some(...)`：
 
 ```yo
@@ -106,11 +106,11 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
 
 程序中不带这种参数创建的一切都是全局的：
 
-- trait 对象的 box（`dyn(Box.new(v, alloc : .Some(a)))` 放置一个拥有型的
+- trait 对象的 box（`dyn(Box.new(v, alloc : .Some(a)))` 放置一个拥有所有权的
   `Box(Dyn(...))`，`dyn(Rc.new(v, alloc : .Some(a)))` 放置一个共享的 `Rc(Dyn(...))`），
 - 插值字符串（用 `StringBuilder.new(alloc : .Some(a))` 构建一个被放置的字符串），
 - 闭包环境，
-- `io.async` 任务的状态机（`io.spawn(f, alloc : .Some(a))` 放置被 spawn 的任务块，
+- `io.async` 任务的状态机（`io.spawn(f, alloc : .Some(a))` 放置被启动任务的块，
   `BoxFuture.new(f, alloc : .Some(a))` 放置装箱的 future），
 - 运行时自身的簿记（事件循环结构、线程池）。
 
@@ -162,7 +162,7 @@ export(main);
 
 ## 何时使用显式分配器
 
-分配器改变的是字节**从哪里来**，而不是内存管理工作的多少：每一次销毁和每一次释放
+分配器改变的是字节**从哪里来**，而不是内存管理工作的多少：每一次丢弃和每一次释放
 仍然会发生。它真正带来的是：
 
 - **统计。** 计数分配器显示一个库、一个子系统或一个测试分配了什么，以及是否全部
@@ -202,7 +202,7 @@ export(main);
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 4096).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*); // `buf` 一直借给 `fba`，直到 `fba` 被 drop
+  fba := FixedBufferAllocator.new(&mut buf.*); // `buf` 一直借给 `fba`，直到 `fba` 被丢弃
   {
     mut(xs) := ArrayList(i32).new(alloc : .Some(fba.allocator()));
     xs.push(i32(1));
@@ -221,17 +221,17 @@ export(main);
 | `capacity`、`used_bytes`、`live_blocks`（`self : &Self`） | 缓冲区长度；已使用的字节（包括所有者前缀和对齐填充）；已放置且尚未释放的块数。 |
 | `reset(self : &mut Self)` | 回到空缓冲区。之前构造的 `Allocator` 值仍然有效。 |
 
-- **缓冲区在分配器的整个生命周期内被借出。** 在句柄被 drop 之前，缓冲区不能被读、写或移动（E0911），
+- **缓冲区在分配器的整个生命周期内被借出。** 在句柄被丢弃之前，缓冲区不能被读、写或移动（E0911），
   句柄也不能比缓冲区活得更久：返回它（E0912）、存入外层绑定（E0911）、存入 `Rc`、模块级绑定或线程的捕获（E0909）
   都是编译错误。句柄本身可以移动。
-- **块先于分配器释放。** 分配器统计自己的块。在仍有块存活时 drop 它会 panic，`reset` 也一样：
+- **块先于分配器释放。** 分配器统计自己的块。在仍有块存活时丢弃它会 panic，`reset` 也一样：
 
   ```text
   FixedBufferAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
   ```
 
   从拥有分配器的函数中返回一个容器，会以这种方式结束。
-- **比分配器活得更久的 `Allocator` 值会 panic。** 这个值通过票据而不是地址指向分配器。drop 之后，通过它分配会
+- **比分配器活得更久的 `Allocator` 值会 panic。** 这个值通过票据而不是地址指向分配器。分配器被丢弃之后，通过它分配会
   panic（`allocation through a FixedBufferAllocator that was dropped: this Allocator value outlived the
   allocator it came from`），即使之后的分配器复用了同一个槽位；路由到它的 `realloc` 或 `free` 同样会 panic。
 - **bump 分配。** 每个块占用接下来满足对齐的字节。释放最近的块会归还它的字节；释放其他块在 `reset`
@@ -252,7 +252,7 @@ export(main);
 { println } :: import("std/fmt");
 
 main :: (fn() -> unit)({
-  mut(buf) := Array(u8, 1024).fill(u8(0)); // `buf` 一直借给 `sfa`，直到 `sfa` 被 drop
+  mut(buf) := Array(u8, 1024).fill(u8(0)); // `buf` 一直借给 `sfa`，直到 `sfa` 被丢弃
   sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
   {
     mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
@@ -291,7 +291,7 @@ export(main);
 
 ### `ArenaAllocator`（`std/heap/arena`）
 
-基于从后备分配器取得的内存块（chunk）的递增（bump）分配器：它向后备分配器要一个块，
+在内存块（chunk）上分配的 bump 分配器，内存块取自后备分配器：它向后备分配器要一个块，
 从中切出各个分配块，放不下时再要一个大一半的新块。`reset` 让下一轮工作从上一轮留下
 的块中分配。
 
@@ -327,15 +327,15 @@ export(main);
 | `capacity`、`live_blocks`（`self : &Self`） | 所有内存块的字节数（含块头）；已放置且尚未释放的分配块数。 |
 | `reset(self : &mut Self, mode : ResetMode) -> bool` | 回到空 arena。`ResetMode.FreeAll` 归还所有块；`RetainCapacity` 保留一个与所有块总和一样大的块；`RetainWithLimit(limit : n)` 最多保留 `n` 字节。后备分配器无法创建保留块时返回 `false`，此时最新的块原样保留。之前创建的 `Allocator` 值仍然有效。 |
 
-- **分配块先于 arena 消亡。** 放在这里的分配块可能属于程序中任何地方的所有者，因此在
+- **分配块先于 arena 释放。** 放在这里的分配块可能属于程序中任何地方的所有者，因此在
   仍有存活分配块时丢弃 arena 或调用 `reset` 会 panic，而不是归还其下的内存块：
 
   ```text
   ArenaAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
   ```
 
-- **递增分配。** 最近的分配块释放时归还其字节，并在所在块有空间时原地增长或缩小；其他
-  分配块增长时会移动。drop 时所有内存块都归还给后备分配器。
+- **bump 分配。** 最近的分配块释放时归还其字节，并在所在块有空间时原地增长或缩小；其他
+  分配块增长时会移动。丢弃 arena 时，所有内存块都归还给后备分配器。
 - **过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator` 相同
   （`allocation through an ArenaAllocator that was dropped: ...`）。
 - **arena 不借用缓冲区**，因此与 `FixedBufferAllocator` 不同，句柄可以被返回、存储
@@ -378,7 +378,7 @@ export(main);
 | `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
 | `capacity`、`used_bytes`、`peak_bytes`、`live_blocks`（`self : &Self`） | 堆使用的缓冲区字节数；存活分配块的字节数（含块头）；它曾达到的最大值；已放置且尚未释放的分配块数。 |
 
-- **缓冲区在分配器的整个生命期内被借出**，规则与 `FixedBufferAllocator` 相同（E0911、
+- **缓冲区在分配器的整个生命周期内被借出**，规则与 `FixedBufferAllocator` 相同（E0911、
   E0912、E0909）；仍有存活分配块时丢弃分配器同样会 panic。
 - **耗尽时分配器返回 `.None`**；放置的 `Box.new` 随后以内存不足 panic。大小类只覆盖到
   4 GiB 减 17 字节，更大的缓冲区只使用到这个大小。
@@ -538,7 +538,7 @@ export(main);
 - **这个值就是分配器的状态。** 编译器在任何代码运行之前把它作为静态变量
   `__yo_global_allocator` 输出一次：运行时和模块级初始化器都通过它分配。因此它必须
   在编译期已知、不含堆值，其中的指针必须是空指针、函数或 `::` 常量的 `addr_of`
-  （E0961）。需要在运行时设置的状态（区域的头、映射）以"尚未"的形式存放，由第一次
+  （E0961）。需要在运行时设置的状态（区域的头、映射）以“尚未设置”的形式存放，由第一次
   调用在分配器自己的一次性协议下完成设置。持有指针的字段请用以 `_` 开头的名字，否则 impl
   中的 `unsafe(...)` 是 E1003。
 - **`addr_of(global_allocator)` 就是正在运行的静态变量。** 按值读取
@@ -731,9 +731,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- **每个块都被检查。** 载荷之前的头记录它的大小、对齐和一个校验字。新块填充 `0xAA`，
+- **每个块都被检查。** 载荷之前的头部记录它的大小、对齐和一个校验字。新块填充 `0xAA`，
   释放的块填充 `0xDD`。重复释放的块以 `heap.Debug: a block was freed twice` 中止，堆从未
-  交出的指针以 `heap.Debug: free of a pointer it never handed out` 中止。检查读取的是头，
+  交出的指针以 `heap.Debug: free of a pointer it never handed out` 中止。检查读取的是头部，
   所以指向未映射内存的指针，或后备堆已经复用了其内存的块，可能在打印消息之前就出错。
 - **它只计数，从不判定。** `live_blocks`、`live_bytes`（请求的字节数）、`peak_bytes`、
   `allocations` 和 `report` 读取计数；`report_at_exit : true` 时，退出时报告行写到
@@ -766,14 +766,14 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-**任务默认是全局的，除非 spawn 放置它。** `io.async` 任务的状态机位于全局分配器上；
-`io.spawn(f, alloc : .Some(a))` 改为从 `a` 取得冷 future 的任务块，并在任务释放时把它
+**任务默认是全局的，除非启动时放置它。** `io.async` 任务的状态机位于全局分配器上；
+`io.spawn(f, alloc : .Some(a))` 改为从 `a` 为尚未启动的 future 取得任务块，并在任务释放时把它
 还给 `a`。任务创建的对象由它们自己的创建处决定放置，与其他地方一样。
 
 ## 编写自己的分配器
 
 从这里开始，本页面向实现分配器的代码，它们使用裸指针与 `unsafe(...)`。`Allocator` 是两个字：一个上下文指针和一张包含三个函数的表。这两者都不需要手写：
-在分配器的状态类型上实现 `AllocOps`（来自 `std/allocator`），再由一个“门”构造出这个值：
+在分配器的状态类型上实现 `AllocOps`（来自 `std/allocator`），再由一个入口函数构造出这个值：
 
 ```yo ignore
 AllocOps :: trait(
@@ -792,20 +792,20 @@ AllocOps :: trait(
   字节。返回 `.None` 时原块保持不变，仍归调用方所有。
 - `free(state, ptr, size, align)` 释放这样的块。`size` 和 `align` 就是该块分配（或最后
   一次重新分配）时的值，所以按尺寸分级的分配器（例如内存池）不需要自己的块头。
-- 块可能在另一个线程上被释放（在那里 drop 的 `Arc`），所以被多个线程共享的分配器
+- 块可能在另一个线程上被释放（在那里丢弃的 `Arc`），所以被多个线程共享的分配器
   要让它的 `free` 线程安全。
 - 这些调用可以分配内存：不带 `alloc` 参数的创建无论在哪里运行都使用全局分配器，因此
   不会再次调用你的分配器。你交出去的块请从 `GlobalAllocator` 或你自己持有的缓冲区获取，
   如下面的示例所示。
 
-有两个门：
+有两个入口：
 
 | 调用 | 接受 | 检查 |
 | --- | --- | --- |
-| `Allocator.from(&STATE)` | 类型为 `Sync` 的模块级绑定（`::`，或不带 `mut` 的 `:=`） | 编译器拒绝局部变量（E0912）、`mut` 模块级绑定（E0916）以及非 `Sync` 的类型（E0602）。这样的状态与程序同寿，所以值和它的块可以去任何地方。 |
+| `Allocator.from(&STATE)` | 类型为 `Sync` 的模块级绑定（`::`，或不带 `mut` 的 `:=`） | 编译器拒绝局部变量（E0912）、`mut` 模块级绑定（E0916）以及非 `Sync` 的类型（E0602）。这样的状态活得与程序一样久，所以值和它的块可以去任何地方。 |
 | `Allocator.from_raw(p)` | 指向任意状态（局部变量、字段）的裸指针 | 不检查。状态必须比它交出的每个块、以及该值的每个副本活得更久，并且在两者存在期间不能移动。 |
 
-每个实现类型只有一张表，两个门共用它，所以同一状态上的两个值是 `same` 的。
+每个实现类型只有一张表，两个入口共用它，所以同一状态上的两个值是 `same` 的。
 
 你的函数永远看不到所有者前缀：`std/allocator` 向你的 `alloc` 申请前缀
 （`max(16, align)` 字节）加上调用方所需的字节，按 `max(16, align)` 对齐，并自己管理
@@ -887,7 +887,7 @@ export(main);
 
 ## 单一类型的对象池：`MemoryPool`
 
-`std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地析构该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以 `destroy(p)` 和对元素的每次读取都要写在 `unsafe(...)` 里：
+`std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地丢弃该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以 `destroy(p)` 和对元素的每次读取都要写在 `unsafe(...)` 里：
 
 ```yo
 { println } :: import("std/fmt");
@@ -917,12 +917,12 @@ export(main);
 | --- | --- |
 | `MemoryPool(T).new(alloc : .Some(a))` | 一个空池，按块从 `a` 增长（不传参数时为全局分配器）：首块 8 个槽位，之后每块使池容量翻倍。 |
 | `MemoryPool(T).bounded(n, alloc : .Some(a))` | 恰好 `n` 个槽位的池，立即从 `a` 取得，永不增长。块分配被拒绝时为 `.Err(AllocError.OutOfMemory)`。 |
-| `pool.create(v)` | 把 `v` 移入空闲槽位：`Result(*T, AllocError)`。有界池已满或后备分配器拒绝分配块时为 `.Err(AllocError.OutOfMemory)`，此时 `v` 被析构。 |
-| `pool.destroy(p)` | 析构 `p` 处的值并释放其槽位。`p` 必须来自本池的 `create` 且尚未销毁。 |
+| `pool.create(v)` | 把 `v` 移入空闲槽位：`Result(*T, AllocError)`。有界池已满或后备分配器拒绝分配块时为 `.Err(AllocError.OutOfMemory)`，此时 `v` 被丢弃。 |
+| `pool.destroy(p)` | 丢弃 `p` 处的值并释放其槽位。`p` 必须来自本池的 `create` 且尚未销毁。 |
 | `pool.live()`、`pool.capacity()` | 已创建且未销毁的元素数；持有的槽位数（无论是否在用）。 |
 
 - **槽位就是元素本身。** 槽位大小为 `size_of(T)` 字节，至少一个指针宽，因此相邻元素紧挨排列。空闲槽位存放空闲链表的链接。每个块带一个小头部及其分配器的所有者前缀。
-- **元素先于池消亡。** 在仍有元素存活时析构池会 panic。析构会把每个块归还给后备分配器。移动池不会移动其中的元素。
+- **元素先于池销毁。** 在仍有元素存活时丢弃池会 panic。丢弃池时，每个块都归还给后备分配器。移动池不会移动其中的元素。
 - **单线程。** `create` 与 `destroy` 接收 `&mut self`。当 `T` 为 `Send` 时池也是 `Send`。
 - **不是 `Allocator`。** 池没有 `allocator()` 方法，所以不能把 `Box` 或容器放置在其中。
 
@@ -931,7 +931,7 @@ export(main);
 `std/heap/bump` 的 `Arena` 是由借用检查器检查的 Rust `bumpalo`。
 `alloc(v)` 把 `v` 复制到 arena 当前的块中，
 返回一个 `&mut(T, arena)`：借用 arena 的引用。在它存活时调用 `reset` 是编译错误，而不是
-panic；移动或析构 arena、把引用返回到拥有 arena 的栈帧之外也一样。分配只接收 `&self`，
+panic；移动或丢弃 arena、把引用返回到拥有 arena 的栈帧之外也一样。分配只接收 `&self`，
 所以多个引用可以同时存活：
 
 ```yo
@@ -964,26 +964,26 @@ export(main);
 | `Arena.new(backing : Allocator) -> Self` | 一个空的 arena，从 `backing` 取得内存块。第一个值之前不会申请任何块。 |
 | `alloc(self : &Self, v : T) -> &mut(T, self)` | 把 `v` 复制到 arena 中。`T` 必须是 `TrivialDrop`：不拥有 reset 需要释放的东西（没有 `Drop` 实现，内部没有 `Box`、`Rc`、`String` 或 `ArrayList`）；否则为 E0950。 |
 | `alloc_list(self : &Self, n : usize, fill : T) -> &mut([T], self)` | `fill`（`T : Copy`）的 `n` 个副本，作为一段 arena 内存的切片。 |
-| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | 把 `v` 移入 arena 并记录其析构函数：`reset` 与 drop 在释放内存块之前，按从新到旧的顺序运行记录的析构函数。`T` 可以拥有任何东西，但必须是 `Escapable`（不持有借用：析构函数在调用返回之后才运行）。每个值占一条三字长的记录。 |
+| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | 把 `v` 移入 arena 并记录其析构函数：`reset` 与丢弃 arena 时，在释放内存块之前，按从新到旧的顺序运行记录的析构函数。`T` 可以拥有任何东西，但必须是 `Escapable`（不持有借用：析构函数在调用返回之后才运行）。每个值占一条三字长的记录。 |
 | `capacity(self : &Self) -> usize` | 所有内存块的字节数（含块头）。 |
 | `reset(self : &mut Self)` | 运行记录的析构函数，回到空 arena，并保留一个与所有块总和一样大的块，因此同样大小的多轮循环最终只用一个块。 |
 
 - **借用检查器管住 arena 的每个引用。** 在 `alloc` 返回的引用存活时 `reset`、移动或
-  `drop(arena)` 是 E0911（`` `t` borrows `arena` with `&` and is still live ``）；holder
+  `drop(arena)` 是 E0911（`` `t` borrows `arena` with `&` and is still live ``）；持有者
   仍持有引用而 arena 自己的作用域结束，同样如此。把引用返回到拥有 arena 的栈帧之外是返回
   规则，E0912。值带入的引用（`arena.alloc(H(r : s.as_str()))`）由结果持有，所以结果存活时
-  `s` 不能被写入；存进 holder 的重新借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。经由句柄
+  `s` 不能被写入；存进持有者的重新借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。经由句柄
   从 arena 值中复制出来的引用（`o := b.next`、`cell.get()`）在句柄最后一次使用之后同样借用
   arena。运行时不做任何检查。
 - **没有块头，没有析构。** `alloc` 只是一次递增和一次复制，不计数。值之间可以相互指向，
-  `reset` 与 drop 释放内存块时不遍历它们，环也一样。
+  `reset` 与丢弃 arena 释放内存块时不遍历它们，环也一样。
 - **内存块。** 第一个块 4096 字节；之后每块是最新块的 1.5 倍，或值所需的大小。块分配被
-  拒绝时以内存不足 panic，与 `Box.new` 相同。drop 时所有内存块都归还给后备分配器。
+  拒绝时以内存不足 panic，与 `Box.new` 相同。丢弃 arena 时，所有内存块都归还给后备分配器。
 - **不是 `Allocator`。** 没有 `allocator()`：`Box` 或容器应放置在 `ArenaAllocator` 中，
   它的误用在运行时 panic。
 - **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
 - **已知缺口。** 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；
-  请原地使用结果，或在拥有 arena 的栈帧中分配。
+  请直接使用结果，或在拥有 arena 的栈帧中分配。
 
 ### `TrivialDrop`：`reset` 可以遗忘的值
 
@@ -1044,7 +1044,7 @@ impl(
 
 ## 开销
 
-不带 `alloc` 参数的创建（`dyn` 盒子、`io.async` 任务）不为放置付出任何代价：
+不带 `alloc` 参数的创建（`dyn` 的 box、`io.async` 任务）不为放置付出任何代价：
 它直接从全局分配器分配，没有需要检查的线程局部变量。容器大小不变，因为
 分配器存放在缓冲区的前缀里，而不是新增的字段。
 
