@@ -2,11 +2,9 @@
 
 **Severity:** S2: a body is accepted that does not keep what its signature says. No unsound program was found: both ends read the origin as the call's own.
 
-- Filed: 2026-12-23, from the probes for VERDICTS-135. Status: open; the same on develop 29e52ed805 (2026-12-25). Run on a build of develop 839773d6e6 with the S1 fix of `issues/fixed/2026-12-23-a-field-of-a-second-generic-instance-names-the-first-ones-origin.md`.
+- Filed: 2026-12-23, from the probes for VERDICTS-135. Status: fixed in v0.2.100; the same on develop 29e52ed805 (2026-12-25). Run on a build of develop 839773d6e6 with the S1 fix of `issues/fixed/2026-12-23-a-field-of-a-second-generic-instance-names-the-first-ones-origin.md`.
 
 ## Reproducer
-
-`issues/repros/2026-12-23-a-slot-over-the-functions-own-origin-is-called-with-a-holder-over-a-local.yo`:
 
 ```yo
 { println } :: import("std/fmt");
@@ -44,6 +42,8 @@ Not looked into. `lend_through` fixes an origin parameter from a `&mut` argument
 
 Either the call is E0923, or a slot that names an origin of the enclosing function is refused with the per-call spelling as its help.
 
-## Test
+## Fix
 
-The reproducer as an E0923 row in `tests/origins/unsound/`.
+The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker, which accepted it, is deleted in v0.2.100.
+
+Test: `tests/origins/unsound/slot-over-own-origin-given-a-local.yo` (E0912).
