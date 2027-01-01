@@ -1,4 +1,5 @@
 { assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
 /// Phase B non-escape enforcement for `inout(name) : T` (per
 /// `plans/reference/MEMORY_SAFETY.md`).
 ///
@@ -46,4 +47,21 @@ test("ref-param closure capture gate doesn't false-positive on uncaptured ref", 
   mut(v) := i32(5);
   closure := no_capture(&mut v, i32(42));
   assert(closure() == i32(42), "y_copy returned");
+});
+// A closure that stands in another one and captures the other one's reference
+// parameter: its origin is asked while its own parameters have no value, which the
+// origin audit (`scripts/check-origin-sinks.sh --totality`) reads this file for
+// (issues/fixed/2027-01-01-the-origin-of-a-closure-literal-asks-for-the-origin-of-its-parameters.md).
+_equal :: (fn(a : &i32, b : &i32) -> bool)(a.* == b.*);
+_share_one :: (fn(xs : &ArrayList(i32), ys : &ArrayList(i32)) -> bool)(xs.iter().any(x => ys.iter().any(y => _equal(x, y))));
+test("a closure in a closure compares the parameters of both", {
+  mut(xs) := ArrayList(i32).new();
+  mut(ys) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  ys.push(i32(2));
+  assert(_share_one(&xs, &ys), "2 is in both");
+  _ := ys.pop();
+  ys.push(i32(3));
+  assert(!_share_one(&xs, &ys), "no number is in both");
 });

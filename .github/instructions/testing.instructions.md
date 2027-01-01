@@ -361,7 +361,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
   rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
   `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
-  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  (the same for generated programs, with `--shape nested` for values inside values and `--shape integers` for the ends of the ten integer types;
+  run it after a change to the obligations or the prover; 100 of them every night, and on a branch
   with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
   must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
   kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
@@ -704,6 +705,15 @@ scripts/check-std-targets.sh` compiles one program per platform-dependent module
 (`--skip-c-compiler`). Run it when a change refuses programs that compiled before; name modules to check only those.
 The whole list takes about 20 CPU minutes, `JOBS=<n>` at a time. It reads top-level code and plain functions, not
 generic bodies that nothing instantiates, and no C compiler runs.
+
+### The answer of `check` does not depend on an order
+
+`python3 scripts/check-orders.py <binary>` checks the small modules of `tests/orders/` in orders of the files on the
+command line, of the imports of one program, and of the same definitions in one file: 20 processes, about 5 CPU
+minutes (CI job `origins-corpus`, part `gates`). Any three of the parts stand in each of their orders; `--all` runs every
+order. Run it when a change touches what `check` keeps of a module after its table is gone
+(`summarize_function_bodies`, a memo by function id) or what a registered impl makes stale. A new part is a file whose
+first line is `// expect: accept` or a part of its error, with names of its own, and a line in `USES` of the script.
 
 ## The proof kernel's gate: the Lean Kernel Arena's suite
 

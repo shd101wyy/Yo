@@ -139,6 +139,7 @@ json :: import("std/encoding/json");
   E_CLAUSE_MESSAGE,
   E_CLAUSE_STATES_ONE_THING,
   E_RECURSIVE_ORIGIN_CHANGED,
+  E_WRITE_IN_CLAUSE,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -277,8 +278,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "未闭合的字面量或注释",
       "A string, block comment, template string, or char literal was never closed.",
       "字符串、块注释、模板字符串或字符字面量没有闭合。",
-      "A \"\" string cannot span lines: a line break (or end of file) before the closing quote is unterminated — use a backtick template for multiline text. For comments, templates, and char literals, the lexer reached end of file while still inside the construct: find its opening delimiter (`/*`, a backtick, a quote) and close it.",
-      "\"\" 字符串不能跨行：闭合引号之前出现换行（或文件结束）即为未闭合 —— 多行文本请使用反引号模板。对于注释、模板与字符字面量，词法分析器在该构造内部就到达了文件末尾：找到它的起始定界符（`/*`、反引号、引号）并将其闭合。",
+      "A \"\" string cannot span lines: a line break (or end of file) before the closing quote is unterminated — use a backtick template for multiline text. A char literal ends on its line too. For comments and templates, the lexer reached end of file while still inside the construct: find its opening delimiter (`/*`, a backtick) and close it.",
+      "\"\" 字符串不能跨行：闭合引号之前出现换行（或文件结束）即为未闭合 —— 多行文本请使用反引号模板。字符字面量同样要在本行内闭合。对于注释与模板，词法分析器在该构造内部就到达了文件末尾：找到它的起始定界符（`/*`、反引号）并将其闭合。",
       "s := \"line1\n",
       "s := \"line1\";\n",
       "The closing quote is missing; a `\"` string ends on its own line.",
@@ -1438,6 +1439,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "{ String } :: import(\"std/string\");\nNode :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(\n  struct(a : &(String, p), b : &(String, q), next : Option(Box(recur(p, q))))\n);\nfirst :: (fn(generic(p : Origin, q : Origin), n : &Node(p, q)) -> &(String, p))(&n.a.*);\n",
       "Every node of the chain borrows from the same two places, each through the same field.",
       "链上的每个节点都从同样的两个位置借用，各经由同一个字段。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_WRITE_IN_CLAUSE,
+      "a contract clause writes a binding of the program",
+      "契约子句写入了程序的绑定",
+      "A `requires`, `ensures`, `invariant` or `decreases` assigns a place that is bound outside the clause, or lends it `&mut`.",
+      "`requires`、`ensures`、`invariant` 或 `decreases` 给在子句之外绑定的位置赋值，或以 `&mut` 借出它。",
+      "A clause states a fact about the program, and whether it runs is not the program's choice: a `decreases` never runs, and a clause that is proved need not. A write in one would make the program depend on that. Write the binding in a statement before the clause, and let the clause read it. A local that the clause declares is the clause's own and may be written, and so may the locals of a function that the clause calls. An `assert` is a statement, not a clause, and may write.",
+      "子句陈述关于程序的事实，它是否运行不由程序决定：`decreases` 从不运行，已证明的子句也不必运行。子句中的写入会让程序依赖于这一点。请在子句之前用一条语句写入该绑定，让子句只读取它。子句自己声明的局部变量属于子句，可以写入；子句所调用函数的局部变量也可以。`assert` 是语句而不是子句，可以写入。",
+      "count :: (fn(n : usize) -> usize)({\n  mut(i) := usize(0);\n  mut(seen) := usize(0);\n  while(i < n, i = (i + usize(1)), invariant({\n    seen = (seen + usize(1));\n    i <= n\n  }), ());\n  seen\n});\n",
+      "count :: (fn(n : usize) -> usize)({\n  mut(i) := usize(0);\n  mut(seen) := usize(0);\n  while(i < n, i = (i + usize(1)), invariant(i <= n), {\n    seen = (seen + usize(1));\n  });\n  seen\n});\n",
+      "The loop's body counts, and the clause only reads `i` and `n`.",
+      "由循环体计数，子句只读取 `i` 和 `n`。"
     )
   );
   out.push(

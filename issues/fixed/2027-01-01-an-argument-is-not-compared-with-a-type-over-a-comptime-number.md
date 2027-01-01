@@ -2,6 +2,8 @@
 
 **Severity:** S2: `yo check` accepts an invalid program, and a build of it is an internal compiler error.
 
+**Fixed:** v0.2.100, with `tests/argument-over-a-comptime-number.test.yo`.
+
 **Found:** 2027-01-01. v0.2.97 has it too: its C compiler refuses the program.
 
 ```yo
@@ -20,10 +22,6 @@ error[E1301]: internal compiler error: there is no C for the function __yo_user_
 ```
 
 The same holds for `q : Quantity(N)`, a type constructor over the number, which took an `i32`.
-
-## Workaround
-
-None is needed for a right program: only a wrong argument is concerned, and a build refuses it.
 
 ## Root cause
 
