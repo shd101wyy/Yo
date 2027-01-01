@@ -2,7 +2,7 @@
 
 **Kind:** design question — an open decision, not a defect. Moved from `issues/` root in the 2026-09-28 severity triage.
 
-**Status:** OPEN — missing capability, not a defect
+**Status:** DECIDED 2027-01-01 (`FREESTANDING.FS-D4`, VERDICTS-140 §H.4): two builtins on raw pointers, `read_volatile` and `write_volatile`; not built yet. The section "Verdict" below has it.
 **Found:** 2026-09-08, implementing `black_box`.
 
 ## What is missing
@@ -56,3 +56,18 @@ code, the win the doc names. Defer a general `volatile` qualifier and a
 is the only consumer on record; revisit when a second use case appears. Note
 the seed gate applies — a new `__yo_*` builtin needs one release before `std`
 can call it.
+
+## Verdict
+
+Decided 2027-01-01 ([`VERDICTS-140`](../../plans/verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md) §H.4,
+adopted by the maintainer; registry row `FREESTANDING.FS-D4`). It goes further than the recommendation above,
+because the second use it waited for has come: a target with no operating system reads and writes device
+registers.
+
+- `ptr.read_volatile()` and `ptr.write_volatile(v)` are builtins on a raw pointer, written inside `unsafe(...)`.
+  C prints `*(volatile T*)p`; the LLVM printer writes `load volatile` and `store volatile`.
+- There is no `volatile` type and no qualifier: the access is volatile, not the data.
+- `std/testing/bench.yo`'s `black_box` is written over them on every target, wasm included, so it stops being a
+  no-op there and needs no inline assembly. No `__yo_black_box` builtin is added.
+- It lands with phase F5 of [`FREESTANDING`](../../plans/backlog/FREESTANDING.md), or earlier by itself. The seed
+  rule applies: the builtins first, `black_box` over them once `SEED_VERSION` carries them.
