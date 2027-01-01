@@ -897,6 +897,14 @@ with the literal's own names for the parameters (`slot_by_names`): the evaluator
 its body as the result, which spells none of them. Tests: `closure-result-*` and `closure-slot-spelled-result*` in
 `tests/origins/facts/review/`, and "a literal's result holds what the slot's parameters hold" (`loans-relate`).
 
+**What a called closure keeps** (2026-12-31; `_closure_keeps`, `derive.yo`): the next call may read an argument that the closure
+put in its state, so at a call each argument position with an origin that the closure's type names flows into what the
+closure holds. An elided origin is each call's own, and a literal that would keep one is refused in its body. What the type
+says is `static` takes nothing, since the literal was refused if its body puts anything there. A body that hands such an
+argument to a captured closure, or that has an `F <: FnMut(a : A)` or an `Impl(FnMut(a : A))` parameter, asks for the same of its
+own caller or literal (`OriginAsked`; `bound_flows`, `is_called`; `impl_stores`). Rows: `closure-state-behind-*`,
+`closure-keeps-*`, `closure-given-*`.
+
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
 the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6
@@ -1058,7 +1066,8 @@ pass's verdict differs from the checker's. A verdict is ACCEPT or the first code
   function's own result origin (`_result_origin_names_into`, E0912) prints it as well, and so does the routing
   function when no body is open. An owned code with no `[loan-facts]` line at all is a raise site that was not routed,
   and fails the job. A rejection in a compile-time execution has the line `[loan-facts] executed checker=<code> at
-  <token>`: none occurs today, and one fails the job until it has a ruling.
+  <token>`. Where a body has the same refusal at the same place, it is a function literal that the running function makes,
+  judged as a body of its own, and the line says nothing more; any other fails the job until it has a ruling.
 - `cut-short` (*2026-12-24, the adviser's ruling*): a body recorded an owned code, and a rule the pass does not own
   then ended its evaluation, so the pass has no facts for it. Decided by the line's `skip=failed:<code>`. It does
   not block B2 and is never counted as agreement; B2 reports the number. Each `cut-short` file is a row by name,
@@ -1284,15 +1293,12 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
    - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it;
    - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict;
-   - a function with an `Impl(...)` parameter is judged at its definition. Measured on 2026-12-31: the tree checker
-     judges the definition-time trial of such a function (`pick(s : &i32, t : &i32, f : &Impl(Fn() -> i32)) -> &(i32, s)`
-     that returns `t` is E0923 though nothing calls it), and the pass alone accepts it until it is called. For a function with
-     `generic(T : Type)`, or a method of a generic `impl`, neither says anything before a call, so nothing is lost there
-     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`). The body of such a trial
-     is lowered already and only its judgement is left out (`_open_reason`, `yir-build/build.yo`): std has 27 of
-     them among 2,242 trials. Not solved: the literals of a trial wait for an instance, and codegen keeps what is
-     lowered of them. Two programs were changed so that they call the function:
-     `tests/origins/unsound/definition-over-an-impl-parameter.yo` and one expectation of `tests/borrow-spelling.test.yo`.
+   - *done in v0.2.99:* a function with an `Impl(...)` parameter is judged at its definition, as the tree checker does
+     (`_open_reason`, `yir-build/build.yo`; `tests/impl-parameter-at-its-definition.test.yo`). What the parameter hides is
+     not known there, so it is taken to have no cell and to borrow no place that ends: each call is judged again with the type it gives
+     (`TypeWalk.judged_per_call`). The literals in such a body wait for an instance. For a function with
+     `generic(T : Type)`, or a method of a generic `impl`, neither checker says anything before a call
+     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`).
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
 4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,

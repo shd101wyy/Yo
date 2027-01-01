@@ -370,8 +370,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   seed `check ./src` takes about 35-40 min under load.
 - **`check` misses codegen-enforced rules** (the hollow-`io.async`-body rule E0905): gate those with
   `yo compile src/main.yo --skip-c-compiler --std-path ./std`.
-- **Errors in `test(...)` bodies are swallowed unless `--test-bodies` is passed**
-  (`src/evaluator/exprs/test.yo`). Gate an edited `*.test.yo` with `yo check <file> --test-bodies`
+- **An error in a `test(...)` body ends the judging of that body, and `check` says only that** (`tests: 2 test bodies not
+  judged past an error`, with their places) unless `--test-bodies` is passed (`src/evaluator/exprs/test.yo`). Gate an edited `*.test.yo` with `yo check <file> --test-bodies`
   (its trial has known false positives: it takes a different generic-inference path than the real batch).
   A tree-wide sweep or oracle that runs `check` over test files needs `--test-bodies` too, one file per
   call: without it, every site inside a `test(...)` body is skipped.
