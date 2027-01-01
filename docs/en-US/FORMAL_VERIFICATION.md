@@ -1006,6 +1006,9 @@ What goes and what stays:
 
 - An `ensures`, an `invariant` and the guards the compiler adds (bounds, overflow, division, shift) go when they are
   proved and nothing in them can end the program or change a value that is read later.
+- A check stays when naming something in it may run code or do more in C than the program says: a `thread_local`, whose
+  initializer runs at its first use; a name from a C header, which may be a macro; an atomic of C; a field of a struct
+  that a C header defines. The program would otherwise do less without the check.
 - A `requires` always stays. The proofs of the function's own checks rest on it, and any caller may break it.
 - An `assert` stays, also a proved one.
 - A check stays when a function with a contract was called on the way to it and the proof went through the body of that
