@@ -38,6 +38,14 @@ T :: trait(C : i32, D : i32);
 impl(generic(Q : Type), A(Q), T(C : i32(1), D : (C + i32(1))));
 ```
 
+A fourth form: in a generic impl without a trait, a constant that reads another one of the impl
+through a written type is E0406. `Self.WIDTH` and `WIDTH` are right there.
+
+```yo ignore
+impl(generic(Q : Type), A(Q), WIDTH : size_of(Q), OTHER : A(i32).WIDTH);
+impl(generic(Q : Type), A(Q), WIDTH : size_of(Q), OTHER : (A(Q).WIDTH + usize(1)));
+```
+
 ## Workaround
 
 Give the member a receiver, `self : &Self`, and call it on a value.
