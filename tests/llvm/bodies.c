@@ -322,8 +322,9 @@ void slice_from_parts(Fat *, void *, usize); void unsize_array(Fat *, void *);
 #define COPY_ROW(n) void copy_##n(void *, void *);
 COPY_ROW(0) COPY_ROW(1) COPY_ROW(3) COPY_ROW(8) COPY_ROW(16) COPY_ROW(17) COPY_ROW(4096)
 static u8 from[4100], into[4100];
-// `n` bytes are copied and the one after them is not.
-#define COPIES(n) { memset(into, 0xee, sizeof into); copy_##n(into, from); EXPECT(memcmp(into, from, n) == 0 && into[n] == 0xee); }
+// An array of `n` bytes is copied and the byte after it is not. One of none
+// takes 4 bytes on the MSVC ABI.
+#define COPIES(n) { size_t size = sizeof(struct { u8 data[n]; }); memset(into, 0xee, sizeof into); copy_##n(into, from); EXPECT(memcmp(into, from, size) == 0 && into[size] == 0xee); }
 i32 box_get(void *); u8 rc_get_u8(void *); i64 rc_get_mixed(void *);
 static void places(void) {
   Mixed m = {11, -22, 1, -44, 5.5f};
