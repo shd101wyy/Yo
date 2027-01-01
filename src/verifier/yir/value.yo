@@ -13,7 +13,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, SharedList } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
-{ can_optimize_as_nullable_pointer, cell_handle_view, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ can_optimize_as_nullable_pointer, cell_handle_view, get_adopted_extern_c_type, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { type_carries_origin, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Body, Step, OwnKind } :: import("../../yir/body.yo");
@@ -202,24 +202,29 @@ Referent :: struct(ty : TypeValue, is_mut : bool);
 referent_of :: (fn(ty : &TypeValue, ensures(r.is_none() || match(ty, Rc(.BoolT) => false, _ => true))) -> (r : Option(Referent)))(
   match(step_base(ty), Rc(.Reference(pointee, is_mut, _)) => .Some(Referent(ty : Rc.clone(pointee), is_mut : is_mut)), _ => .None)
 );
+/// A C header defines `ty` (`c_include("h", Name : Type)` of a Yo struct or enum). The Yo
+/// text names its fields and says nothing of where they lie: one may be a
+/// bit-field, which keeps fewer bits than it is given, two may be members of a
+/// union, one may be `volatile` or an atomic, and the name of each may be a macro.
+is_foreign_type :: (fn(ty : &TypeValue, ensures(!foreign || match(ty, Rc(.BoolT) => false, _ => true))) -> (foreign : bool))(get_adopted_extern_c_type(&step_base(ty)).is_some());
 /// The parts of a value kept in pieces (`Rec`): the fields of a struct by
 /// value, of a tuple and of a capture record. `.None` for any other type; a
-/// counted cell, a union (its fields overlap) and an `UnsafeCell` (another
-/// name may write it) are never taken apart.
+/// counted cell, a union (its fields overlap), an `UnsafeCell` (another
+/// name may write it) and a struct of C's are never taken apart.
 record_fields :: (fn(ty : &TypeValue, ensures(fields.is_none() || match(ty, Rc(.BoolT) => false, _ => true))) -> (fields : Option(SharedList(TypeValue))))({
   base := step_base(ty);
   match(
     &base,
-    Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => if(is_ref.* || is_unsafe_cell_type(&base), Option(SharedList(TypeValue)).None, Option(SharedList(TypeValue)).Some(Rc.clone(fts))),
+    Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => if(is_ref.* || is_unsafe_cell_type(&base) || is_foreign_type(&base), Option(SharedList(TypeValue)).None, Option(SharedList(TypeValue)).Some(Rc.clone(fts))),
     Rc(.Tuple(_, fts)) => .Some(Rc.clone(fts)),
     _ => .None
   )
 });
-/// The payload types of each variant of an enum by value.
+/// The payload types of each variant of an enum by value that is Yo's own.
 variant_payloads :: (fn(ty : &TypeValue, ensures(vs.is_none() || match(ty, Rc(.BoolT) => false, _ => true))) -> (vs : Option(SharedList(SharedList(TypeValue)))))(
   match(
     step_base(ty),
-    Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => if(is_ref, Option(SharedList(SharedList(TypeValue))).None, Option(SharedList(SharedList(TypeValue))).Some(Rc.clone(vfs))),
+    Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => if(is_ref || is_foreign_type(ty), Option(SharedList(SharedList(TypeValue))).None, Option(SharedList(SharedList(TypeValue))).Some(Rc.clone(vfs))),
     _ => .None
   )
 );
@@ -233,7 +238,7 @@ nullable_variant :: (fn(ty : &TypeValue, ensures(match(&w, .Some(i) => (i.* < us
   match(
     can_optimize_as_nullable_pointer(&step_base(ty)),
     .Some(payload) => if(
-      match(step_base(&payload), Rc((.Reference(..) | .Struct(..) | .EnumT(..))) => true, _ => false),
+      match(step_base(&payload), Rc(.Reference(..) | .Struct(..) | .EnumT(..)) => true, _ => false),
       Option(usize).None,
       match(
         variant_payloads(ty),
@@ -426,5 +431,5 @@ goes_through_owned :: (fn(loc : &Loc, ensures(!owned || (loc.path.len() > usize(
 export(owns_memory);
 export(Root, PathStep, Loc, path_step, same_loc, goes_through_counted, goes_through_owned);
 export(ValNode, Val, same_term, same_val, Symbol, Symbols);
-export(path_step_type, Referent, referent_of, record_fields, variant_payloads, nullable_variant);
+export(path_step_type, Referent, referent_of, record_fields, variant_payloads, nullable_variant, is_foreign_type);
 export(Reach, either_reach, reach_of);

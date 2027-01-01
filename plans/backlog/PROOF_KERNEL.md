@@ -982,6 +982,11 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > which lies behind no raw pointer, or was a reference, and otherwise a symbol of the pointer, the same one in every value that holds it; a store into the payload may change the variant. A payload that is never null keeps its variant:
 > a reference, a `Box`, a counted handle (the second promise).
 >
+> *A struct of C's.* `c_include("h", Name : Type)` puts the name of a C type on a Yo struct or enum, and the header decides the rest (`is_foreign_type`; the third reader, 2027-01-01). A field may be a bit-field, which keeps fewer bits than it is given; two fields
+> may be members of a union; one may be `volatile` or an atomic; the name of each may be a macro. The compiler checks that each field takes the values of its Yo type at run time (E0638), and no more. So such a value is never taken apart: what is read of a part
+> is a new symbol each time, a store into a part leaves the whole unknown, and naming a part counts as code that is not seen (`_reaches_into_c`, the first row of the table). An enum of C's has no known variant. A value of Yo's own that holds one keeps its other parts.
+> Of `size_of` of any type nothing is said, and `align_of` is at least 1.
+>
 > *A `&T` parameter.* C gets a copy of a small value or the caller's address, as `fn_param_is_ptr_borrow` chooses (VALUES_AND_OWNERSHIP, "Parameters"). The prover takes `r.*` in the callee for the caller's place, which is right for both as
 > long as nobody writes the place in between. That is a rule of the language: while a function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`, and a value with one in
 > its own storage goes by its address. Safe code cannot break it: a `mut` global or a `mut` `thread_local` is not lent to a call (E0916), a local that is lent is not written by another argument or a closure (E0910,
