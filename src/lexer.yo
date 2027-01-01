@@ -5,7 +5,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { TokenKind, Token, is_operator_char, is_identifier_start, is_identifier_continue, intern_token_str, TokenData } :: import("./token.yo");
 { format_lexer_error, lone_cr_error } :: import("./error.yo");
-{ scan_unicode_escape, surrogate_escape_error_message, interpolation_body_end, minted_number_at } :: import("./utils.yo");
+{ scan_unicode_escape, surrogate_escape_error_message, char_literal_at, interpolation_body_end, minted_number_at } :: import("./utils.yo");
 { step_len } :: import("std/encoding/utf8");
 /// One shared value cell per fixed punctuation token. A backtick literal
 /// builds a fresh String per evaluation, so each `(`, `,`, `}` … token held
@@ -452,61 +452,23 @@ tokenize_span :: (
         tokens.push(Rc.new(TokenData(kind : TokenKind.RCurlyBracket, value : Rc.clone(g_tv_rcurly), row : u32(line), column : u32(col), character : u32(char_idx), byte_offset : u32(byte_idx), module_path : Rc.clone(module_path), input : Rc.clone(input))));
         i = (i + usize(1));
       },
-      // Char literal: '...'
+      // Char literal: '...'. Its text stays raw in the token, like a string's.
       (c.char == u32(0x27)) => {
-        k := (i + usize(1));
+        (consumed : usize) = match(
+          char_literal_at(&chars, i),
+          .Ok(_, taken) => taken,
+          .Bad(reason) => {
+            return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &reason)))));
+          }
+        );
+        end := (i + consumed);
         val_sb := StringBuilder.new();
-        // Char-literal validity is UTF-16 CODE-UNIT length:
-        // `value.length === 1 || (value.length === 2 && value[0] === "\\")`.
-        // Track the UTF-16 length (a rune > U+FFFF counts 2) and whether the
-        // first collected char is a backslash. There is NO separate
-        // "unterminated" throw — at EOF the collected value reaches the same
-        // validity check (so `'a` at EOF is a VALID char token).
-        (utf16_len : usize) = usize(0);
-        (first_is_backslash : bool) = false;
-        val_sb.write_byte(u8(0x27));
-        while(k < n, {
-          ck := chars.get(k).copied().unwrap_or(null_rune);
-          cond(
-            (ck.char == u32(0x5C)) => {
-              if(utf16_len == usize(0), {
-                first_is_backslash = true;
-              });
-              val_sb.write_rune(ck);
-              utf16_len = (utf16_len + usize(1));
-              k = (k + usize(1));
-              if(k < n, {
-                esc := chars.get(k).copied().unwrap_or(null_rune);
-                val_sb.write_rune(esc);
-                utf16_len = (utf16_len + usize(1));
-                if(esc.char > u32(0xFFFF), {
-                  utf16_len = (utf16_len + usize(1));
-                });
-              });
-              k = (k + usize(1));
-            },
-            (ck.char == u32(0x27)) => {
-              i = k;
-              k = n;
-            },
-            true => {
-              val_sb.write_rune(ck);
-              utf16_len = (utf16_len + usize(1));
-              if(ck.char > u32(0xFFFF), {
-                utf16_len = (utf16_len + usize(1));
-              });
-              k = (k + usize(1));
-            }
-          );
+        while(i < end, {
+          val_sb.write_rune(chars.get(i).copied().unwrap_or(null_rune));
+          i = (i + usize(1));
         });
-        char_is_valid := ((utf16_len == usize(1)) || ((utf16_len == usize(2)) && first_is_backslash));
-        if(!char_is_valid, {
-          return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, `invalid char literal: expected char to have length 1`)))));
-        });
-        val_sb.write_byte(u8(0x27));
         tok_val := val_sb.to_string();
         tokens.push(Rc.new(TokenData(kind : TokenKind.CharLit, value : Rc.new(tok_val), row : u32(line), column : u32(col), character : u32(char_idx), byte_offset : u32(byte_idx), module_path : Rc.clone(module_path), input : Rc.clone(input))));
-        i = (i + usize(1));
       },
       // String literal: "..."
       (c.char == u32(0x22)) => {
