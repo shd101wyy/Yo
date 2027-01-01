@@ -33,7 +33,7 @@
 { forget_trial_records, new_expr_info, expr_info_table_set, expr_info_table_get, has_any_control_flow, unsize_reference_mode, push_active_where_trait_ids, pop_active_where_trait_ids, some_resolution, trial_body_site, record_generic_trial_error, clear_generic_trial_error } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, synthetic_token, generate_variable_id, mint_funcval_env_key, register_funcval_cap_slices, capture_slices_of, bind_parameter, find_variable_in_env, make_frame_of_list, next_type_variable_in, next_unfilled_in, variable_list_of_runs, CaptureSlice, clone_env, next_binding_where, make_environment, variable_value_type, snapshot_env, clause_scope_of } :: import("../../env.yo");
 { some_t_bounds, TypeValue, TypeValueNode, shared_list, no_types, no_labels, slot_pointee_at, slot_pointees, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, t_slot_is_value_ref, t_origin_kind, t_origin_named } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
+{ t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, resolve_struct_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
 { enter_result, leave_result, reject_result_that_holds_itself, adopt_never_type, adopt_byte_pointer_literal, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message } :: import("../utils.yo");
 { generic_bounds_check_on, gbc_push_frame, gbc_pop_frame_if_on, gbc_set_trial_where, gbc_errors_raised } :: import("../utils.yo");
@@ -107,7 +107,7 @@
 { get_all_some_types, is_static_view_slot, is_static_reference_result, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
-{ Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL, with_std_directory } :: import("../../diagnostics.yo");
+{ Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL, E_WRITE_IN_CLAUSE, with_std_directory } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { analyze_ctfe_capability } :: import("../ctfe/ctfe-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -163,8 +163,8 @@ _pred_eval_failed :: (fn() -> bool)(g_pred_eval_failed);
 _pred_eval_message :: (fn() -> String)(g_pred_eval_message.with(m => m.clone()));
 /// Evaluate one contract predicate for the verifier, SOFTLY: an error flags
 /// `g_pred_eval_failed` and yields `.None` instead of propagating. A call the
-/// rules of code that never runs forbid (E0928) is passed on: it is wrong at
-/// every type.
+/// rules of code that never runs forbid (E0928), and a write in the clause
+/// (E0959), are passed on: they are wrong at every type.
 ///
 /// The `Result` is matched in the inner fn, so its early `return` leaves
 /// that one, not this wrapper, which restores `ctx.spec_context` on both
@@ -195,7 +195,7 @@ _soft_evaluated_for_verify_inner :: (
     evaluated_for_verify(p, env, ctx),
     .Ok(v) => .Ok(Option(AstExpr).Some(v)),
     .Err(err) => {
-      if(match(primary_diagnostic_code(&err), .Some(code) => (code == E_SPEC_CONTEXT_CALL), .None => false), {
+      if(match(primary_diagnostic_code(&err), .Some(code) => ((code == E_SPEC_CONTEXT_CALL) || (code == E_WRITE_IN_CLAUSE)), .None => false), {
         return(.Err(err));
       });
       _flag_pred_eval_failed(err.*.to_string());
@@ -575,8 +575,8 @@ _stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &En
 });
 /// trial (types/creators.yo `g_ctor_phantom_positions`). The trial evaluated
 /// the body with each type binder bound to the SomeT in `binder_ids`; when the
-/// body is an enum, a position is phantom when its SomeT occurs in none of
-/// the enum's payloads. That is what the enum depends on, whatever the body
+/// body is an enum or a struct, a position is phantom when its SomeT occurs in none of
+/// its payloads or fields. That is what the enum depends on, whatever the body
 /// spells: `enum(A, B(n : _Discard(K)))` (a constructor that ignores `K`),
 /// `{ _k :: K; enum(A, B(n : u8)) }` and `enum(A, K(n : u8))` all leave `K`
 /// phantom, and a concrete `Tag(u8)` and `Tag(i64)` of them must not share
@@ -590,14 +590,14 @@ _record_ctor_phantom_positions :: (
     out.get(usize(0)).cloned(),
     .Some(b) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&b)),
-      .Some(bi) => match(bi.value(), .Some(Rc(.TypeVal(t))) => resolve_enum_shell(&t), _ => Rc.new(TypeValueNode.Unit)),
+      .Some(bi) => match(bi.value(), .Some(Rc(.TypeVal(t))) => resolve_struct_shell(resolve_enum_shell(&t)), _ => Rc.new(TypeValueNode.Unit)),
       .None => Rc.new(TypeValueNode.Unit)
     ),
     .None => Rc.new(TypeValueNode.Unit)
   );
   match(
     &body_ty,
-    Rc(.EnumT(..)) => (),
+    Rc(.EnumT(..) | .Struct(..)) => (),
     _ => {
       return(());
     }
