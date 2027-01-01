@@ -1,0 +1,26 @@
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+{ Thread, ThreadPool, spawn } :: import("std/thread");
+// Every call waits for the next one, so no stack is enough.
+endless :: (fn(n : u64) -> u64)({
+  r := endless(n.wrapping_add(u64(1)));
+  r ^ n
+});
+main :: (fn() -> unit)({
+  a := args();
+  which := a(usize(1)).clone();
+  cond(
+    (which == `main`) => println(endless(u64(1))),
+    (which == `thread`) => {
+      t := Thread(u64).spawn((io : Io) => endless(u64(1)));
+      println(t.join());
+    },
+    (which == `worker`) => {
+      pool := ThreadPool.new(usize(1));
+      spawn(&pool, (io : Io) => println(endless(u64(1))));
+      pool.join_all();
+    },
+    true => println("done")
+  );
+});
+export(main);
