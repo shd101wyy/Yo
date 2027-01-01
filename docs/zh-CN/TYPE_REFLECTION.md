@@ -229,7 +229,7 @@ StructKind :: enum(Struct, Object, AtomicObject, NewType);
 
 ### FunctionInfo
 
-丰富的函数类型元数据：
+函数类型的完整元数据：
 
 ```yo
 FunctionInfo :: struct(
@@ -310,7 +310,7 @@ TraitKind :: enum(
 );
 ```
 
-## 匹配分发
+## 用 `match` 分派
 
 使用 `match` 对 `TypeInfo` 进行编译期类型分派：
 
@@ -370,7 +370,7 @@ comptime_assert(count_of(Pixel, u8) == usize(3), "r, g and b");
 comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "the last field");
 ```
 
-### 类型相等 vs 类型兼容
+### 类型相等与类型兼容
 
 ```yo
 // Type.eq — 精确匹配，名义类型
