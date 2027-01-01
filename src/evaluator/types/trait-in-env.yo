@@ -21,7 +21,7 @@
 { trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { lookup_trait_type_args, lookup_trait_ctor_fid, lookup_trait_instance, lookup_trait_value_args } :: import("../../expr-info.yo");
-{ MethodEntry, type_id_or_empty, bound_method_site, assoc_type_registry_key, get_type_trait_methods_by_name, get_assoc_type_entries } :: import("../values/type-trait-methods.yo");
+{ MethodEntry, type_id_or_empty, bound_method_site, site_in_default, assoc_type_registry_key, get_type_trait_methods_by_name, get_assoc_type_entries } :: import("../values/type-trait-methods.yo");
 /// The type that the innermost binding of `name` in `env` holds.
 _type_bound_to_name :: (fn(name : &String, env : &Environment, ensures(r.is_none() || find_variable_in_env(env, name).is_some())) -> (r : Option(TypeValue)))(
   match(
@@ -177,14 +177,19 @@ note_trait_member_site :: (fn(member_tok : &Token, trait_ty : &TypeValue, env : 
   mut(ids) := ArrayList(String).new();
   ids.push(type_id_or_empty(trait_ty));
   noted := _MemberSite(trait_ty : Rc.clone(trait_ty.*), by_name : trait_args_named_in(&ids, env));
-  g_trait_member_sites.with_mut({ site : bound_method_site(member_tok), noted }(m) => {
+  site := bound_method_site(member_tok);
+  in_default := site_in_default(&site, &type_id_or_empty(trait_ty));
+  g_trait_member_sites.with_mut({ site, in_default, noted }(m) => {
     _ := m.insert(site.clone(), noted.clone());
+    _own := m.insert(in_default.clone(), noted.clone());
   });
 });
 /// The trait that was noted at `member_tok`, with its arguments as `env` binds
-/// them.
-trait_of_member_site :: (fn(member_tok : &Token, env : &Environment, ensures(r.is_none() || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : Option(TypeValue)))({
-  noted := match(g_trait_member_sites.with({ site : bound_method_site(member_tok) }(m) => m.get(&site).cloned()), .Some(n) => n, .None => return(Option(TypeValue).None));
+/// them. In a default member of the trait `of_default`, what that trait noted.
+trait_of_member_site :: (fn(member_tok : &Token, of_default : &String, env : &Environment, ensures(r.is_none() || !g_trait_member_sites.with(m => m.is_empty()))) -> (r : Option(TypeValue)))({
+  site := bound_method_site(member_tok);
+  own := site_in_default(&site, of_default);
+  noted := match(g_trait_member_sites.with({ &site, &own }(m) => match(m.get(own), .Some(n) => Option(_MemberSite).Some(n.clone()), .None => m.get(site).cloned())), .Some(n) => n, .None => return(Option(TypeValue).None));
   Option(TypeValue).Some(
     match(
       &noted.trait_ty,
