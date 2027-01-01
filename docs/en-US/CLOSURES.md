@@ -152,7 +152,7 @@ export(main);
   `Impl(Fn(...))` or generic `F` slot, and returned under the return rule: a
   result rooted at a local or by-value parameter is E0912, one rooted at a
   reference parameter's place is accepted when the result names it. It may not
-  be stored in a field, a `Dyn`, a generic argument of a type constructor
+  be stored in a field, an owned `Dyn`, a generic argument of a type constructor
   (`ArrayList(type_of(f))`), an `io.async` body or a slot carrying `Escapable`
   or `Send` (E0909), and it may not outlive what it borrows (E0911/E0912). A
   `&mut` capture also makes the closure move-only (E0901 on a copy).

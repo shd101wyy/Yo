@@ -35,7 +35,7 @@ loans pass refuses all three (E0911, rule C1).
 
 `tests/origins/facts/review/capture-flow-field.yo`: the place stored into is behind a field of a captured holder,
 `({ a, &mut s }() => { s.r.push(a); })`. There the checker calls the captured `a` a local of the body (E0912), which
-is the wrong reason (`issues/2026-11-14-a-reference-a-by-value-capture-holds-stored-through-a-mut-capture-is-rejected-as-a-body-local.md`),
+is the wrong reason (`issues/fixed/2026-11-14-a-reference-a-by-value-capture-holds-stored-through-a-mut-capture-is-rejected-as-a-body-local.md`),
 and says nothing of the enclosing body.
 
 `x` ends before `h` is read. With `--sanitize address --optimize 0` each reads freed storage

@@ -48,8 +48,6 @@ command -v "$RUSTC" > /dev/null || { echo "rustc not found (set RUSTC=...)" >&2;
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
-# The rows speak of the loan-facts pass alone (plans/backlog/LOAN_FACTS_PASS.md §8.5).
-export YO_BORROW_FACTS=${YO_BORROW_FACTS:-pass}
 fail=0
 problem() { echo "  FAIL $1"; fail=$((fail + 1)); }
 

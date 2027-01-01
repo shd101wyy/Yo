@@ -92,7 +92,9 @@ By induction over program points, assuming I0–I2 hold before each node:
 
 ## 5. Every lowering's obligation
 
-A new lowering adds a row here and a line in `scripts/check-origin-sinks.sh` in the same PR.
+*Until v0.2.99.* The table is the sinks of the tree checker, and the script that held it, `scripts/check-origin-sinks.sh`
+(G-E below), went with that checker in v0.2.100: a new form is lowered to YIR, and a body with a form that has no lowering
+is an internal compiler error ([`LOAN_FACTS_PASS`](LOAN_FACTS_PASS.md) §8.5).
 
 | Lowering / node | Must call | Row(s) that pin it |
 | --- | --- | --- |

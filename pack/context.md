@@ -3,7 +3,7 @@
 pack-version: 4 — `yo context` prints this file.
 It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 `yo context <module> [name]` (signatures, docs) and `yo context --search
-<query>`. Every example compiles and runs.
+<query>`.
 
 ## What Yo is
 
@@ -224,6 +224,7 @@ export(main);
   only from parameter `s`; `generic(p : Origin)` declares one, and a struct
   holding a reference takes `comptime(p) : Origin`. No reference goes into a
   map, a `Deque`, an `Rc`/`Arc`, a global or another thread.
+- A `generic` function's borrow errors show at its calls.
 
 ```yo
 { assert } :: import("std/assert");
@@ -543,8 +544,7 @@ test("push then len", {
 
 ## Names that are not Rust's
 
-Std keeps Rust's method names but not these; an unresolved Rust name (E0401)
-gets a help line with the Yo spelling.
+Std has Rust's method names except these; E0401's help gives the Yo one.
 
 | Rust | Yo |
 | --- | --- |

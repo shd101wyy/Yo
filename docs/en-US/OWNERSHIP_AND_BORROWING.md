@@ -440,9 +440,9 @@ then. A few more rules decide liveness:
 
 - A use in one arm of an `if`, `cond` or `match` does not freeze the place in
   the others, in whichever order the arms are written.
-- An assignment adds a borrow and ends none: after `r = &b` or
-  `h = .Some(&b)`, the place that `r` or `h` borrowed before stays frozen too,
-  until the last use of `r` or `h`.
+- An assignment to a variable ends the borrow it held: after `r = &b` or
+  `h = .Some(&b)`, the place that `r` or `h` borrowed before is free again. An
+  assignment to a field, `h.r = &b`, adds a borrow and ends none.
 - A loop that uses a reference made before it keeps it live for the whole loop,
   because the next iteration uses it again.
 - A value the loop body takes from a holder before it stores into that holder
@@ -1013,7 +1013,8 @@ rejected:
   E0909;
 - the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
   with `v` holding a reference is E0909. Take a `&Impl(Trait)` parameter and
-  pass `&v` instead;
+  pass `&v`, or a `&Dyn(Trait)` one and pass `dyn(&v)`
+  ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#ownership));
 - a module-level binding, and a type that holds a reference in an `extern`
   signature (E0909);
 - a value moved to another thread: a reference is never `Send`, so a
@@ -1271,9 +1272,7 @@ export(main);
 - A re-point to an unrelated place (`cur = &mut other.head`) is a new loan,
   checked as a declaration is: `other` needs `mut` for `&mut`, and `cur` may
   not be used after `other`'s scope ends.
-- What `cur` borrowed before stays borrowed until `cur`'s last use. So a `&mut`
-  cursor does not step through a call that takes it, `cur = step(cur)` (E0911):
-  walk with `match`, as above. A `&` cursor does.
+- A cursor may also step through a call that takes it, `cur = step(cur)`.
 - An `Rc` payload is read-only, so a `&mut` walk needs `Box` cells; a `&`
   walk works over `Option(Rc(Node))` as well.
 
@@ -1285,9 +1284,9 @@ to any call. A `mut(G)` binding is reachable by every function a callee
 calls, so lending it, or a place under it, to a call is E0916; copy it into a
 local, lend the local and write it back.
 
-A local reference to a module-level place, `mut` or not, may not be live across a
-call or an `await` (E0911): copy or clone the value. One through an `Rc` or an `Arc`
-freezes the handle, so it may be live across a call, and not across an `await`.
+A local reference to a `mut` module-level place may not be live across a call or an
+`await` (E0911): copy or clone the value. One to an immutable module-level place may
+be, and so may one through a local `Rc` or `Arc`, which freezes the handle.
 
 A `::` constant or a `comptime` parameter that is lent as an argument, `f(&C)`, or
 in a payload or a field, `.Some(&C)`, is an object that lives for the whole program,
@@ -1386,20 +1385,21 @@ main :: (fn() -> unit)({
 
 The checker refuses some programs that are right. Each of these has a way around it:
 
-- **An assignment does not end a borrow.** After `r = &b` the old place of `r` stays
-  frozen until `r`'s last use, and `cur = step(cur)` over a `&mut` is E0911. Use a
-  new name (`s := &b`), or a block that ends the old one.
+- **An assignment to a field does not end a borrow.** After `h.r = &b` the old place of
+  `h.r` stays frozen until `h`'s last use. Assign the whole value, `h = H(r : &b)`.
 - **A borrow below a `Box`, an `Rc` or an `Arc` holds everything below that
   handle.** With `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
   `n.*.*.value` too while `cur` is live. Use the value before the re-point.
-- **A local reference through an `Rc` or an `Arc`** (`r := &h.*.x`) **is not live across
-  an `await`**, and one to a module-level place not across a call or an `await`. Copy
-  the value out, or make the borrow again afterwards. To lend `&h.*.x` to the awaited
-  call itself is accepted.
-- **`dyn(&v)` of a `v` that holds a borrow of a local is E0912.** A `&Impl(Trait)`
+- **`dyn(&v)` is E0912 for some values that hold a borrow of a local**, such as one that
+  holds it in a cell ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#ownership)). A `&Impl(Trait)`
   parameter takes `&v`.
 - **A constant is lent only as an argument, a payload or a field.** `r := &C` is an
   error.
+
+A function with a `generic(...)` parameter is checked by the borrow rules at
+each call, with the types the call gives it: in one that nothing calls, a borrow
+error is not reported. One with an `Impl(...)` parameter is checked where it is
+defined, and again at each call.
 
 The checker is not proved correct. A program without `unsafe(...)` that it accepts
 and that misuses memory is a bug of the compiler, of the highest severity

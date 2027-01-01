@@ -344,6 +344,12 @@ A `Dyn` has no ownership of its own; its pointer's applies:
 - **`Rc(Dyn(T))` and `Arc(Dyn(T, Send, Sync))`** share one payload; `Rc.clone(&h)` bumps the count,
   and the payload is read-only through the handle.
 - **`&Dyn(T)` and `&mut Dyn(T)`** borrow, under the reference rules ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)).
+  The value behind the reference may hold borrows of its own: `dyn(&k)` borrows what `k` borrows too. Three kinds of
+  value may hold only what lives as long as the program (E0912), because the type `&Dyn(T)` cannot say what comes to
+  be in them later: one whose borrow is in a cell or behind a `&mut`, a generator, and, for `&mut Dyn(T)`, one with
+  borrows of two origins. Take a `&Impl(T)` or `&mut Impl(T)` parameter there.
+  `downcast(d, V)` through a `&mut Dyn(T)` is refused (E0912, E0923) where `V` holds a borrow: a type id has no origin, so
+  nothing says how long a borrow that is stored there must live. Through a `&Dyn(T)` it gives a view that is only read.
 
 ```yo
 { println } :: import("std/fmt");

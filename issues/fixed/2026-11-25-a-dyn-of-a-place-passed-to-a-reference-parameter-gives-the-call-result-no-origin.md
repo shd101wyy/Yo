@@ -115,7 +115,7 @@ while `r` lives is E0911.
 
 Sibling wrappers audited at a reference parameter: `&Option(&Cat).Some(&c)` and a `cond` whose arms are
 `dyn(&c)` values are rejected as a borrow of a temporary (R-TEMP), which is sound. The `cond` case is an
-over-rejection, filed as `issues/2026-11-25-a-cond-of-dyn-references-passed-to-a-reference-parameter-is-read-as-a-temporary.md`.
+over-rejection, filed as `issues/fixed/2026-11-25-a-cond-of-dyn-references-passed-to-a-reference-parameter-is-read-as-a-temporary.md`.
 `Box(&Cat)` is E0909, and `&c` is no block or arm value. A `dyn(&c)` at a by-value `Option`, as a
 constructor's reference field or inside `Option(&Dyn(T)).Some(...)` already froze `c`.
 

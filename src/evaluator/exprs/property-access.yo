@@ -60,8 +60,8 @@
 { type_to_string } :: import("../../types/string.yo");
 { unknown_field_message, unknown_field_code, unknown_variant_message, unknown_field_through_deref_message, origin_beyond_n2b, origin_beyond_n2b_error, get_all_some_types, is_opaque_value_type, resolution_chain_end } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, E_COMPTIME_ARGUMENT, Span, E_AMBIGUOUS_METHOD } :: import("../../diagnostics.yo");
-{ attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
+{ suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, Span, E_COMPTIME_ARGUMENT, E_AMBIGUOUS_METHOD } :: import("../../diagnostics.yo");
+{ attach_temp_variable_to_expr, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
 { is_constant_of_instance, constant_in_instance } :: import("../values/impl-constant.yo");
 { is_valid_variable_name, generic_bounds_check_on, gbc_member_site, is_run_time_constant_address } :: import("../utils.yo");
 { object_must_be_built } :: import("../literal-read.yo");
@@ -76,7 +76,7 @@
 :: import("../values/impl.yo");
 { MethodEntry, get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
-{ note_trait_member_site, trait_of_member_site, all_member_entries, member_entry_of_trait } :: import("../types/trait-in-env.yo");
+{ note_trait_member_site, is_site_of_several_bounds, trait_of_member_site, all_member_entries, member_entry_of_trait } :: import("../types/trait-in-env.yo");
 // ---------------------------------------------------------------------------
 // Local helpers
 // ---------------------------------------------------------------------------
@@ -954,12 +954,7 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
   match(
     noted,
     .Some(trait_ty) => {
-      (found : Option(MethodEntry)) = _member_of_trait(receiver, &label, &trait_ty, env);
-      if(found.is_none(), {
-        _ := force_pending_impls_for_type_name(type_head_of(receiver), Option(String).Some(label.clone()));
-        found = _member_of_trait(receiver, &label, &trait_ty, env);
-      });
-      found = found.filter(m => m.value.is_some());
+      found := _member_of_noted_trait(receiver, &label, &trait_ty, env);
       if(found.is_some(), {
         return(.Ok(found));
       });
@@ -986,6 +981,43 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
     first = Option(MethodEntry).Some(m);
   });
   .Ok(nothing)
+});
+/// The member `label` of `trait_ty`, the trait noted at the read, that `receiver`
+/// has a value for.
+_member_of_noted_trait :: (fn(receiver : &TypeValue, label : &String, trait_ty : &TypeValue, env : &Environment, ensures(match(&r, .Some(m) => m.value.is_some(), .None => true))) -> (r : Option(MethodEntry)))({
+  (found : Option(MethodEntry)) = _member_of_trait(receiver, label, trait_ty, env);
+  if(found.is_none(), {
+    _ := force_pending_impls_for_type_name(type_head_of(receiver), Option(String).Some(label.clone()));
+    found = _member_of_trait(receiver, label, trait_ty, env);
+  });
+  found.filter(m => m.value.is_some())
+});
+/// The function that `T.label` named where the body was checked with `T` a type
+/// parameter: that of the trait which bounds `T`, in every instance. The type that
+/// `T` stands for may have a function of that name of its own, or of another trait.
+_function_of_bound :: (fn(receiver : &TypeValue, property_expr : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(m) => (is_function_type(&m.ty) && m.value.is_some()), .None => true))) -> (r : Option(MethodEntry)))(
+  trait_of_member_site(&ast_expr_token(property_expr), &trait_of_default_in_progress(ctx), env).and_then({ receiver, property_expr, env }(t) => _member_of_noted_trait(receiver, &ast_expr_text(property_expr).*, &t, env)).filter(m => is_function_type(&m.ty))
+);
+/// Whether two of `bounds` declare a function `label`.
+_two_bounds_declare_function :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensures(!r || (bounds.len() > usize(1)))) -> (r : bool))({
+  (first : Option(String)) = .None;
+  for(
+    bounds,
+    t => match(
+      t,
+      Rc(.TraitT({ id, body })) => if(body.field_labels().index_of(label).is_some_and({ body }(at) => is_function_type(&body.field_types()(at))), {
+        match(
+          &first,
+          .Some(first_id) => if(first_id.* != id.*, return(true)),
+          .None => {
+            first = .Some(id.clone());
+          }
+        );
+      }),
+      _ => ()
+    )
+  );
+  false
 });
 /// What is known of the function `receiver.label` before the lookups by name.
 MemberAtHand :: enum(
@@ -1115,7 +1147,7 @@ evaluate_property_access :: (
 /// resolve (R-PROBE reads through the reference itself), so only a field is
 /// read through there. `.None` when the object's value is no reference.
 _read_through_reference_value :: (
-  fn(expr : &AstExpr, object : &AstExpr, property : &AstExpr, lb_is_receiver : bool, deref_exempt : bool, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
+  fn(expr : &AstExpr, object : &AstExpr, property : &AstExpr, deref_exempt : bool, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
 )({
   if(!ast_expr_is_atom(property) || ast_expr_is_atom_of(property, "*"), {
     return(.Ok(.None));
@@ -1153,7 +1185,6 @@ _read_through_reference_value :: (
   );
   note_rewritten_node(&read);
   // The marks the node's own evaluation took at its entry.
-  if(lb_is_receiver, local_borrow_mark_receiver(&read));
   if(deref_exempt, deref_exempt_mark(&read));
   obj_id := ast_expr_id(object);
   mark_node_preevaluated(obj_id);
@@ -1228,9 +1259,6 @@ _evaluate_property_access_node :: (
   ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
-  // The receiver of an enclosing `.` place chain reports no access of its
-  // own (local borrows, plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
-  lb_is_receiver := local_borrow_take_receiver(expr);
   // A reference-field read in a receiver or reference-slot position is not a
   // whole-value read (N1e-2): taken here, before the object's own mark
   // replaces it.
@@ -1475,23 +1503,15 @@ _evaluate_property_access_node :: (
   // property result, not the object itself).
   old_expected_type := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
   // RAW — see the comment at the `is_kind` early-return above.
-  local_borrow_mark_receiver(&object_expr);
   deref_exempt_mark(&object_expr);
   object_expr = try(evaluate_expression_raw(&object_expr, &env, ctx));
   deref_exempt_clear();
-  local_borrow_clear_receiver();
   ctx.expected_type = old_expected_type;
   match(
-    try(_read_through_reference_value(expr, &object_expr, &property_expr, lb_is_receiver, pa_deref_exempt, &env, ctx)),
+    try(_read_through_reference_value(expr, &object_expr, &property_expr, pa_deref_exempt, &env, ctx)),
     .Some(rt_read) => return(.Ok(rt_read)),
     .None => ()
   );
-  // The outermost node of a place chain reads the whole place: E0911 while a
-  // `mut` borrow of an overlapping place is live (decision 18; siblings stay
-  // free).
-  if(!lb_is_receiver && local_borrows_active(), {
-    try(local_borrow_access_expr(expr, LocalBorrowAccess.Read, ast_expr_token(&property_expr), &env, ctx));
-  });
   // Update env from the evaluated object's ExprInfo.
   obj_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object_expr));
   match(
@@ -2019,6 +2039,16 @@ _evaluate_property_access_node :: (
       .None => t_unit()
     );
     if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
+      // Left to the call, which knows the bounds and the arguments.
+      if(is_site_of_several_bounds(&ast_expr_token(&property_expr), &trait_of_default_in_progress(ctx)), return(.Ok(Rc.clone(expr.*))));
+      match(
+        _function_of_bound(&type_val_inner, &property_expr, &env, ctx),
+        .Some(m) => {
+          _answer_with_member(expr, &property_expr, &m, &env, ctx);
+          return(.Ok(Rc.clone(expr.*)));
+        },
+        .None => ()
+      );
       at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &ast_expr_token(&property_expr).*.module_path.*, !trait_of_default_in_progress(ctx).is_empty(), &env);
       match(
         &at_hand,
@@ -2707,6 +2737,23 @@ _evaluate_property_access_node :: (
           },
           .None => ()
         );
+        // A trait that does not declare the member hands the question to its
+        // supertraits, which join the list for a function
+        // (`members_of_type_parameter_bounds`).
+        st_declared := candidate_traits.len();
+        (st_up : usize) = usize(0);
+        while(st_up < candidate_traits.len(), st_up = (st_up + usize(1)), {
+          match(
+            candidate_traits.get(st_up).cloned(),
+            .Some(Rc(.TraitT({ body }))) => if(!body.field_labels().contains(&st_prop_name), {
+              for(body.self_constraints(), sup => {
+                sup_id := type_id_or_empty(&sup);
+                if(!candidate_traits.iter().any(t => (type_id_or_empty(t) == sup_id)), candidate_traits.push(sup));
+              });
+            }),
+            _ => ()
+          );
+        });
         (st_found : bool) = false;
         (st_idx : usize) = usize(0);
         st_n := candidate_traits.len();
@@ -2723,14 +2770,12 @@ _evaluate_property_access_node :: (
               Rc(.TraitT(_, types_body3, _, _, _, _)) => types_body3.field_types(),
               _ => ArrayList(TypeValue).new()
             );
-            st_fidx := find_first_field_index(&st_labels, st_prop_name.clone());
+            st_fidx := find_first_field_index(&st_labels, st_prop_name.clone()).filter({ &st_types, st_idx, st_declared }(at) => ((st_idx < st_declared) || st_types.get(at.*).is_some_and(t => is_function_type(t))));
             match(
               st_fidx,
               .Some(st_fi) => {
                 st_ft := match(st_types.get(st_fi).cloned(), .Some(t) => t, .None => t_unit());
-                if(!is_function_type(&st_ft), {
-                  note_trait_member_site(&st_prop_tok, &st_trait, &env);
-                });
+                note_trait_member_site(&st_prop_tok, &st_trait, _two_bounds_declare_function(&candidate_traits, &st_prop_name), &env);
                 // For assoc-type fields (declared `Item : Type` etc.), every
                 // `Self.Output` must name
                 // ONE SomeType object. The stand-in for that per-field
