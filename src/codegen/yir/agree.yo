@@ -23,6 +23,7 @@
 { t_str } :: import("../../types/creators.yo");
 { is_gen_struct_type } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
+{ type_key } :: import("../../types/type-key.yo");
 { AggregateKind, Body, Callee, CastKind, FnRef, Operand, OperandList, PrimOp, Rvalue, StmtId, linkage_is_extern, rvalue_operands, stmt_token } :: import("../../yir/body.yo");
 { step_base, part_type, place_type, operand_type, callee_sig, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { has_no_bytes } :: import("./core.yo");
@@ -102,7 +103,11 @@ _agree_at :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, dep
     (Rc(.Func({ result : hr })), Rc(.Func({ result : wr }))) => (_all_agree(n, &sig_params(&h), &sig_params(&w), depth + u32(1)) && recur(n, hr, wr, depth + u32(1))),
     _ => cond(
       (_is_made(&h) || _is_made(&w)) => false,
-      ((has_no_bytes(&h) && has_no_bytes(&w)) || (n.type_c_name(&h) == n.type_c_name(&w))) => true,
+      // Two types of one key have one name. It is not asked for: naming a type
+      // that no C of the program uses declares it, without the types it holds.
+      (has_no_bytes(&h) && has_no_bytes(&w)) => true,
+      (type_key(&h) == type_key(&w)) => true,
+      (n.type_c_name(&h) == n.type_c_name(&w)) => true,
       (depth > u32(100)) => false,
       true => match(_held_by(&pair), .Some((hf, wf)) => recur(n, &hf, &wf, depth + u32(1)), .None => false)
     )
