@@ -21,13 +21,13 @@
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
-{ trait_instance_key, no_value_bindings, integer_argument_text, type_key } :: import("../../types/type-key.yo");
+{ trait_instance_key, no_value_bindings } :: import("../../types/type-key.yo");
 { expr_info_table_get, register_struct_ctor_value, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
-{ Variable, Environment, snapshot_env, find_variable_in_env, value_cell_of } :: import("../../env.yo");
+{ Variable, Environment, snapshot_env, find_variable_in_env, value_cell_of, add_variable_to_env, synthetic_token } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, OPEN_VALUE_ARGUMENT, UNKNOWN_TYPE_RESULT, register_nominal_value_args, nominal_values_same, some_binder_kind_name, type_value_tag } :: import("../../types/creators.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, UNKNOWN_TYPE_RESULT, nominal_value_args, register_nominal_value_args, nominal_values_same, some_binder_kind_name, type_value_tag, is_open_value_argument } :: import("../../types/creators.yo");
 { are_types_identical, TypeMark, type_heads_differ } :: import("../../types/compatibility.yo");
-{ is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_numeric_type, is_array_type, is_enum_type, is_trait_type, mark_enum_recursive } :: import("../../types/guards.yo");
+{ is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_numeric_type, is_array_type, is_enum_type, is_trait_type, mark_enum_recursive, is_type_parameter_type, is_function_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_contains_some_type, get_all_some_types, type_is_open, is_bound_closure_identity, is_type_variable, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text, value_parameter_names, note_constructor_stand_in } :: import("../../types/utils.yo");
 {
@@ -45,10 +45,15 @@
   lookup_enum_cfid,
   register_type_ctor_value,
   note_ctor_over_variables,
+  value_argument_text,
+  note_argument_value,
+  argument_value,
+  note_argument_types,
   value_to_string
 } :: import("../../value.yo");
+{ set_instance_of_values } :: import("../../types/substitution.yo");
 { is_fn_ctfe_clone } :: import("../../function-value.yo");
-{ stable_module_id, debug_knob, logged_owner } :: import("../../utils.yo");
+{ stable_module_id, debug_knob, logged_owner, parse_raw_int } :: import("../../utils.yo");
 {
   EvalContext,
   in_untaken_compile_time_arm,
@@ -58,6 +63,9 @@
   CapturedVarInfo,
   ComptimeFnCacheEntry,
   CtfeArgFacts,
+  ArgEntry,
+  VarArgEntry,
+  copy_eval_context,
   ComptimeFnCallResult,
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
@@ -1085,55 +1093,60 @@ _ctor_result_is_own :: (
 /// (which is part of a type's identity) marked as the argument's own
 /// (`t_origin_of_argument`).
 _OriginTypeArgs :: struct(bindings : ArrayList(Variable), args : ArrayList(EvalValue), marked : ArrayList(EvalValue));
-/// A constructor's argument as `register_trait_value_args` and
-/// `register_nominal_value_args` record it: the
-/// text of a value that is known in all its parts, nothing for a type, and
-/// `OPEN_VALUE_ARGUMENT` for the rest.
-_trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unknown_val(arg))) -> (r : String))(
-  match(
-    arg,
-    // A value parameter of a generic impl is a type variable where its receiver
-    // and its trait are evaluated.
-    Rc(.TypeVal(Rc(.SomeT({ id })))) => if(some_binder_kind_name(id).is_some(), String.from(OPEN_VALUE_ARGUMENT), String.new()),
-    Rc(.TypeVal(_)) => String.new(),
-    Rc(.IntLit(raw)) => integer_argument_text(raw),
-    Rc(.BoolVal(_) | .FloatLit(_) | .StrLit(_)) => value_to_string(arg),
-    Rc(.EnumVal(variant, fields)) => cond(
-      fields.is_empty() => value_to_string(arg),
-      true => _parts_argument(`.${variant}`, &fields.*.*.items)
-    ),
-    Rc(.StructVal(_, _, parts) | .TupleVal(parts) | .ArrayVal(parts)) => _parts_argument(String.new(), &parts.*.*.with(xs => xs.clone())),
-    // A function is one value where it is named, and holds nothing.
-    Rc(.FuncVal(data, captured)) => if(captured.len() == usize(0), `fn ${data.*.*.func_id}`, String.from(OPEN_VALUE_ARGUMENT)),
-    _ => String.from(OPEN_VALUE_ARGUMENT)
-  )
+/// Whether parameter `i` of the type constructor `constructor` takes a value, no type.
+_takes_a_value :: (fn(constructor : &TypeValue, i : usize, ensures(!r || is_function_type(constructor))) -> (r : bool))(
+  match(constructor, Rc(.Func({ param_types })) => param_types.get(i).is_some_and(p => !is_type_parameter_type(&t_slot_pointee(&p))), _ => false)
 );
-/// The text of a value with `parts`, `head` before them; `OPEN_VALUE_ARGUMENT` when
-/// one of them is not known.
-_parts_argument :: (fn(head : String, parts : &ArrayList(EvalValue), ensures(!r.is_empty())) -> (r : String))({
-  mut(texts) := ArrayList(String).new();
-  for(parts, part => {
-    text := match(part, Rc(.TypeVal(t)) => if(type_is_open(t), String.from(OPEN_VALUE_ARGUMENT), type_key(t)), _ => _trait_value_argument(part));
-    if(text.starts_with(OPEN_VALUE_ARGUMENT), {
-      return(String.from(OPEN_VALUE_ARGUMENT));
-    });
-    texts.push(text);
-  });
-  `${head}(${texts.join(", ")})`
-});
-_value_arguments :: (fn(args : &ArrayList(EvalValue), ensures(r.len() == args.len())) -> (r : ArrayList(String)))({
+_value_arguments :: (fn(args : &ArrayList(EvalValue), constructor : &TypeValue, ensures(r.len() == args.len())) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
-  for(args, a => out.push(_trait_value_argument(a)));
+  for(usize(0) .. args.len(), i => {
+    text := value_argument_text(&args(i), _takes_a_value(constructor, i));
+    if(!text.is_empty() && !is_open_value_argument(&text), note_argument_value(&text, &match(&args(i), Rc(.IntLit(_)) => Rc.new(EvalValueNode.IntLit(text.clone())), other => Rc.clone(other))));
+    out.push(text);
+  });
   out
 });
 /// Record the value arguments of the instance `id`, where its type arguments leave
 /// one out. An instance with a `unit` argument has a record too: `unit` is what they
 /// hold for a value.
-_note_value_arguments :: (fn(id : &String, args : &ArrayList(EvalValue), type_args : &ArrayList(TypeValue)) -> unit)({
-  values := _value_arguments(args);
+_note_value_arguments :: (fn(id : &String, args : &ArrayList(EvalValue), constructor : &TypeValue, type_args : &ArrayList(TypeValue)) -> unit)({
+  values := _value_arguments(args, constructor);
   if(values.iter().any(v => !v.is_empty()) || type_args.iter().any(t => is_unit_type(t)), {
     register_nominal_value_args(id, &values);
+    match(constructor, Rc(.Func({ param_types })) => note_argument_types(id, param_types), _ => ());
   });
+});
+/// A type constructor that was run over a value it does not know, and where it ran.
+_ValueConstructor :: struct(
+  callee : Option(AstExpr),
+  function_type : TypeValue,
+  function_value : EvalValue,
+  scope : Environment,
+  context : Rc(EvalContext)
+);
+derive(_ValueConstructor, Clone);
+/// Those constructors, by function id: what `_instance_of_values` runs again.
+(g_value_constructors : RefCell(HashMap(String, _ValueConstructor))) = RefCell(HashMap(String, _ValueConstructor)).new(HashMap(String, _ValueConstructor).new());
+/// Keep the constructor of the instance `id` when one of its value arguments is open.
+_note_value_constructor :: (
+  fn(id : &String, func_id : &String, callee : &Option(AstExpr), function_type : &TypeValue, function_value : &EvalValue, scope : &Environment, ctx : &EvalContext) -> unit
+)({
+  if(!nominal_value_args(id).*.items.iter().any(v => is_open_value_argument(v)), {
+    return(());
+  });
+  mut(context) := copy_eval_context(ctx);
+  context.is_executing = true;
+  context.is_validating_function_definition = false;
+  context.expected_type = Option(ExpectedTypeCtx).None;
+  context.is_evaluating_function_body_or_async_block = Option(FuncOrAsyncBlockCtx).None;
+  made_by := _ValueConstructor(
+    callee : callee.clone(),
+    function_type : Rc.clone(function_type),
+    function_value : Rc.clone(function_value),
+    scope : snapshot_env(scope),
+    context : Rc.new(context)
+  );
+  _ := g_value_constructors.with_mut({ key : func_id.clone(), made_by }(m) => m.insert(key, made_by));
 });
 /// The type arguments of a constructor's call that hold an origin, with their
 /// parameters' bindings in `callee_env`. None for a constructor of traits: a
@@ -2420,10 +2433,15 @@ evaluate_comptime_fn_call :: (
     match(
       all_arg_vals.get(tai).cloned(),
       .Some(av) => {
+        // The number of a generic function (`Quantity(M)`) is a value: its name
+        // is in the value arguments (`_value_arguments`).
+        is_number := (
+          _takes_a_value(function_type, tai) && match(&av, Rc(.TypeVal(Rc(.SomeT({ id })))) => some_binder_kind_name(id).is_none(), _ => false)
+        );
         match(
           av,
           Rc(.TypeVal(tb)) => {
-            inst_type_args_b.push(Rc.clone(tb));
+            inst_type_args_b.push(if(is_number, t_unit(), Rc.clone(tb)));
           },
           _ => {
             inst_type_args_b.push(Rc.new(TypeValueNode.Unit));
@@ -2585,7 +2603,8 @@ evaluate_comptime_fn_call :: (
           note_scoped_handle_ctor(&func_id_str);
         });
         stamp_struct_final_type_arguments(sid.clone(), &inst_type_args);
-        _note_value_arguments(&sid, &all_arg_vals, &inst_type_args.*.items);
+        _note_value_arguments(&sid, &all_arg_vals, function_type, &inst_type_args.*.items);
+        _note_value_constructor(&sid, &func_id_str, function_callee_expr, function_type, function_value, callee_env, ctx);
         register_struct_ctor_value(&func_id_str, function_value);
         stamped_name := if((sname.len() == usize(0)) && (ctfe_box_name.len() > usize(0)), ctfe_box_name.clone(), sname.clone());
         Rc.new(
@@ -2609,7 +2628,8 @@ evaluate_comptime_fn_call :: (
       // instance that reports the same arguments.
       Rc(.EnumT(eid, enm, evns, evfs, esvn, evfl, edis, eirs, eiar, etas)) => if((etas.len() == usize(0)) && ((inst_type_args.len() > usize(0)) && !eid.starts_with("enum_decl_")), {
         stamp_enum_final_type_arguments(eid.clone(), &inst_type_args, ctor_phantom_flags(func_id_str.clone(), inst_type_args.len()));
-        _note_value_arguments(&eid, &all_arg_vals, &inst_type_args.*.items);
+        _note_value_arguments(&eid, &all_arg_vals, function_type, &inst_type_args.*.items);
+        _note_value_constructor(&eid, &func_id_str, function_callee_expr, function_type, function_value, callee_env, ctx);
         Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.EnumT(eid.clone(), enm.clone(), Rc.clone(evns), Rc.clone(evfs), esvn.clone(), Rc.clone(evfl), Rc.clone(edis), eirs, eiar, inst_type_args.clone()))))
       }, Rc.clone(return_value)),
       // Trait returns: record the constructor funcId so the generic-impl
@@ -2622,7 +2642,7 @@ evaluate_comptime_fn_call :: (
         .None => {
           register_trait_ctor_fid(ct_trait_id.clone(), func_id_str.clone());
           register_trait_type_args(ct_trait_id.clone(), &inst_type_args.*.items);
-          ct_values := _value_arguments(&all_arg_vals);
+          ct_values := _value_arguments(&all_arg_vals, function_type);
           register_trait_value_args(ct_trait_id.clone(), &ct_values);
           ct_instance := trait_instance_key(&func_id_str, &inst_type_args.*.items, &ct_values, &no_value_bindings());
           if(!ct_instance.is_empty(), {
@@ -2950,6 +2970,62 @@ evaluate_comptime_fn_call :: (
     )
   )
 });
+/// The instance of the constructor that made `ty`, with the type arguments
+/// `arguments` and the values that `texts` name: the constructor runs again, and its
+/// memo answers with the instance that a call with these arguments has.
+_instance_of_values :: (fn(ty : &TypeValue, arguments : &SharedList(TypeValue), texts : &ArrayList(String), ensures(instance.is_none() || match(ty, Rc(.Struct(..) | .EnumT(..)) => true, _ => false))) -> (instance : Option(TypeValue)))({
+  func_id := match(
+    ty,
+    Rc(.Struct({ id, constructor_func_id })) => if(constructor_func_id.is_empty(), lookup_struct_ctor_fid(id).unwrap_or(String.new()), constructor_func_id.clone()),
+    Rc(.EnumT({ id })) => lookup_enum_cfid(id),
+    _ => String.new()
+  );
+  constructor := try(g_value_constructors.with({ &func_id }(m) => m.get(func_id).cloned()));
+  (slots, labels) := match(
+    &constructor.function_type,
+    Rc(.Func({ param_types, meta })) => (Rc.clone(param_types), Rc.clone(meta.*.*.param_labels)),
+    _ => return(.None)
+  );
+  if((slots.len() != texts.len()) || (labels.len() != texts.len()), {
+    return(.None);
+  });
+  scope := snapshot_env(&constructor.scope);
+  scope.push_frame(false);
+  args := ArrayList(ArgEntry).new();
+  for(usize(0) .. texts.len(), i => {
+    slot := t_slot_pointee(&try(slots.get(i)));
+    label := try(labels.get(i));
+    text := texts(i).clone();
+    argument := try(arguments.get(i));
+    value := cond(
+      !text.is_empty() => match(
+        argument_value(&text),
+        .Some(known) => known,
+        .None => match(parse_raw_int(&text), .Some(_) => Rc.new(EvalValueNode.IntLit(text.clone())), .None => return(.None))
+      ),
+      (type_is_open(&argument) || type_has_origin_position(&argument)) => return(.None),
+      true => Rc.new(EvalValueNode.TypeVal(argument))
+    );
+    add_variable_to_env(&scope, &label, &slot, &Option(EvalValue).Some(Rc.clone(value)), true, false, false, false, &synthetic_token(&label, &scope.module_path().*));
+    args.push(ArgEntry(value : Option(EvalValue).Some(value), parameter_type : Rc.clone(slot), arg_type : slot));
+  });
+  mut(values) := ArgValues(
+    forall_args : ArrayList(ArgEntry).new(),
+    args : args,
+    implicit_args : Option(ArrayList(ArgEntry)).None,
+    variadic_args : ArrayList(VarArgEntry).new()
+  );
+  mut(ctx) := copy_eval_context(&constructor.context.*);
+  match(
+    evaluate_comptime_fn_call(&constructor.callee, &constructor.function_type, &constructor.function_value, &mut values, &scope, &scope, &mut ctx),
+    .Ok(made) => match(&made.value, Rc(.TypeVal(instance)) => Option(TypeValue).Some(Rc.clone(instance)), _ => .None),
+    .Err(_) => .None
+  )
+});
+_instance_of_values_init := (fn() -> bool)({
+  set_instance_of_values(_instance_of_values);
+  true
+})();
 export(evaluate_comptime_fn_call, is_running_constructor);
 export(ComptimeFnCallResult);
 export(RecursiveTypeRef, lookup_recursive_type_ref, resolve_recursive_type_ref);
