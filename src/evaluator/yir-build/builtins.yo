@@ -1037,16 +1037,23 @@ _apply_ptr_read :: (
   match(want, .Value => .Ok(Lowered.Value(operand : value)), _ => lx.deliver_rvalue(node, Rvalue.Use(operand : value), want))
 });
 /// `__yo_return_self(r)`: the bytes of `r.*`. The value behind `r` stays, and
-/// the code that asks answers for the two that share what the bytes own.
+/// the code that asks answers for the two that share what the bytes own. So a
+/// type that is not `Copy` is read as `__yo_ptr_read` reads it, through a raw
+/// pointer.
 _apply_ref_read :: (
   fn(lx : &mut Lower, node : &AstExpr, operands : &ArrayList(Operand), want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   r := try(_nth(lx, node, operands, usize(0)));
-  if(is_unit_type(&try(lx.type_of(node))), {
+  ty := try(lx.type_of(node));
+  if(is_unit_type(&ty), {
     return(.Ok(lx.deliver_unit(node, want)));
   });
   held := try(_place_of(lx, node, r));
-  value := Operand.Copy(place : try(_through_references(lx, node, held)));
+  at := try(_through_references(lx, node, held));
+  value := if(type_requires_explicit_copy(&ty), {
+    pointer := _store(lx, node, &Rc.new(TypeValueNode.Pointer(Rc.clone(ty))), Rvalue.AddrOf(place : at));
+    Operand.Move(place : lx.b.project(pointer, Step.DerefRaw))
+  }, Operand.Copy(place : at));
   match(want, .Value => .Ok(Lowered.Value(operand : value)), _ => lx.deliver_rvalue(node, Rvalue.Use(operand : value), want))
 });
 /// `__yo_ptr_write(p, v)` over a lowered value: a store to `p.*raw` that
