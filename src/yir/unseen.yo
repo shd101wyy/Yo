@@ -1,0 +1,91 @@
+//! What a statement of a body does in C that the body does not show.
+//!
+//! The prover (`src/verifier/yir/gen.yo`) asks it to forget what the statement may
+//! have written, and the erasure of proved checks (`erase.yo`) to keep a check
+//! whose own statements would be missed. Both ask here, so a new kind of
+//! statement is answered once.
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue } :: import("../types/definitions.yo");
+{ get_adopted_extern_c_type } :: import("../types/guards.yo");
+{ is_thread_local } :: import("../expr-info.yo");
+{ Body, LocalId, PlaceId, LocalKind, Linkage, linkage_is_extern, c_object_of, RuntimeFn, AggregateKind, Operand, Access, AccessKind, stmt_accesses, rvalue_operands } :: import("./body.yo");
+{ step_base, step_type, place_type } :: import("./place-type.yo");
+/// The compiler's own function `f` runs no code of the program and writes no
+/// place. What each emits, and what that calls, is in PROOF_KERNEL section
+/// 11.3, "The run time". A creation of a counted cell calls an allocator, which may be
+/// the program's, and a release calls the destructor of what the cell holds.
+runtime_is_quiet :: (fn(f : RuntimeFn, ensures(!quiet || ((f != RuntimeFn.CoroResume) && (f != RuntimeFn.CellNew) && (f != RuntimeFn.RcDecr)))) -> (quiet : bool))(
+  match(
+    f,
+    // The first ends the process.
+    (.Panic | .Errno) => true,
+    // A signal handler may run in it.
+    .MsSleep => false,
+    (.CellNew | .AtomicCellNew | .RcDecr | .RcDecrAtomic | .RcIncr | .RcIncrAtomic | .RcForgetPayload) => false,
+    (.GenNext | .GenDrop | .CoroResume | .FutureStart) => false,
+    (.GetRandom | .Arc4RandomBuf | .BcryptGenRandom | .GetEntropy | .VaStart) => false
+  )
+);
+/// The aggregate `kind` of type `ty` is a value where it stands and no block of
+/// an allocator, which may be the program's code.
+is_built_in_place :: (fn(kind : AggregateKind, ty : &TypeValue, ensures(!is || (kind != AggregateKind.FutureOf))) -> (is : bool))(
+  (kind != AggregateKind.FutureOf) &&
+    match(step_base(ty), Rc(.Struct({ is_reference_semantics : counted })) => !counted, Rc(.EnumT({ is_reference_semantics : counted })) => !counted, _ => true)
+);
+/// The linkage of a name of C's: it may be a macro. An `extern` name is one
+/// too, when some header that the program includes defines it.
+may_be_macro :: (fn(linkage : &Linkage, ensures(!may || linkage_is_extern(linkage))) -> (may : bool))(match(linkage, (.CHeader(..) | .CSymbol(_)) => true, (.Yo | .Runtime(_)) => false));
+/// Local `l` stands for an object of C's.
+is_c_name :: (fn(body : &Body, l : LocalId, ensures(!is || (body.c_objects.len() > usize(0)))) -> (is : bool))(match(c_object_of(body, l), .Some(linkage) => may_be_macro(&linkage), .None => false));
+/// Naming local `l` runs code that may write any place: it is a
+/// `thread_local`, whose initializer runs when a thread first uses it, or a name of C's,
+/// which may be a macro.
+name_runs_code :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!runs || match(body.locals(usize(l)).kind, (.Global | .GlobalMut) => true, _ => false))) -> (runs : bool))({
+  one := body.locals.index(usize(l));
+  match(
+    one.kind,
+    (.Global | .GlobalMut) => (
+      is_c_name(body, l) || match(&one.name, .Some(name) => is_thread_local(&one.decl.*.module_path.*, name), .None => true)
+    ),
+    (.Param | .Named | .Temp | .Hidden | .Old | .Captures | .Result | .Frame) => false
+  )
+});
+/// A C header defines `ty` (`c_include("h", Name : Type)` of a Yo struct or enum). The Yo
+/// text names its fields and says nothing of where they lie: one may be a
+/// bit-field, which keeps fewer bits than it is given, two may be members of a
+/// union, one may be `volatile` or an atomic, and the name of each may be a macro.
+is_foreign_type :: (fn(ty : &TypeValue, ensures(!foreign || match(ty, Rc(.BoolT) => false, _ => true))) -> (foreign : bool))(get_adopted_extern_c_type(&step_base(ty)).is_some());
+/// `place` is a value of a struct or an enum that a C header defines
+/// (`is_foreign_type`), or a part of one.
+reaches_into_c :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(into || !is_foreign_type(&body.locals(usize(body.places(usize(place)).local)).ty))) -> (into : bool))({
+  pl := body.places(usize(place));
+  (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
+  mut(into) := is_foreign_type(&ty);
+  for(usize(0) .. usize(pl.step_count), i => {
+    ty = match(step_type(body, &ty, body.steps(usize(pl.first_step) + i)), .Ok(next) => next, .Err(_) => return(true));
+    into = (into || is_foreign_type(&ty));
+  });
+  into
+});
+/// Statement `s` does what YIR does not show: it names such a local, in whatever
+/// way, or a part of a struct of C's, whose fields may be macros and atomics, or a function of C's as a value; or it loads or stores a value of a type that only C knows. That
+/// type may be an atomic, and then C makes the load an acquire: what other
+/// threads wrote before is seen from there on.
+runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!unseen || (body.stmts.len() > usize(0)))) -> (unseen : bool))({
+  mut(touched) := ArrayList(Access).new();
+  stmt_accesses(body, u32(s), &mut touched);
+  mut(unseen) := false;
+  for(&touched, a => {
+    by_value := match(a.*.kind, (.Copy | .Move | .Read | .Assign) => true, (.Index | .Ref(_) | .AddrOf | .Drop(_) | .StorageDead) => false);
+    of_c := (by_value && match(place_type(body, a.*.place), .Ok(t) => match(step_base(&t), Rc(.ExternOpaqueT(..)) => true, _ => false), .Err(_) => true));
+    used := match(a.*.kind, .StorageDead => false, _ => true);
+    unseen = (unseen || of_c || (used && reaches_into_c(body, a.*.place)) || name_runs_code(body, body.places(usize(a.*.place)).local));
+  });
+  mut(operands) := ArrayList(Operand).new();
+  match(&body.stmts(s), .Assign(_, rv) => rvalue_operands(body, rv, &mut operands), _ => ());
+  for(&operands, o => {
+    unseen = (unseen || match(o.*, .Func(f) => may_be_macro(&body.fns(usize(f)).linkage), _ => false));
+  });
+  unseen
+});
+export(runtime_is_quiet, is_built_in_place, is_c_name, is_foreign_type, runs_unseen);
