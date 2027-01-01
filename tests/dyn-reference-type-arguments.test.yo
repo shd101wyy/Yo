@@ -213,3 +213,21 @@ test("written impls read the values", {
   assert(d6.put(&mut y) == usize(6), "&mut i32");
   assert(y == i32(6), "and it wrote");
 });
+// The payload of a `Dyn` that is itself a reference. The C names of its box and
+// vtable were made of the type's key, `unknown_&str`
+// (issues/fixed/2026-12-31-a-dyn-that-owns-a-static-text-has-no-c-name.md).
+Lettered :: trait(letters : (fn(self : &Self) -> usize));
+impl(&(str, static), Lettered(letters : (self -> self.len())));
+impl(i32, Lettered(letters : (_self -> usize(0))));
+_boxed_named :: (fn(generic(T : Type), v : T, where(T <: Lettered)) -> Box(Dyn(Lettered)))(dyn(Box.new(v)));
+_boxed_hidden :: (fn(v : Impl(Lettered)) -> Box(Dyn(Lettered)))(dyn(Box.new(v)));
+test("a Dyn that owns a static text", {
+  (b : Box(Dyn(Lettered))) = dyn(Box.new("abc"));
+  assert(b.*.letters() == usize(3), "a Box");
+  (r : Rc(Dyn(Lettered))) = dyn(Rc.new("four"));
+  assert(r.*.letters() == usize(4), "an Rc");
+  (word : &(str, static)) = "seven77";
+  assert(_boxed_named(word).*.letters() == usize(7), "by a type parameter");
+  assert(_boxed_hidden(word).*.letters() == usize(7), "by an Impl(Tr)");
+  assert(_boxed_named(i32(1)).*.letters() == usize(0), "another payload");
+});

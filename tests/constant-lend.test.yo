@@ -2,6 +2,8 @@
 // 3), so its address is a static object, valid after the function returns.
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
 { Display } :: import("std/fmt");
 Foo :: struct(n : i32);
 Pair :: struct(b : Foo, k : i32);
@@ -138,4 +140,60 @@ test("a constant string at a `&&str` or `&T` slot is a static object", {
   t := (&NAMED.name, i32(1));
   assert(t.0.*.len() == usize(8), "a tuple's element");
   assert(match(Option(& &str).Some(&NAMED.name), .Some(p) => p.*.len(), .None => usize(0)) == usize(8), "a payload");
+});
+// A compile-time field has no storage in a value of its struct, so what is lent is
+// an object of its own
+// (issues/fixed/2027-01-01-a-compile-time-field-lent-at-run-time-has-no-c-member.md).
+_Tagged :: struct(tag :: i32(7), name :: "tagged", k : i32);
+impl(
+  _Tagged,
+  tag_of : (fn(self : &Self) -> &i32)(&self.tag)
+);
+_Counted :: struct(comptime(n) : i32, k : i32);
+_Holder :: struct(inner : _Counted, m : i32);
+_Of :: (fn(comptime(N) : i32) -> comptime(Type))(struct(size :: N, k : i32));
+_plus :: (fn(a : &i32, b : &i32) -> i32)(a.* + b.*);
+(g_made : RefCell(i32)) = RefCell(i32).new(i32(0));
+_makes :: (fn() -> _Tagged)({
+  g_made.with_mut(n => {
+    n.* = (n.* + i32(1));
+  });
+  _Tagged(k : i32(2))
+});
+_made :: (fn() -> i32)(g_made.with(n => n.*));
+_Shelf :: struct(items : ArrayList(_Tagged));
+impl(
+  _Shelf,
+  tag_at : (fn(self : &Self, i : usize) -> &i32)(&self.items(i).tag)
+);
+_SEVEN_NINE :: _Counted(n : i32(9), k : i32(1));
+_HOLDER :: _Holder(inner : _Counted(n : i32(11), k : i32(3)), m : i32(4));
+test("a compile-time field", {
+  t := _Tagged(k : i32(1));
+  assert(_plus(&t.tag, &t.k) == i32(8), "of a run-time value, beside a field with storage");
+  assert(`${t.tag} ${t.name} ${t.k}` == "7 tagged 1", "in a template string");
+  assert(t.tag_of().* == i32(7), "returned from a method");
+  assert(_plus(&_SEVEN_NINE.n, &_SEVEN_NINE.k) == i32(10), "of a constant, given by its construction");
+  other :: _Counted(n : i32(20), k : i32(1));
+  assert(_plus(&_SEVEN_NINE.n, &other.n) == i32(29), "each constant has its own");
+  assert(_plus(&_HOLDER.inner.n, &_HOLDER.m) == i32(15), "inside another constant");
+  a := _Of(i32(3))(k : i32(0));
+  b := _Of(i32(5))(k : i32(0));
+  assert(_plus(&a.size, &b.size) == i32(8), "of two instances");
+});
+// The object is computed, so it still runs, once.
+test("a compile-time field of a call's result", {
+  assert(_plus(&_makes().tag, &i32(0)) == i32(7), "lent to a call");
+  assert(_made() == i32(1), "lent: once");
+  assert(`${_makes().tag}` == "7", "in a template string");
+  assert(_made() == i32(2), "in a template string: once");
+  x := _makes().tag;
+  assert((x == i32(7)) && (_made() == i32(3)), "by value: once");
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  mut(items) := ArrayList(_Tagged).new();
+  items.push(_Tagged(k : i32(5)));
+  shelf := _Shelf(items : items);
+  p := shelf.tag_at(usize(0));
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  assert(p.* == i32(7), "of an element, returned from a method");
 });

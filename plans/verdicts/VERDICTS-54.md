@@ -9,6 +9,7 @@ Holes, measured:
 - q1, bare-variable blanket, `self : Self` at `T := &Bag`: develop runs. Must stay.
 - q3, `-> Self` at `Self = &Bag`: develop runs, r3k rejects. Must stay.
 - q4, q1's `-> Self`: develop fails in C. Not a regression: fix or file S2, no extra build.
+  Closed 2026-12-31: `Self` there is `T` at every slot (`plans/DECISIONS.tsv`, `REFERENCE_SLOTS.self-of-a-bare-impl`).
 - q2, `v.nl()` / `T.nl(v)` in a generic at `T := &Bag`: develop E0601 / E0914. R3's class: green, or pinned with an issue.
 - The stale `ctx.expected_type` after a throwing trial is its own bug: issue, S3.
 
