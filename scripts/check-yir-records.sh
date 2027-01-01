@@ -52,7 +52,7 @@ awk -v lowered="$LOWERED" '
     if (line ~ /^\/\//) next
     if (line ~ /^(record_lowering|expr_info_set_lowered_to) ::/) next
     hit = (line ~ /(^|[^A-Za-z0-9_])(record_lowering|expr_info_set_lowered_to)\(/)
-    for (w in wrapper) if (fn != w && line ~ ("(^|[^A-Za-z0-9_])" w "\\(")) hit = 1
+    for (w in wrapper) if (fn != w && index(line, w "(") && line ~ ("(^|[^A-Za-z0-9_])" w "\\(")) hit = 1
     if (!hit) next
     key = FILENAME " " fn
     if (!(key in place)) { place[key] = FNR; places++ }
