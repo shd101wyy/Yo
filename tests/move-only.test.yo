@@ -2966,6 +2966,38 @@ test("move-only: a move in a match arm that breaks is moved on some ways out of 
     "moved on some ways out of the loop"
   );
 });
+// A value moved before the loop that an iteration leaves with a new one: the first
+// iteration has nothing to drop at the assignment, the next one has.
+test("move-only: a value moved before a loop and given a new one in it", {
+  mut(g) := _MoFd(n : i32(7));
+  assert(_mo_take(g) == i32(7), "moved before the loop");
+  comptime_expect_error(
+    for(i32(0) .. i32(3), i => {
+      g = _MoFd(n : i);
+    }),
+    "is moved before the loop, and an iteration leaves it with a new value"
+  );
+  comptime_expect_error(
+    while(true, {
+      g = _MoFd(n : i32(1));
+      if(g.n == i32(1), {
+        break;
+      });
+    }),
+    "is moved before the loop, and an iteration leaves it with a new value"
+  );
+  (mut(total) : i32) = i32(0);
+  for(i32(0) .. i32(3), i => {
+    g = _MoFd(n : i);
+    total = (total + _mo_take(g));
+  });
+  assert(total == i32(3), "each iteration moves what it assigned");
+  while(true, {
+    g = _MoFd(n : i32(9));
+    break;
+  });
+  assert(g.n == i32(9), "a loop left at once leaves its value");
+});
 // decision 19's `std/mem`: `replace`, `take` and `swap` move a value out of
 // a place that stays alive, bitwise, so a move-only value is neither copied
 // nor disposed twice.

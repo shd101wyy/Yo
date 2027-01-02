@@ -9,7 +9,7 @@ in=${1:?usage: pack-portable-c.sh <in.c> <out.c.gz>}
 out=${2:?usage: pack-portable-c.sh <in.c> <out.c.gz>}
 {
   echo "// The Yo compiler as C. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception"
-  echo "// Copyright (c) 2023 - 2026 Yiyi Wang. https://github.com/shd101wyy/Yo/blob/develop/LICENSE.md"
+  echo "// Copyright (c) 2023 - 2027 Yiyi Wang. https://github.com/shd101wyy/Yo/blob/develop/LICENSE.md"
   echo "//"
   # A backslash at the end of a line would take the next line into the comment.
   sed -e 's/[\\[:space:]]*$//' -e 's|^|// |' -e 's/ *$//' THIRD-PARTY-NOTICES.txt

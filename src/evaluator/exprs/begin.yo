@@ -50,7 +50,7 @@
 { ExprInfo, new_expr_info, clone_expr_info_for_shared_begin_result, expr_info_table_set, expr_info_table_get, ControlFlowFlags, control_flow_of, has_control_flow, has_any_control_flow, expr_info_capture_type, expr_info_comptime_ref, expr_info_early_return_only_deferred_drop_expressions, expr_info_is_anonymous_function_definition, expr_info_is_compile_time_only_assignment, expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps, expr_info_lowered_to, lookup_lowering, expr_info_set_capture_type, expr_info_set_comptime_ref, expr_info_set_early_return_only_deferred_drop_expressions, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, record_branch_consume, lookup_method_callee_type, expr_info_set_origin, OriginRootPlace, loan_assignments_mark, take_loan_assignments } :: import("../../expr-info.yo");
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, mark_node_preevaluated, record_immediate_old_value_drop, ast_comparable_token_bounds } :: import("../../expr-info.yo");
-{ Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, undone_move_reaches, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, UndoneMove, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
+{ Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, ExitState, variable_exit_states, variable_note_exit_state, undone_move_reaches, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, UndoneMove, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 {
   EvalContext,
   ExpectedTypeCtx,
@@ -367,7 +367,7 @@ _m3_consumed_for_arm :: (fn(args : &ArrayList(AstExpr), i : usize, variable : &V
           Rc(.FnCall(_, _, Rc(bargs), _, _)) => match(
             bargs.get(usize(1)).cloned(),
             .Some(body) => if(_m3_span_contains(&body, &site), {
-              return(_PathMoves(last : .None, undone : consumed.undone.clone()));
+              return(_PathMoves(last : .None, undone : consumed.undone.clone(), exits : consumed.exits.clone()));
             }),
             .None => ()
           ),
@@ -399,9 +399,37 @@ _m3_is_flow_logged_move :: (fn(variable : &Variable, t : &Token) -> bool)({
 });
 /// The moves of one variable that an exit in the walked code is ordered
 /// against: the last one (`consumed_at_token`), and those the flow log undid
-/// for the paths after their arm (`UndoneMove`).
-_PathMoves :: struct(last : Option(Token), undone : ArrayList(UndoneMove));
+/// for the paths after their arm (`UndoneMove`). `exits` is what the evaluation
+/// found at each exit (`ExitState`), for a variable with such a move.
+_PathMoves :: struct(last : Option(Token), undone : ArrayList(UndoneMove), exits : ArrayList(ExitState));
 derive(_PathMoves, Clone);
+_path_moves_of :: (fn(variable : &Variable) -> _PathMoves)(
+  _PathMoves(last : variable.*.*.consumed_at_token(), undone : variable_undone_moves(variable), exits : variable_exit_states(variable))
+);
+/// Whether the evaluation found the variable holding a value at the exit `exit`:
+/// one it was assigned after a move, or one that an enclosing call has yet to take.
+_m3_owned_at_exit :: (fn(moves : &_PathMoves, exit : &AstExpr, ensures(!moves.exits.is_empty() || !r)) -> (r : bool))(
+  moves.exits.iter().any(s => ((s.exit == ast_expr_id(exit)) && s.moved_at.is_none()))
+);
+/// Note, for each variable of the enclosing scopes that a move was undone for,
+/// whether it holds a value at the exit `exit`, which is evaluated now.
+_note_exit_states :: (fn(exit : &AstExpr, env : &Environment, ensures(env.frames_len() == old(env.frames_len()))) -> unit)({
+  (mut(fi) : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    frame := match(env.frame_at(fi), .Some(f) => f, .None => return());
+    (mut(vi) : usize) = usize(0);
+    while(vi < frame.variables_len(), vi = (vi + usize(1)), {
+      v := match(frame.variable_at(vi), .Some(x) => x, .None => break);
+      if(v.*.is_module_level(), {
+        return();
+      });
+      if(v.*.is_owning_the_rc_value() && !variable_undone_moves(&v).is_empty(), {
+        variable_note_exit_state(&v, ast_expr_id(exit));
+      });
+    });
+  });
+});
 /// The moves an exit inside the argument `args(i)` of a plain call is
 /// ordered against. A variable passed by value as an earlier argument
 /// (`g(b, { if(c, { break; }); 0 })`) moves when the call runs, after every
@@ -424,7 +452,12 @@ _m3_consumed_for_call_arg :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), i 
       undone.push(m.*.clone());
     });
   });
-  _PathMoves(last : last, undone : undone)
+  mut(exits) := ArrayList(ExitState).new();
+  for(&consumed.exits, s => {
+    waits := match(&s.moved_at, .Some(ct) => _m3_move_waits(call, args, i, variable, ct, ctx), .None => false);
+    exits.push(if(waits, ExitState(exit : s.exit, moved_at : .None), s.*.clone()));
+  });
+  _PathMoves(last : last, undone : undone, exits : exits)
 });
 /// Whether the call `call` makes the move at `ct`, and so after its argument `args(i)`.
 _m3_move_waits :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), i : usize, variable : &Variable, ct : &Token, ctx : &EvalContext) -> bool)(
@@ -758,12 +791,26 @@ derive(_UnjoinedExit, Clone);
 _exit_extent :: (fn(e : &AstExpr, last : &Token, ensures(r.last.*.character == last.*.*.character)) -> (r : SourceExtent))(
   SourceExtent(first : exit_first_token(e), last : Rc.clone(last.*))
 );
+/// Attach `drop_expr` to the exit `expr`, which leaves at `leaves_at`, if
+/// `variable` holds a value there: the evaluation found one (`_m3_owned_at_exit`),
+/// or no move that was undone reaches the exit and the last move lies ahead of it
+/// (`_attach_if_cleanup_needs_drop`, which orders `cleanup_point`).
+_attach_if_owned_at_exit :: (fn(expr : &AstExpr, leaves_at : &Token, cleanup_point : &Token, variable : &Variable, drop_expr : &AstExpr, init_tok : &Token, consumed : &_PathMoves, ctx : &EvalContext) -> unit)({
+  owned := _m3_owned_at_exit(consumed, expr);
+  // A move the flow log undid, made earlier inside the arm this exit sits in
+  // (`sink(b); break;`, a return's own `sink(b)`), already released the value on
+  // this path, though a later move is what the variable still shows.
+  if(owned || !undone_move_reaches(&consumed.undone, &_exit_extent(expr, leaves_at), true), {
+    _attach_if_cleanup_needs_drop(expr, cleanup_point, variable, drop_expr, init_tok, owned, &consumed.last, ctx);
+  });
+});
 /// If `variable` is still initialized at `cleanup_point` on the `expr`
-/// return path, and its init is at-or-before that point which is strictly
+/// return path, and the evaluation found that it holds a value there (`owned`), or
+/// its init is at-or-before that point which is strictly
 /// before its consumption on that path (`consumed`; `.None` when no move lies
 /// ahead of it on the path, see `_m3_consumed_for_arm`), attach `drop_expr`
 /// to `expr`'s early_return_only_deferred_drop_expressions.
-_attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, variable : &Variable, drop_expr : &AstExpr, init_tok : &Token, consumed : &Option(Token), ctx : &EvalContext) -> unit)({
+_attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, variable : &Variable, drop_expr : &AstExpr, init_tok : &Token, owned : bool, consumed : &Option(Token), ctx : &EvalContext) -> unit)({
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)),
     .None => (),
@@ -780,7 +827,7 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
       // against a body token (AGENTS.md: never compare the two spellings).
       init_ok := (latest.*.is_parameter() || _m3_token_is_at_or_before(init_tok, cleanup_point));
       before_move := match(consumed, .Some(ct) => (_m3_tokens_comparable(cleanup_point, &ct.*) && !variable_moved_before_exit(variable, &ct.*, &_exit_extent(expr, cleanup_point))), .None => true);
-      if(init_ok && before_move, {
+      if(owned || (init_ok && before_move), {
         // The AFA-4c ruling's D3, at this exit: reported by the driver,
         // which holds the exception (`_flush_unjoined_exits`).
         if(type_holds_scoped_handle(&variable_value_type(variable)), {
@@ -947,7 +994,7 @@ _note_exit_nodes :: (fn(e : &AstExpr, out : &mut _ExitNodes, ctx : &EvalContext,
 /// Recursively attach `drop_expr` (for `variable`) to every return in
 /// `expr` where the variable is live-but-not-yet-consumed.
 _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, exits : &_ExitNodes, ctx : &EvalContext) -> unit)(
-  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_returns(expr, variable, drop_expr, &_PathMoves(last : variable.*.*.consumed_at_token(), undone : variable_undone_moves(variable)), exits, ctx), ())
+  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_returns(expr, variable, drop_expr, &_path_moves_of(variable), exits, ctx), ())
 );
 /// `_attach_early_return_only_drop_to_returns`'s walk; `consumed` is the move
 /// an exit in `expr` is ordered against (`_m3_consumed_for_arm`).
@@ -957,8 +1004,8 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
   });
   init_tok := match(variable.*.*.initialized_at_token(), .Some(t) => t, .None => return(()));
   if(ast_expr_is_atom(expr), {
-    if(ast_expr_is_atom_of(expr, BK_RETURN) && !undone_move_reaches(&consumed.undone, &_exit_extent(expr, ast_expr_token(expr)), true), {
-      _attach_if_cleanup_needs_drop(expr, ast_expr_token(expr), variable, drop_expr, &init_tok, &consumed.last, ctx);
+    if(ast_expr_is_atom_of(expr, BK_RETURN), {
+      _attach_if_owned_at_exit(expr, ast_expr_token(expr), ast_expr_token(expr), variable, drop_expr, &init_tok, consumed, ctx);
     });
     return(());
   });
@@ -966,14 +1013,8 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
     expr,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None), {
-        // `consumed_at_token` is the variable's LAST move. A move the flow log
-        // undid — made earlier inside the arm this return sits in, e.g. by the
-        // return's own `sink(b)` — already released the value on this path,
-        // though the tail's later move is what the variable still shows.
-        if(!undone_move_reaches(&consumed.undone, &_exit_extent(expr, &_m3_last_comparable_token_in_expr(expr, ast_expr_token(expr))), true), {
-          ref_tok := match(&consumed.last, .Some(ct) => Rc.clone(ct.*), .None => ast_expr_token(expr));
-          _attach_if_cleanup_needs_drop(expr, _m3_last_comparable_token_in_expr(expr, &ref_tok), variable, drop_expr, &init_tok, &consumed.last, ctx);
-        });
+        ref_tok := match(&consumed.last, .Some(ct) => Rc.clone(ct.*), .None => ast_expr_token(expr));
+        _attach_if_owned_at_exit(expr, _m3_last_comparable_token_in_expr(expr, ast_expr_token(expr)), _m3_last_comparable_token_in_expr(expr, &ref_tok), variable, drop_expr, &init_tok, consumed, ctx);
         // An exit inside the operand (`return(.Ok(try(f(&xs))))`) leaves before
         // this return does, so it owes the drop itself.
         (ri : usize) = usize(0);
@@ -1054,7 +1095,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
 /// skipped `b`'s drop on the `break` path
 /// (issues/fixed/2026-10-23-a-break-or-continue-before-a-later-move-skips-the-drop-of-a-loop-body-local.md).
 _attach_consumed_drop_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, exits : &_ExitNodes, ctx : &EvalContext) -> unit)(
-  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_loop_exits(expr, variable, drop_expr, &_PathMoves(last : variable.*.*.consumed_at_token(), undone : variable_undone_moves(variable)), exits, ctx), ())
+  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_loop_exits(expr, variable, drop_expr, &_path_moves_of(variable), exits, ctx), ())
 );
 /// `_attach_consumed_drop_to_loop_exits`'s walk; `consumed` is the move an
 /// exit in `expr` is ordered against (`_m3_consumed_for_arm`).
@@ -1064,11 +1105,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
   });
   init_tok := match(variable.*.*.initialized_at_token(), .Some(t) => t, .None => return(()));
   if(ast_expr_is_atom_of(expr, BK_BREAK) || ast_expr_is_atom_of(expr, "continue") || ast_expr_is_fn_call_of(expr, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(expr, "continue", Option(usize).None), {
-    // A move the flow log undid for the paths after an arm this exit lies
-    // inside (`sink(b); break;` in an `if`) already released the value here.
-    if(!undone_move_reaches(&consumed.undone, &_exit_extent(expr, ast_expr_token(expr)), true), {
-      _attach_if_cleanup_needs_drop(expr, ast_expr_token(expr), variable, drop_expr, &init_tok, &consumed.last, ctx);
-    });
+    _attach_if_owned_at_exit(expr, ast_expr_token(expr), ast_expr_token(expr), variable, drop_expr, &init_tok, consumed, ctx);
     return(());
   });
   match(
@@ -2560,6 +2597,7 @@ _evaluate_begin_expression_impl :: (
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&expr_to_eval), &out);
           last_expr = expr_to_eval;
         });
+        _note_exit_states(&last_expr, &env);
         done = true;
       },
       // -------------------------------------------------------------------
@@ -2592,6 +2630,7 @@ _evaluate_begin_expression_impl :: (
         out := new_expr_info(&env, Rc.new(TypeValueNode.Unit));
         out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out.set_control_flow(Option(ControlFlowFlags).Some(control_flow_of(.Break)));
+        _note_exit_states(&expr_to_eval, &env);
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&expr_to_eval), &out);
         last_expr = expr_to_eval;
         done = true;
@@ -2626,6 +2665,7 @@ _evaluate_begin_expression_impl :: (
         out := new_expr_info(&env, Rc.new(TypeValueNode.Unit));
         out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out.set_control_flow(Option(ControlFlowFlags).Some(control_flow_of(.Continue)));
+        _note_exit_states(&expr_to_eval, &env);
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&expr_to_eval), &out);
         last_expr = expr_to_eval;
         done = true;
@@ -3612,7 +3652,7 @@ attach_guard_exit_drops :: (fn(guard : &AstExpr, vs : &ArrayList(Variable), env 
   if(exits.returns.is_empty() && exits.loop_exits.is_empty(), {
     return(.Ok(()));
   });
-  none_ahead := _PathMoves(last : .None, undone : ArrayList(UndoneMove).new());
+  none_ahead := _PathMoves(last : .None, undone : ArrayList(UndoneMove).new(), exits : ArrayList(ExitState).new());
   for(vs, v => {
     if(v.*.*.initialized_at_token().is_some() && _variable_can_need_drop_ignoring_consumed(v), {
       // The drop runs at an exit alone: the arm still owns `v` after the guard.
