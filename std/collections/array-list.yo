@@ -896,29 +896,28 @@ impl(
   clear : (fn(self : &mut Self) -> unit)({
     Self._free_elements(self);
     self._length = usize(0);
-  }),
-  /// Overwrite the live `len()` elements with a repeated byte via `memset` —
-  /// the fast way to zero a `bool` / integer list.
-  ///
-  /// Writes over the elements without dropping them, so it is only sound for
-  /// a plain-data `T`: on a refcounted element type it strands every handle
-  /// it overwrites. `fill(value)` is the type-safe form.
+  })
+);
+/// The two bulk writes that take a byte. They are `ArrayList(u8)`'s alone: a
+/// byte pattern is a value of `u8`, but not of a `String`, a reference, a `bool`
+/// or an enum. Another element type is filled with a value, `resize(n, &v)` and
+/// `fill(&v)`.
+impl(
+  ArrayList(u8),
+  /// Overwrite the live `len()` bytes with `byte_val` via `memset`.
   fill_with_byte : (fn(self : &mut Self, byte_val : int) -> unit)(
     match(
       self._ptr,
       .None => (),
       .Some(_ptr) => {
-        unsafe(memset((*void)(_ptr), byte_val, self._length * size_of(T)));
+        // SAFETY: the buffer holds `_length` bytes.
+        unsafe(memset((*void)(_ptr), byte_val, self._length));
       }
     )
   ),
   /// Set the length to exactly `new_len`, `memset`ting any newly exposed
-  /// slots to a repeated byte.
-  ///
-  /// Shrinking does NOT run destructors and growing does not construct
-  /// anything, so — like `fill_with_byte` — this is for a plain-data `T`
-  /// only; `resize(new_len, value)` is the type-safe form. Growing may
-  /// reallocate and can panic on allocation failure.
+  /// bytes to `byte_val`: a buffer to read into, without `resize`'s loop.
+  /// Growing may reallocate and can panic on allocation failure.
   resize_with_byte : (fn(self : &mut Self, new_len : usize, byte_val : int) -> unit)({
     n := self._length;
     cond(
@@ -930,9 +929,9 @@ impl(
         match(
           self._ptr,
           .Some(_ptr) => {
-            start := (*void)(unsafe(_ptr.add(n)));
-            fill_count := ((new_len - n) * size_of(T));
-            unsafe(memset(start, byte_val, fill_count));
+            // SAFETY: the buffer has room for `new_len` bytes, and `n` of them
+            // are in use.
+            unsafe(memset((*void)(_ptr.add(n)), byte_val, new_len - n));
             self._length = new_len;
           },
           .None => __yo_panic("ArrayList.resize_with_byte: no ptr after ensure")
@@ -2199,8 +2198,7 @@ impl(
   /// Resize to exactly `new_len`, dropping the tail when shrinking and
   /// appending clones of `value` when growing. Rust's `resize`.
   ///
-  /// Distinct from `resize_with_byte`, which memsets raw storage and is only
-  /// meaningful for a plain-old-data element type.
+  /// `ArrayList(u8)` has `resize_with_byte` too, the `memset` form.
   resize : (fn(self : &mut Self, new_len : usize, value : &T) -> unit)({
     cond(
       (new_len < self._length) => {

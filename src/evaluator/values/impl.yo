@@ -183,10 +183,10 @@
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_specialized_result, origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance, runtime_constant_error } :: import("../utils.yo");
-{ reads_impl_parameter, is_constant_type, constant_by_instance } :: import("./impl-constant.yo");
+{ reads_impl_parameter, is_constant_type, type_of_constant_over_numbers, constant_by_instance } :: import("./impl-constant.yo");
 { registered_associated_type } :: import("../types/trait-in-env.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
-{ loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
+{ loan_errors_swallowed } :: import("../loans/verdicts.yo");
 { ImplWritten } :: import("../loans/ties.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
@@ -7663,7 +7663,6 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
     dyn(
       Box.new({
         signature_err := with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH);
-        note_signature_rejection(&signature_err);
         signature_err
       })
     )
@@ -7766,7 +7765,6 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
           ),
           E_ORIGIN_MISMATCH
         );
-        note_signature_rejection(&signature_err);
         signature_err
       })
     )
@@ -8663,7 +8661,6 @@ _bound_violation_error :: (fn(tok : &Token, lead : &String, v : &ImplRuleViolati
   // evaluated, rendered at that impl.
   if(v.code.is_none(), dyn(Box.new(v.message.clone())), {
     unmet := with_code_carried(format_error_message(tok, `${lead}${v.message}`), &v.code);
-    note_signature_rejection(&unmet);
     dyn(Box.new(unmet))
   })
 );
@@ -8901,7 +8898,6 @@ _trait_with_rigid_arguments :: (
           ),
           E_ORIGIN_MISMATCH
         );
-        note_signature_rejection(&signature_err);
         signature_err
       })
     )
@@ -8960,7 +8956,6 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
                 ),
                 E_ORIGIN_MISMATCH
               );
-              note_signature_rejection(&signature_err);
               signature_err
             })
           )
@@ -8987,7 +8982,6 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
                 ),
                 E_ORIGIN_MISMATCH
               );
-              note_signature_rejection(&signature_err);
               signature_err
             })
           )
@@ -9717,6 +9711,25 @@ _c2_register_member :: (
     );
   });
 });
+/// Records the evaluated direct member `name` of a generic impl: `value` in the
+/// impl's scope, `pushed` for the instances.
+_c2_keep_direct_member :: (
+  fn(pf : &mut ImplPendingField, st : &mut ImplInFlight, field_at : Tuple(usize, usize), name : &Token, ty : &TypeValue, value : &EvalValue, pushed : &EvalValue, ensures(pf.result_ty.is_some() && pf.result_value.is_some())) -> unit
+)({
+  label := name.*.*.value.*.clone();
+  pf.result_ty = Option(TypeValue).Some(Rc.clone(ty));
+  pf.result_value = Option(EvalValue).Some(Rc.clone(pushed.*));
+  // Bind the bare label so later sibling fields can reference it by
+  // name — alias fields like ComptimeList's `first : car`
+  // (std/prelude.yo) evaluated `car` as an unbound atom and registered
+  // `first` with type unit, making `types.first()` dispatch produce
+  // unit. Same as the per-type main pass binding
+  // each field into the impl env as it goes.
+  _gb := add_variable_to_env(&st.env, label.clone(), ty, Option(EvalValue).Some(Rc.clone(value.*)), true, false, false, false, name);
+  if(st.recv_id != "", {
+    _c2_register_member(&st.*, impl_in_flight_field_phase_a_at(field_at.0, field_at.1), &label, ty, pushed, String.from(""));
+  });
+});
 /// Evaluate ONE direct colon-pair member of a generic (Case 2) impl. Stores the
 /// (type, value) the field loop pushes into the GenericImplEntry arrays in
 /// source order, binds the bare label in the impl env, registers the member
@@ -9733,6 +9746,16 @@ _c2_eval_direct_field :: (
   mval_expr := match(mf_colon_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
   mname_tok := ast_expr_token(&mname_expr);
   mname := mname_tok.*.value.*.clone();
+  // The impl's `N : usize` stands for a number, and is held as a type variable.
+  match(
+    try(type_of_constant_over_numbers(&mval_expr, &st.forall_names, &st.env, ctx)),
+    .Some(constant_ty) => {
+      constant := try(constant_by_instance(&mval_expr, &constant_ty, &st.env, ctx));
+      _c2_keep_direct_member(pf, st, field_at, &mname_tok, &constant_ty, &constant, &constant);
+      return(.Ok(()));
+    },
+    .None => ()
+  );
   saved3 := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
   eval_mval := try(evaluate_expression_raw(&mval_expr, &st.env, ctx));
   ctx.expected_type = saved3;
@@ -9743,34 +9766,11 @@ _c2_eval_direct_field :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&mfi);
-      // The impl's `N : usize` stands for a number, and is held as a type variable.
-      m_ty := match(mfi.value(), .Some(Rc(.TypeVal(Rc(.SomeT({ id }))))) => resolve_some_binder_kind(&id), _ => Option(TypeValue).None).unwrap_or(mfi.ty());
       // A constant over the impl's parameters is evaluated for each instance.
-      over_parameters := (is_constant_type(&m_ty) && reads_impl_parameter(&mval_expr, &st.forall_names, &st.env));
-      mval := if(over_parameters, try(constant_by_instance(&mval_expr, &m_ty, &st.env, ctx)), try(_compile_time_member(&mfi.value(), &mname, &mfi.ty(), &mval_expr)));
+      over_parameters := (is_constant_type(&mfi.ty()) && reads_impl_parameter(&mval_expr, &st.forall_names, &st.env));
+      mval := if(over_parameters, try(constant_by_instance(&mval_expr, &mfi.ty(), &st.env, ctx)), try(_compile_time_member(&mfi.value(), &mname, &mfi.ty(), &mval_expr)));
       m_to_push := if(over_parameters || _method_ty_skip_stamp(&mfi.ty()), Rc.clone(mval), _stamp_impl_forall_on_method(&mval, &st.forall_names));
-      pf.result_ty = Option(TypeValue).Some(Rc.clone(m_ty));
-      pf.result_value = Option(EvalValue).Some(Rc.clone(m_to_push));
-      // Bind the bare label so later sibling fields can reference it by
-      // name — alias fields like ComptimeList's `first : car`
-      // (std/prelude.yo) evaluated `car` as an unbound atom and registered
-      // `first` with type unit, making `types.first()` dispatch produce
-      // unit. Same as the per-type main pass binding
-      // each field into the impl env as it goes.
-      _gb := add_variable_to_env(
-        &st.env,
-        mname.clone(),
-        &mfi.ty(),
-        Option(EvalValue).Some(mval),
-        true,
-        false,
-        false,
-        false,
-        &mname_tok
-      );
-      if(st.recv_id != "", {
-        _c2_register_member(&st.*, impl_in_flight_field_phase_a_at(field_at.0, field_at.1), &mname, &m_ty, &m_to_push, String.from(""));
-      });
+      _c2_keep_direct_member(pf, st, field_at, &mname_tok, &mfi.ty(), &mval, &m_to_push);
     }
   );
   .Ok(())

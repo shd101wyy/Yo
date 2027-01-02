@@ -23,8 +23,8 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure } :: import("./relate.yo");
-{ impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of, impl_stores } :: import("./ties.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure, can_be_filled } :: import("./relate.yo");
+{ impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of, impl_stores, gives_a_named_origin, takes_a_named_origin } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
@@ -481,7 +481,66 @@ _erase :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId
   behind := if(is_dyn(&whole), whole, step_base(&try(_part_value(d, into, TypeStep.Pointee, stmt)).view.ty));
   traits := match(&behind, Rc(.DynT({ required_trait_types })) => required_trait_types.*.*.items.clone(), _ => return(.Ok(())));
   held := try(_part_value(d, operand, TypeStep.Pointee, stmt));
-  _met_by(d, &held, &traits, true, stmt)
+  try(_met_by(d, &held, &traits, true, stmt));
+  if(!match(&step_base(&into.view.ty), Rc(.Reference(..)) => true, _ => false) || is_dyn(&step_base(&held.view.ty)), {
+    return(.Ok(()));
+  });
+  // What the value holds is held by the reference to the `Dyn`, where that can say it.
+  is_mut := match(&step_base(&into.view.ty), Rc(.Reference(_, mutable, _)) => mutable.*, _ => false);
+  filled := match(can_be_filled(&mut d.walk, &held.view), .Ok(f) => f, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  said := (!filled.iter().any(x => x.*) && try(_says_what_it_hides(d, &held, &traits, is_mut, stmt)));
+  mut(ends) := _Vars.new();
+  ends.push(STATIC_VAR);
+  (k : usize) = usize(0);
+  while((k < held.at.len()) && (k < filled.len()), k = (k + usize(1)), {
+    if(said, _pair_all(d, &held.at(k), &into.at(usize(0)), false, stmt), _pair_all(d, &held.at(k), &ends, filled(k), stmt));
+  });
+  .Ok(())
+});
+/// `into = downcast(operand, V)`: what the one position of the `Dyn` holds may be at any of
+/// `V`, for the test of the type id reads no origin, but where the definition of a type in
+/// `V` says `static`. What is stored through a `&mut V` comes to be in the value behind the
+/// `Dyn`, and nothing says so where the `Dyn` was made (`_erase`): it has to be `static`, and
+/// so has what is read there. `held` is what a `Dyn` that is lent right there holds, without
+/// its loan for the downcast.
+_downcast :: (fn(d : &mut _Derive, operand : &_Value, held : &Option(_Vars), into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  is_mut := match(&step_base(&into.view.ty), Rc(.Reference(_, mutable, _)) => mutable.*, _ => return(_carry(d, operand, into, stmt)));
+  table := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  hidden := match(held, .Some(all) => all.clone(), .None => _all_of(operand, usize(0)));
+  mut(ends) := _Vars.new();
+  ends.push(STATIC_VAR);
+  _pair_all(d, &operand.at(usize(0)), &into.at(usize(0)), false, stmt);
+  (k : usize) = usize(1);
+  while((k < into.at.len()) && (k < table.positions.len()), k = (k + usize(1)), {
+    if((table.positions(k).kind != PositionKind.Held) || !is_static_origin(&table.positions(k).origin), {
+      _pair_all(d, &hidden, &into.at(k), false, stmt);
+      // Also what is stored there later.
+      if(is_mut, _pair_all(d, &into.at(k), &ends, true, stmt));
+    });
+  });
+  .Ok(())
+});
+/// Whether the one origin of a `&Dyn(Tr)`, or a `&mut` one, can stand for all that the value
+/// `held` behind it holds (LOAN_FACTS_PASS §6.3a). It is a flow at one statement, so nothing may come to be
+/// in the value later: not in a cell of it, which `can_be_filled` says, and not from one
+/// of its parts into another by a member that takes `&mut Self`, nor from an argument that a
+/// closure keeps. And no member may hand out what the `Dyn` itself says
+/// an origin of.
+_says_what_it_hides :: (
+  fn(d : &mut _Derive, held : &_Value, traits : &ArrayList(TypeValue), is_mut : bool, stmt : StmtId, ensures(match(&r, .Ok(yes) => (!yes.* || !is_mut || (held.at.len() <= usize(1))), .Err(_) => true))) -> (r : Result(bool, DeriveError))
+)({
+  if(is_mut && (held.at.len() > usize(1)), {
+    return(.Ok(false));
+  });
+  (t : usize) = usize(0);
+  while(t < traits.len(), t = (t + usize(1)), {
+    spells := match(gives_a_named_origin(&mut d.walk, &traits(t)), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+    keeps := (is_mut && match(takes_a_named_origin(&mut d.walk, &traits(t)), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(stmt, .Shape(e))))));
+    if(spells || keeps, {
+      return(.Ok(false));
+    });
+  });
+  .Ok(true)
 });
 /// What `from` holds may be at every position of `into`: a value that comes out
 /// of a future or of a generator's frame, whose type says one position for all.
@@ -741,8 +800,9 @@ _transparent :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : 
 });
 /// A cast of a number, or to or from a raw pointer, carries no origin, and
 /// neither does C's conversion of an extern type, which has no position; the ones
-/// that change what a reference points to are related by `relate`'s rules.
-_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
+/// that change what a reference points to are related by `relate`'s rules. `held` is what
+/// `_held_by_lent_dyn` says of the operand of a downcast.
+_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, held : &Option(_Vars), into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
   match(
     kind,
     .IntToInt => .Ok(()),
@@ -758,7 +818,7 @@ _cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Valu
     .Unsize => _carry(d, operand, into, stmt),
     .DynErase => _erase(d, operand, into, stmt),
     .DynUpcast => _carry(d, operand, into, stmt),
-    .DynDowncast => _carry(d, operand, into, stmt),
+    .DynDowncast => _downcast(d, operand, held, into, stmt),
     .Transparent => _transparent(d, operand, into, stmt)
   )
 );
@@ -1900,6 +1960,39 @@ _function_held :: (fn(body : &Body, target : Operand, ensures(match(&f, .Some(id
   });
   .None
 });
+/// The place whose reference is all that `target`, a temporary, is filled with: the
+/// receiver of a call that is written on a value. `.None` for any other operand.
+_lent_place :: (fn(body : &Body, target : Operand, ensures(match(&from, .Some(p) => (usize(p.*) < body.places.len()), .None => true))) -> (from : Option(PlaceId)))({
+  place := match(target, .Copy(p) => p, .Move(p) => p, _ => return(.None));
+  l := body.places(usize(place)).local;
+  if((body.places(usize(place)).step_count > u32(0)) || (body.locals(usize(l)).kind != LocalKind.Temp), {
+    return(.None);
+  });
+  (mut(found) : Option(PlaceId)) = .None;
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    (lent : Option(PlaceId)) = match(&body.stmts(s), .Assign(.Some(into), .Ref(_, from, _)) => if(_is_in(body, into.*, l) && (usize(from.*) < body.places.len()), Option(PlaceId).Some(from.*), .None), _ => .None);
+    if(lent.is_some(), {
+      if(found.is_some(), {
+        return(.None);
+      });
+      found = lent;
+    }, {
+      match(_put_by(body, &body.stmts(s), l), .Nothing => (), _ => return(.None));
+    });
+  });
+  found
+});
+/// What a `Dyn` that the call lends right there holds, where `target` is the receiver. The
+/// value behind an owned one, `Box(Dyn(Tr))`, is `static` (§6.3a), and the loan of the box
+/// for the call is not a part of it.
+_held_by_lent_dyn :: (
+  fn(d : &mut _Derive, body : &Body, target : Operand, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(Option(_Vars), DeriveError)
+)({
+  from := match(_lent_place(body, target), .Some(p) => p, .None => return(.Ok(.None)));
+  { value } := try(_place(d, body, from, stmt));
+  .Ok(match(step_base(&value.view.ty), Rc(.DynT({ required_trait_types : _ })) => .Some(_all_of(&value, usize(0))), _ => .None))
+});
 /// What the closure `recv` holds, which the result of its call holds too. A call
 /// does not lend the closure to its result, `Fn` or `FnMut`: the literal of a
 /// closure whose result would point into its own record is refused (E0912, and
@@ -1910,7 +2003,12 @@ _closure_receiver :: (fn(recv : &Option(_Value), keeps : _Vars, ensures(recv.is_
     recv,
     .Some(v) => match(
       step_base(&v.view.ty),
-      Rc(.Reference(..)) => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(1)), keeps : keeps),
+      // What a lent `Dyn` hides is in the position of the reference (`_erase`).
+      Rc(.Reference(to, _, _)) => _Receiver(
+        loan : _Vars.new(),
+        holds : _all_of(v, if(match(step_base(&to), Rc(.DynT({ required_trait_types : _ })) => true, _ => false), usize(0), usize(1))),
+        keeps : keeps
+      ),
       _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)), keeps : keeps)
     ),
     .None => _no_receiver()
@@ -1988,7 +2086,16 @@ _call :: (
         _closure_member(body.members.index(usize(member.*))),
         .Some(slot) => {
           keeps := try(_kept_by(d, &_first(&operands), stmt));
-          return(_signature_call(d, body, &slot, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _closure_receiver(&_first(&operands), keeps), &_rest(&operands), into, stmt));
+          mut(recv) := _closure_receiver(&_first(&operands), keeps);
+          (held : Option(_Vars)) = match(list.get(usize(0)).cloned(), .Some(target) => try(_held_by_lent_dyn(d, body, target, stmt)), .None => .None);
+          match(
+            held,
+            .Some(h) => {
+              recv.holds = h;
+            },
+            .None => ()
+          );
+          return(_signature_call(d, body, &slot, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), recv, &_rest(&operands), into, stmt));
         },
         .None => ()
       );
@@ -2047,7 +2154,14 @@ _assign :: (fn(d : &mut _Derive, body : &Body, dest : Option(PlaceId), rv : &Rva
     .Aggregate(kind, ty, operands) => _aggregate(d, body, kind.*, ty, operands.*, &to, stmt),
     .Cast(kind, operand, _) => {
       v := try(_operand(d, body, operand.*, stmt));
-      match(&v, .Some(from) => _cast(d, kind.*, from, &to, stmt), .None => .Ok(()))
+      match(
+        &v,
+        .Some(from) => {
+          held := if(kind.* == CastKind.DynDowncast, try(_held_by_lent_dyn(d, body, operand.*, stmt)), Option(_Vars).None);
+          _cast(d, kind.*, from, &held, &to, stmt)
+        },
+        .None => .Ok(())
+      )
     },
     // A raw pointer, a number: no position.
     .AddrOf(_) => .Ok(()),
@@ -2224,16 +2338,18 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
 /// trait (`own_ties`; with none a call ties nothing), `literals` what the
 /// bodies of the literals in this one ask of them (`literal_stores`), and
 /// `std_path` is where std is, whose containers' destructors read nothing. With
-/// `judged_per_call` the body is a definition's whose calls are judged by themselves
+/// `hidden_by_call` the body is a definition's whose calls are judged by themselves
 /// (`TypeWalk`).
-Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (judged_per_call : bool) ?= false);
+Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (hidden_by_call : Option(ArrayList(String))) ?= .None);
 /// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
   mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated, given.over_variables), impls : given.impls, facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone(), shared : ArrayList(Equality).new(), handed : ArrayList(Flow).new(), writes : ArrayList(Flow).new(), writing : false);
-  d.walk.judged_per_call = given.judged_per_call;
+  d.walk.hidden_by_call = given.hidden_by_call.clone().unwrap_or(ArrayList(String).new());
   derived := _derive_all(&mut d, body, given);
+  // They are this body's alone.
+  d.walk.hidden_by_call = ArrayList(String).new();
   { walk, facts } := d;
   // What the body's types taught the walk serves the next body.
   type_walk_give(walk);

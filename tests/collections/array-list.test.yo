@@ -1681,8 +1681,9 @@ test("reserve on an empty zero-sized-element list takes the anchor and drops it 
     assert(xs.len() == usize(1), "len");
   };
   mut(ys) := ArrayList(unit).new();
-  ys.resize_with_byte(usize(3), int(0));
-  assert(ys.len() == usize(3), "resize_with_byte goes through the same arm");
+  nothing := ();
+  ys.resize(usize(3), &nothing);
+  assert(ys.len() == usize(3), "resize goes through the same arm");
 });
 test("A zero-sized element list in an explicit allocator", {
   counts := _counts();
@@ -2262,4 +2263,38 @@ test("ArrayList has a Debug text", {
   nested.push(_al_list(i32(1), i32(2), i32(3)));
   nested.push(ArrayList(i32).new());
   assert(nested.debug_string() == "[[1, 2, 3], []]", "nested");
+});
+// `fill_with_byte` and `resize_with_byte` took every element type, and made
+// values out of bytes: a `String`, a reference or a `Box` of `0x4141414141414141`,
+// dereferenced by safe code
+// (issues/fixed/2027-01-02-arraylist-resize-with-byte-and-fill-with-byte-make-values-of-any-type-out-of-bytes.md).
+test("fill_with_byte and resize_with_byte are ArrayList(u8)'s alone", {
+  mut(bytes) := ArrayList(u8).new();
+  bytes.fill_with_byte(int(7));
+  assert(bytes.len() == usize(0), "filling an empty list does nothing");
+  bytes.resize_with_byte(usize(3), int(65));
+  assert((bytes.len() == usize(3)) && (bytes(usize(2)) == u8(65)), "new bytes get the value");
+  bytes.resize_with_byte(usize(5), int(66));
+  assert((bytes(usize(2)) == u8(65)) && (bytes(usize(3)) == u8(66)), "the old bytes stay");
+  bytes.fill_with_byte(int(67));
+  assert((bytes(usize(0)) == u8(67)) && (bytes(usize(4)) == u8(67)), "every byte");
+  bytes.resize_with_byte(usize(1), int(0));
+  assert((bytes.len() == usize(1)) && (bytes(usize(0)) == u8(67)), "shrinking keeps the front");
+  comptime_expect_error({
+    mut(l) := ArrayList(String).new();
+    l.resize_with_byte(usize(2), int(65));
+  }, "resize_with_byte");
+  comptime_expect_error({
+    mut(l) := ArrayList(&i32).new();
+    l.resize_with_byte(usize(2), int(65));
+  }, "resize_with_byte");
+  comptime_expect_error({
+    mut(l) := ArrayList(Box(i32)).new();
+    l.push(Box.new(i32(1)));
+    l.fill_with_byte(int(65));
+  }, "fill_with_byte");
+  comptime_expect_error({
+    mut(l) := ArrayList(bool).new();
+    l.resize_with_byte(usize(2), int(65));
+  }, "resize_with_byte");
 });

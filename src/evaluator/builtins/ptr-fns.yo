@@ -8,7 +8,7 @@
 { is_array_type, is_struct_type, is_tuple_type, is_union_type, is_reference_struct_type } :: import("../../types/guards.yo");
 { fn_param_is_ptr_borrow, type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ E_INCOMPATIBLE_TYPES, E_ADDR_OF_BORROW_PARAM, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
+{ E_INCOMPATIBLE_TYPES, E_ADDR_OF_BORROW_PARAM } :: import("../../diagnostics.yo");
 {
   new_expr_info,
   expr_info_table_set,
@@ -37,11 +37,10 @@
   ValueCell,
   value_cell_new
 } :: import("../../value.yo");
-{ TypeValue, t_refine_inner, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, t_refine_inner, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, t_slot_origin_names, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
-{ raise_rejection } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, reject_write_through_shared_reference_field, reject_write_through_rc, is_reference_deref_site, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root, reject_write_through_shared_reference_field, is_reference_deref_site, reject_write_through_rc } :: import("../utils.yo");
 { _field_own_type } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error, in_unsafe_region } :: import("../memory-safety.yo");
@@ -83,11 +82,6 @@ _aggregate_type_of :: (fn(place : &AstExpr, ctx : &EvalContext) -> Option(TypeVa
     Rc(.Atom(..)) => .None
   )
 );
-/// A projection result's root error: the message and its code (E0912 for a
-/// place whose storage ends with the call, E0923 for a parameter outside the
-/// spelled result origin; `.None` for a mode mismatch, which has no code).
-_ProjRootError :: struct(msg : String, code : Option(&(str, static)));
-_proj_err :: (fn(msg : String, code : Option(&(str, static))) -> Option(_ProjRootError))(Option(_ProjRootError).Some(_ProjRootError(msg : msg, code : code)));
 /// The enclosing function's type, when the evaluation is inside a function
 /// body (a projection's result is checked against it).
 _enclosing_fn_type :: (fn(ctx : &EvalContext) -> Option(TypeValue))(
@@ -97,79 +91,13 @@ _enclosing_fn_type :: (fn(ctx : &EvalContext) -> Option(TypeValue))(
     .None => Option(TypeValue).None
   )
 );
-/// The return rule against a SPELLED result origin (decision 43 step 2, N1c;
-/// plans/backlog/REFERENCES_AND_ORIGINS.md O3): the borrow parameter `name`
-/// a projection's place is reached from must be one the result's origin
-/// names — its own place (`-> &(T, xs)`), or an origin parameter its slot
-/// carries (`xs : &(T, p)` under `-> &(T, p)`). An elided result origin is
-/// the union of every reference parameter (O2), which any root satisfies.
-_spelled_origin_error :: (fn(name : &String, ctx : &EvalContext) -> Option(_ProjRootError))({
-  ft := match(_enclosing_fn_type(ctx), .Some(t) => t, .None => return(Option(_ProjRootError).None));
-  names := match(fn_result_origin_names(&ft), .Some(n) => n, .None => return(Option(_ProjRootError).None));
-  labels := match(&ft, Rc(.Func({ meta : so_m })) => Rc.clone(so_m.*.*.param_labels), _ => return(Option(_ProjRootError).None));
-  (mut(i) : usize) = usize(0);
-  while(i < labels.len(), {
-    if(match(labels.get_cloned(i), .Some(l) => (l == name.*), .None => false), {
-      if(fn_param_in_result_origin(&ft, i, &names), {
-        return(Option(_ProjRootError).None);
-      });
-      origin_text := if(names.len() == usize(1), match(names.get(usize(0)), .Some(n) => n, .None => String.new()), `(${_join_names(&names)})`);
-      return(
-        _proj_err(
-          `This projection's result is declared \`&(T, ${origin_text})\`, and this place is reached from \`${name}\`, which that origin does not name: a result points only into the places its origin lists.`,
-          Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
-        )
-      );
-    });
-    i = (i + usize(1));
-  });
-  Option(_ProjRootError).None
-});
-/// A reference field's referent (N1e-2: `v.r` with `r : &(T, p)`) lives in
-/// the places the field's origin names, whatever holder it is read from: a
-/// projection's spelled result origin must list each of them. `.None` when
-/// the field's origin is elided, which names no places (the holder
-/// parameter's rule decides then); `.Some(.None)` when the result lists them
-/// or spells none.
-_field_origin_error :: (fn(field_ty : &TypeValue, ctx : &EvalContext) -> Option(Option(_ProjRootError)))({
-  fo := match(t_slot_origin_names(field_ty), .Some(n) => n, .None => return(Option(Option(_ProjRootError)).None));
-  ft := match(_enclosing_fn_type(ctx), .Some(t) => t, .None => return(Option(Option(_ProjRootError)).Some(Option(_ProjRootError).None)));
-  names := match(fn_result_origin_names(&ft), .Some(n) => n, .None => return(Option(Option(_ProjRootError)).Some(Option(_ProjRootError).None)));
-  (i : usize) = usize(0);
-  while(i < fo.len(), {
-    fo_n := match(fo.get(i), .Some(n) => n, .None => String.new());
-    if(!origin_names_contain(&names, &fo_n), {
-      origin_text := if(names.len() == usize(1), match(names.get(usize(0)), .Some(n) => n, .None => String.new()), `(${_join_names(&names)})`);
-      return(
-        Option(Option(_ProjRootError)).Some(
-          _proj_err(
-            `This projection's result is declared \`&(T, ${origin_text})\`, and this place is what a reference field refers to, in the places of origin \`${fo_n}\`, which that origin does not name: a result points only into the places its origin lists.`,
-            Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
-          )
-        )
-      );
-    });
-    i = (i + usize(1));
-  });
-  Option(Option(_ProjRootError)).Some(Option(_ProjRootError).None)
-});
-/// A local reference binding that borrows no place of this frame, under a
-/// SPELLED result origin: its type's origin names where it points (the
-/// `&mut` field of a destructured by-value holder, `{ _map, _key } := self`
-/// with `_map : &mut(HashMap(K, V), p)`; Rust's `let Self { map, key } =
-/// self`), so it is judged as `self._map.*` is (`_field_origin_error`): the
-/// result's origin must list the names. `.None` when the binding's type is no
-/// reference spelling an origin or the result's origin is elided (the caller
-/// keeps its E0912); `.Some(.None)` when the result lists them.
-_spelled_reference_binding_error :: (fn(v : &Variable, ctx : &EvalContext) -> Option(Option(_ProjRootError)))({
-  if(!match(_enclosing_fn_type(ctx), .Some(sr_ft) => fn_result_origin_names(&sr_ft).is_some(), .None => false), {
-    return(Option(Option(_ProjRootError)).None);
-  });
-  sr_ty := variable_slot_type(v);
-  if(!match(&sr_ty, Rc(.Reference(..)) => true, _ => false), {
-    return(Option(Option(_ProjRootError)).None);
-  });
-  _field_origin_error(&sr_ty, ctx)
+/// Whether the local reference binding `v`, which borrows no place of this
+/// frame, points where its type's origin names, under a SPELLED result origin:
+/// the `&mut` field of a destructured by-value holder (`{ _map, _key } := self`
+/// with `_map : &mut(HashMap(K, V), p)`).
+_binding_spells_origin :: (fn(v : &Variable, ctx : &EvalContext) -> bool)({
+  slot := variable_slot_type(v);
+  match(_enclosing_fn_type(ctx), .Some(ft) => fn_result_origin_names(&ft).is_some(), .None => false) && match(&slot, Rc(.Reference(..)) => true, _ => false) && t_slot_origin_names(&slot).is_some()
 });
 /// The enclosing body's parameter names as written: a closure's own (its
 /// body context's `FuncValData.params`), which may differ from its expected
@@ -235,112 +163,88 @@ _place_root_is_closure_capture :: (fn(name : &String, v : &Variable, env : &Envi
     .None => false
   )
 );
-_join_names :: (fn(names : &SharedList(String)) -> String)({
-  mut(out) := String.new();
-  (mut(i) : usize) = usize(0);
-  while(i < names.len(), {
-    if(i > usize(0), {
-      out.push_str(", ");
-    });
-    match(names.get(i), .Some(n) => out.push_str(n.as_str()), .None => ());
-    i = (i + usize(1));
-  });
-  out
-});
-/// `_projection_root_error` of the place the binding `name` names.
-_projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))(
+_shared_borrow_error :: (fn(name : &String, ensures(!text.is_empty())) -> (text : String))(
+  `A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name.*}\` is a shared borrow (\`&T\`).`
+);
+/// `_projection_mode_error` of the place the binding `name` names.
+_projection_name_mode_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))(
   match(
     find_variable_in_env(env, name.clone()),
     .Some(v) => cond(
-      // A closure's result origin is per-call (O2): its own reference
-      // parameters, never a capture, which outlives the call.
-      _place_root_is_closure_capture(name, &v, env, ctx) => _proj_err(
-        `A closure's reference result is reached from one of its own \`&\`/\`&mut\` parameters (its origin is per-call), and \`${name}\` is a binding of the enclosing function, which the closure captures.`,
-        Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
-      ),
+      // A closure's capture is a place that its own result cannot name: the
+      // loan-facts pass says so.
+      _place_root_is_closure_capture(name, &v, env, ctx) => Option(String).None,
       // The run-time `ensures` check's binding of this projection's result
       // (`_bind_contract_exit_reference`): its value is the result spine,
       // each of whose places this rule judged where it was written.
-      (!v.*.is_parameter() && (is_contract_exit_name(&v.*.token) && variable_is_reference_binding(&v))) => Option(_ProjRootError).None,
+      (!v.*.is_parameter() && (is_contract_exit_name(&v.*.token) && variable_is_reference_binding(&v))) => Option(String).None,
       // A `match` binding of a reference payload (decision 43 step 3):
       // the place is wherever the scrutinee's reference points.
-      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && ref_payload_source(v.*.id()).is_some())) => _ref_payload_root_error(name, &v, is_mut, env, ctx),
+      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && ref_payload_source(v.*.id()).is_some())) => _ref_payload_mode_error(name, &v, is_mut, env, ctx),
       // A binding of a borrowed `match` (VERDICTS-13 §14): a place inside
-      // the scrutinee's place, so it is rooted where that place is.
-      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (v.*.is_borrow_match_binding() && borrow_match_source(v.*.id()).is_some()))) => _borrow_match_root_error(name, &v, is_mut, env, ctx),
-      // A local borrow (`r := &b.v`): its place is the one it freezes, so
-      // that place must be rooted at this projection's own borrow
-      // parameters (`return(r)`, `&r.*`).
-      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && local_borrow_info_of_variable(&v).is_some())) => _local_borrow_root_error(name, &v, is_mut, env, ctx),
-      // A reference binding that borrows no place of this frame (no local
-      // borrow tracks it) and whose type spells its origin: the field of a
-      // destructured by-value holder (`{ _map, _key } := self`), judged as
-      // that field is (`_spelled_reference_binding_error`).
-      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (!v.*.is_module_level() && _spelled_reference_binding_error(&v, ctx).is_some()))) => match(
-        _spelled_reference_binding_error(&v, ctx),
-        .Some(sr_err) => sr_err,
-        .None => Option(_ProjRootError).None
+      // the scrutinee's place, so it is rooted where that place is. It is a
+      // shared borrow, so a `&mut` result cannot yield it.
+      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (v.*.is_borrow_match_binding() && borrow_match_source(v.*.id()).is_some()))) => if(
+        is_mut,
+        Option(String).Some(_shared_borrow_error(name)),
+        match(borrow_match_source(v.*.id()), .Some(scr) => _projection_mode_error(&ast_expr_strip_borrow_marker(&scr), false, env, ctx), .None => Option(String).None)
       ),
-      (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
-        `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call.`,
-        if(v.*.is_module_level(), Option(&(str, static)).None, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
+      // A local borrow (`r := &b.v`): its place is the one it freezes
+      // (`return(r)`, `&r.*`).
+      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && local_borrow_info_of_variable(&v).is_some())) => _local_borrow_mode_error(name, &v, is_mut, env, ctx),
+      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (!v.*.is_module_level() && _binding_spells_origin(&v, ctx)))) => Option(String).None,
+      (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => if(
+        v.*.is_module_level(),
+        Option(String).Some(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name.*}\` is a module-level binding: its storage ends with the call.`),
+        Option(String).None
       ),
-      (is_mut && (!v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
-        `A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name}\` is a shared borrow (\`&T\`).`,
-        Option(&(str, static)).None
-      ),
-      true => _spelled_origin_error(name, ctx)
+      (is_mut && (!v.*.is_ref() || v.*.is_imm_borrow())) => Option(String).Some(_shared_borrow_error(name)),
+      true => Option(String).None
     ),
     // A coroutine body's `yield` at a reference resume type: the next
     // argument's place, lent for one resume (COROUTINES C2, C16).
-    .None => if(is_yield_origin_root(name), _proj_err(String.from("This value carries the resume argument's origin and cannot be returned: the consumer's borrow ends when `resume` returns."), Option(&(str, static)).Some(E_ORIGIN_MISMATCH)), _proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters; \`${name}\` is not one.`, Option(&(str, static)).None))
+    .None => if(is_yield_origin_root(name), Option(String).None, Option(String).Some(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters; \`${name.*}\` is not one.`))
   )
 );
-/// The root rule for `e.*`, `e` a reference that is no owning handle. An
-/// element of a collection (`xs(i).*`) points into the places that the
+/// `_projection_mode_error` of `e.*`, `e` a reference that is no owning handle.
+/// An element of a collection (`xs(i).*`) points into the places that the
 /// collection holds, each judged by its name. `.None` for any other `e`: a raw
 /// pointer's place is wherever it points.
-_element_referent_root_error :: (
+_element_referent_mode_error :: (
   fn(
     e : &AstExpr,
     env : &Environment,
     ctx : &EvalContext,
     // A name is no element.
     ensures(r.is_none() || !ast_expr_is_atom(e))
-  ) -> (r : Option(_ProjRootError))
+  ) -> (r : Option(String))
 )({
   is_element := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => expr_info_index_trait_ptr_type(&ei).is_some(), .None => false);
   if(ast_expr_is_atom(e) || !is_element, {
-    return(Option(_ProjRootError).None);
+    return(Option(String).None);
   });
   roots := origin_of(e, env, ctx);
   (i : usize) = usize(0);
   while(i < roots.len(), i = (i + usize(1)), {
-    match(
-      _projection_root_name_error(&roots(i).place.root_name, false, env, ctx),
-      .Some(err) => return(Option(_ProjRootError).Some(err)),
-      .None => ()
-    );
+    match(_projection_name_mode_error(&roots(i).place.root_name, false, env, ctx), .Some(why) => return(Option(String).Some(why)), .None => ());
   });
-  Option(_ProjRootError).None
+  Option(String).None
 });
-/// The root rule through the reference stored at `base`, itself a place behind
-/// a reference (`&mut x.*.*` through `x : &mut &mut(T, q)`). A reborrow
-/// through a `&mut` reference lives no longer than the borrow `base` is
-/// reached through, so `base`'s own root is judged and `q` alone does not
-/// admit it. A shared reference is `Copy`: its own origin admits the result,
-/// or, as that origin outlives the borrow around it, `base`'s root does.
-_reborrow_root_error :: (
+/// `_projection_mode_error` through the reference stored at `base`, itself a
+/// place behind a reference (`&mut x.*.*` through `x : &mut &mut(T, q)`). A
+/// shared reference that spells its own origin points there, whatever `base`
+/// is reached through.
+_reborrow_mode_error :: (
   fn(
     base : &AstExpr,
     is_mut : bool,
     env : &Environment,
     ctx : &EvalContext,
     // An error says what it is.
-    ensures(match(&r, .Some(e) => (e.msg.len() > usize(0)), .None => true))
-  ) -> (r : Option(_ProjRootError))
+    ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))
+  ) -> (r : Option(String))
 )({
-  outer := _projection_root_error(base, is_mut, env, ctx);
+  outer := _projection_mode_error(base, is_mut, env, ctx);
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(base)),
     .Some(bi) => {
@@ -357,33 +261,34 @@ _reborrow_root_error :: (
           ),
           ref_ty
         );
-        match(_field_origin_error(&at_place, ctx), .Some(own) => return(own), .None => ());
+        if(t_slot_origin_names(&at_place).is_some(), {
+          return(Option(String).None);
+        });
       });
     },
     .None => ()
   );
   outer
 });
-/// Decision 24's root rule (the first cut of `REFERENCES_AND_ORIGINS.md` O3's return rule; R3 before 2026-10-20): the
-/// place a projection yields is reached from one of its own borrow
-/// parameters, through field steps, element accesses, an owning handle's
-/// `.*` (a field step: `&h.*.s` is rooted at `h`) and derefs through a
-/// reference or a raw pointer (`p.*`, which only `unsafe(...)`
-/// can write; the place is wherever it points). A `&mut place`
-/// result needs a `&mut` parameter. A place whose storage ends with the call
-/// (a local, a by-value parameter, a temporary) is E0912; a root outside a
-/// spelled result origin is E0923. Returns the error, or `.None`.
-_projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))({
+/// What a projection may yield as far as its mode goes (decision 24): a
+/// `&mut place` result is reached from a `&mut` parameter, through field steps,
+/// element accesses, an owning handle's `.*` (a field step: `&h.*.s` is rooted
+/// at `h`) and derefs through a reference or a raw pointer (`p.*`, which only
+/// `unsafe(...)` can write; the place is wherever it points), and no result is a
+/// place of a module-level binding. Returns the error, or `.None`. Whether the
+/// place's storage outlives the call, and whether the result's origin names it,
+/// is for the loan-facts pass (E0912, E0923).
+_projection_mode_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   // `f(x).*` on a projection call reads as the call itself
   // (`note_rewritten_node_as`, a node of its own id): its place is the
   // call's, rooted at the call's borrowed arguments.
   pr_rw := ast_rewritten_node(place);
   if(ast_expr_id(&pr_rw) != ast_expr_id(place), {
-    return(_projection_root_error(&pr_rw, is_mut, env, ctx));
+    return(_projection_mode_error(&pr_rw, is_mut, env, ctx));
   });
   match(
     pr_rw,
-    Rc(.Atom(_, pr_tok)) => _projection_root_name_error(&pr_tok.*.value.*, is_mut, env, ctx),
+    Rc(.Atom(_, pr_tok)) => _projection_name_mode_error(&pr_tok.*.value.*, is_mut, env, ctx),
     Rc(.FnCall(_, pr_callee, Rc(pr_args), _, _)) => cond(
       ast_expr_is_fn_call_of(place, BF_DOT, Option(usize).Some(usize(2))) => match(
         pr_args.get(usize(1)).cloned(),
@@ -394,271 +299,165 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
         .Some(f) => if(ast_expr_is_atom_of(&f, "*"), {
           star_base := match(pr_args.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr());
           cond(
-            deref_is_owning_handle_step(&star_base, ctx) => _projection_root_error(&star_base, is_mut, env, ctx),
-            place_is_behind_reference(&star_base, env, ctx) => _reborrow_root_error(&star_base, is_mut, env, ctx),
-            true => _element_referent_root_error(&star_base, env, ctx)
+            deref_is_owning_handle_step(&star_base, ctx) => _projection_mode_error(&star_base, is_mut, env, ctx),
+            place_is_behind_reference(&star_base, env, ctx) => _reborrow_mode_error(&star_base, is_mut, env, ctx),
+            true => _element_referent_mode_error(&star_base, env, ctx)
           )
         }, {
           base := match(pr_args.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr());
-          // A reference field of a holder parameter (N1e-2: `v.r` with
-          // `v : _View(p)`, `r : &(T, p)`) is a place OUTSIDE the holder,
-          // in the places its origins name: the result's origin must list
-          // them (`fn_param_in_result_origin`'s holder rule).
-          rb_param := match(
-            ast_rewritten_node(&base),
-            Rc(.Atom(_, rb_tok)) => match(
-              find_variable_in_env(env, rb_tok.*.value.*.clone()),
-              .Some(rb_v) => if(rb_v.*.is_parameter() && !rb_v.*.is_compile_time_only(), Option(String).Some(rb_tok.*.value.*.clone()), Option(String).None),
-              .None => Option(String).None
-            ),
-            _ => Option(String).None
-          );
-          // The field's own spelled origin decides when it has one; an
-          // elided one is judged by the holder parameter's origins.
           match(
             reference_field_read_type(ast_expr_id(place)),
-            // A `&mut` field of a holder that is itself behind a reference.
-            .Some(rb_fty) => if(
-              t_slot_is_mut_ref(&rb_fty) && place_is_behind_reference(&base, env, ctx),
-              _projection_root_error(&base, is_mut, env, ctx),
-              match(
-                // At the place, not as the constructor declares it: its own
-                // `p` is no name of this function's.
-                _field_origin_error(&match(_field_own_type(place, env, ctx), .Some(rb_at) => rb_at, .None => Rc.clone(rb_fty)), ctx),
-                .Some(rb_fe) => rb_fe,
-                .None => match(rb_param, .Some(rb_name) => _spelled_origin_error(&rb_name, ctx), .None => _projection_root_error(&base, is_mut, env, ctx))
+            // A reference field of a holder (N1e-2: `v.r` with `v : _View(p)`,
+            // `r : &(T, p)`) is a place OUTSIDE the holder, where the field's
+            // origin or the holder parameter's says. A `&mut` field of a holder
+            // that is itself behind a reference is reached through that one.
+            .Some(rb_fty) => {
+              // At the place, not as the constructor declares it.
+              at_place := match(_field_own_type(place, env, ctx), .Some(rb_at) => rb_at, .None => Rc.clone(rb_fty));
+              cond(
+                (t_slot_is_mut_ref(&rb_fty) && place_is_behind_reference(&base, env, ctx)) => _projection_mode_error(&base, is_mut, env, ctx),
+                (t_slot_origin_names(&at_place).is_some() || _is_parameter_name(&base, env)) => Option(String).None,
+                true => _projection_mode_error(&base, is_mut, env, ctx)
               )
-            ),
-            .None => _projection_root_error(&base, is_mut, env, ctx)
+            },
+            .None => _projection_mode_error(&base, is_mut, env, ctx)
           )
         }),
-        .None => Option(_ProjRootError).None
+        .None => Option(String).None
       ),
-      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => expr_info_index_trait_ptr_type(&pi).is_some(), .None => false) => _projection_root_error(&pr_callee, is_mut, env, ctx),
-      projection_call_mode_of(place, ctx).is_some() => _projection_call_root_error(place, is_mut, env, ctx),
-      true => _proj_err(String.from("A projection yields a place, and this is a temporary: its storage ends with the call."), Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
+      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => expr_info_index_trait_ptr_type(&pi).is_some(), .None => false) => _projection_mode_error(&pr_callee, is_mut, env, ctx),
+      projection_call_mode_of(place, ctx).is_some() => _projection_call_mode_error(place, is_mut, env, ctx),
+      // A temporary: its storage ends with the call, for the pass to say.
+      true => Option(String).None
     )
   )
 });
-/// The root rule through the local borrow `name` (`r := &b.v`,
-/// `local_borrow_info_of_variable`): every place it freezes, the union over
-/// its re-points, must be rooted at this projection's own borrow parameters.
-/// A place below a reference cell is the cell's storage, never a parameter's.
-_local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))({
-  info := match(local_borrow_info_of_variable(v), .Some(i) => i, .None => return(Option(_ProjRootError).None));
+/// `e` names a run-time parameter.
+_is_parameter_name :: (fn(e : &AstExpr, env : &Environment, ensures(!is_one || ast_expr_is_atom(&ast_rewritten_node(e)))) -> (is_one : bool))(
+  match(
+    ast_rewritten_node(e),
+    Rc(.Atom(_, tok)) => match(find_variable_in_env(env, tok.*.value.*.clone()), .Some(v) => (v.*.is_parameter() && !v.*.is_compile_time_only()), .None => false),
+    _ => false
+  )
+);
+/// `_projection_mode_error` through the local borrow `name` (`r := &b.v`,
+/// `local_borrow_info_of_variable`): every place it freezes.
+_local_borrow_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
+  info := match(local_borrow_info_of_variable(v), .Some(i) => i, .None => return(Option(String).None));
   if(is_mut && !info.is_mut, {
-    return(_proj_err(`A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name}\` is a shared borrow (\`&T\`).`, Option(&(str, static)).None));
+    return(Option(String).Some(_shared_borrow_error(name)));
   });
   (li : usize) = usize(0);
   while(li < info.places.len(), li = (li + usize(1)), {
     lp := info.places(li).clone();
-    if(lp.through_cell || (lp.module_root || (lp.root_name == name.clone())), {
-      return(
-        _proj_err(
-          `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` borrows \`${lp.text}\`, which is not reached from one: its storage ends with the call.`,
-          Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
-        )
-      );
+    // A place below a reference cell is the cell's storage, never a
+    // parameter's: for the pass to say.
+    if(!(lp.through_cell || (lp.module_root || (lp.root_name == name.*))), {
+      // A shared-receiver lend (`shared_loan`, ZIG_STYLE_ALLOCATORS.A4-lend)
+      // roots the `&mut` result at a `&` parameter, as its loan does.
+      match(_projection_name_mode_error(&lp.root_name, is_mut && !info.shared_loan, env, ctx), .Some(why) => return(Option(String).Some(why)), .None => ());
     });
-    // A shared-receiver lend (`shared_loan`, ZIG_STYLE_ALLOCATORS.A4-lend)
-    // roots the `&mut` result at a `&` parameter, as its loan does.
-    match(_projection_root_name_error(&lp.root_name, is_mut && !info.shared_loan, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
   });
-  if(info.places.len() == usize(0), {
-    // A reference that borrows no place of this frame and whose type spells
-    // its origin (`{ _map, _key } := self` over a by-value holder parameter,
-    // `_map : &mut(HashMap(K, V), p)`; Rust's `let Self { map, key } = self`)
-    // refers into the places that origin names, as the holder's field did:
-    // the result's spelled origin must list them, as for `self._map.*`
-    // (`_field_origin_error`).
-    match(_spelled_reference_binding_error(v, ctx), .Some(fo_err) => return(fo_err), .None => ());
-    return(_proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is a local: its storage ends with the call.`, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)));
-  });
-  Option(_ProjRootError).None
+  Option(String).None
 });
-/// The root rule through a `match` binding `name` of a reference payload
-/// (decision 43 step 3, `note_ref_payload_source`): the reference came out
-/// of the scrutinee's value, which a call computed from its borrowed
-/// arguments (`projection_call_root_args`: the result's spelled origins, or
-/// every reference argument for an elided one), so each of them must be
-/// rooted at this projection's own borrow parameters. A scrutinee that is
-/// not a call keeps the local rule's error.
-_ref_payload_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))({
+/// `_projection_mode_error` through a `match` binding `name` of a reference
+/// payload (decision 43 step 3, `note_ref_payload_source`): the reference came
+/// out of the scrutinee's value, which a call computed from its borrowed
+/// arguments (`projection_call_root_args`).
+_ref_payload_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   if(is_mut && v.*.*.is_imm_borrow(), {
-    return(_proj_err(`A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name}\` is a shared borrow (\`&T\`).`, Option(&(str, static)).None));
+    return(Option(String).Some(_shared_borrow_error(name)));
   });
-  scr := match(ref_payload_source(v.*.*.id()), .Some(e) => e, .None => make_err_expr());
+  scr := match(ref_payload_source(v.*.*.id()), .Some(e) => e, .None => return(Option(String).None));
   roots := projection_call_root_args(&scr, ctx);
-  (checked : usize) = usize(0);
   (i : usize) = usize(0);
-  while(i < roots.len(), {
+  while(i < roots.len(), i = (i + usize(1)), {
     if(!is_mut || roots(i).is_mut, {
-      match(_projection_root_error(&roots(i).arg, is_mut, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
-      checked = (checked + usize(1));
+      match(_projection_mode_error(&roots(i).arg, is_mut, env, ctx), .Some(why) => return(Option(String).Some(why)), .None => ());
     });
-    i = (i + usize(1));
   });
-  cond(
-    (checked == usize(0)) => _proj_err(
-      `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` binds a reference out of \`${ast_expr_to_string(&scr)}\`, which borrows none of them: its storage ends with the call.`,
-      Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
-    ),
-    true => Option(_ProjRootError).None
-  )
+  Option(String).None
 });
-/// The root rule through a binding of a borrowed `match`
-/// (`match(&self.v, .Some(x) => &x, …)`, `note_borrow_match_source`): the
-/// binding is a place inside the scrutinee's place, so the scrutinee place
-/// must be rooted at this projection's own borrow parameters. The binding is
-/// a shared borrow, so a `&mut` result cannot yield it.
-_borrow_match_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))({
-  if(is_mut, {
-    return(_proj_err(`A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name}\` is a shared borrow (\`&T\`).`, Option(&(str, static)).None));
-  });
-  scr := match(borrow_match_source(v.*.*.id()), .Some(e) => e, .None => make_err_expr());
-  _projection_root_error(&ast_expr_strip_borrow_marker(&scr), false, env, ctx)
-});
-/// A projection that yields another projection's result (decision 24): the
-/// inner call's place is rooted at its borrowed arguments
-/// (`projection_call_root_args`, narrowed to a spelled result origin), so
-/// each of them must be rooted at this projection's own borrow parameters.
-/// A `&mut` inner projection's place is rooted at its `&mut` arguments
-/// alone (its own root rule). A `&mut` result needs a `&mut` inner
-/// projection.
-_projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))({
+/// `_projection_mode_error` of another projection's result (decision 24): a
+/// `&mut` result needs a `&mut` inner projection, and the inner call's place is
+/// rooted at its borrowed arguments (`projection_call_root_args`), a `&mut` one's
+/// at its `&mut` arguments alone.
+_projection_call_mode_error :: (fn(call : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   inner_mut := match(projection_call_mode_of(call, ctx), .Some(m) => m, .None => false);
   if(is_mut && !inner_mut, {
-    return(_proj_err(`A \`&mut\` projection yields a place it may write, and \`${ast_expr_to_string(call)}\` is the result of a read projection (\`-> &T\`).`, Option(&(str, static)).None));
+    return(Option(String).Some(`A \`&mut\` projection yields a place it may write, and \`${ast_expr_to_string(call)}\` is the result of a read projection (\`-> &T\`).`));
   });
   roots := projection_call_root_args(call, ctx);
-  (mut(checked) : usize) = usize(0);
-  (mut(i) : usize) = usize(0);
-  while(i < roots.len(), {
+  (i : usize) = usize(0);
+  while(i < roots.len(), i = (i + usize(1)), {
     root_arg := roots(i).arg.clone();
-    // Rule U3 (ZIG_STYLE_ALLOCATORS.A4-lend): an argument a cell-lend call
-    // may store where its result points. The forwarder's caller holds every
-    // argument of the forwarder's own call (U1), so a place a parameter
-    // reaches passes; a place of this frame (a local, a by-value parameter's
-    // slot, a temporary) ends with the call while the stored reference lives
-    // on in the result's referent, whatever its mode.
-    if(roots(i).stored, {
-      stored_held := origin_of(&root_arg, env, ctx);
-      (shi : usize) = usize(0);
-      while(shi < stored_held.len(), shi = (shi + usize(1)), {
-        if(stored_held(shi).place.root_name == ORIGIN_TEMPORARY_ROOT, {
-          return(
-            _proj_err(
-              `A projection yields a place, and \`${ast_expr_to_string(call)}\` may store \`${ast_expr_to_string(&root_arg)}\` there, which holds a reference into \`${stored_held(shi).place.text}\`, a temporary that is dropped when the body ends, before the caller reads the result.`,
-              Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
-            )
-          );
-        });
-        match(_held_place_root_error(&stored_held(shi), false, &root_arg, env, ctx, stored : true), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
-      });
-      i = (i + usize(1));
-      continue;
-    });
-    // An argument lent as storage (`idr(&r)` with `r : &Foo`; VERDICTS-127
-    // rule O): the place lies in that slot. A binding's own slot, a
-    // parameter's included, is this body's frame.
-    if(roots(i).lends_slot && !root_arg_is_temporary(&roots(i), env, ctx), {
-      slot_roots := slot_lend_roots(&roots(i), env, ctx);
-      (sri : usize) = usize(0);
-      while(sri < slot_roots.len(), sri = (sri + usize(1)), {
-        if(slot_roots(sri).place.own_storage || (slot_roots(sri).place.root_name == ORIGIN_SCOPED_ROOT), {
-          return(
-            _proj_err(
-              `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(call)}\` points into \`${ast_expr_to_string(&root_arg)}\` itself, the slot that holds the reference, whose storage ends with the call. To pass on what the reference points to, write \`&${ast_expr_to_string(&root_arg)}.*\`.`,
-              Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
-            )
-          );
-        });
-        if(!is_mut || slot_roots(sri).is_mut, {
-          match(_held_place_root_error(&slot_roots(sri), is_mut, &root_arg, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
-        });
-      });
-      checked = (checked + usize(1));
-      i = (i + usize(1));
-      continue;
-    });
-    // R-TEMP: a temporary lent to the inner call's reference parameter
-    // (`c.borrow_mut().get()`) is a hidden local of this body, dropped
-    // when the body ends — its `Drop` may write the place the result
-    // reaches through it — so no result is read through it, as `origin_of`
-    // roots a binding's or a result's value at it
-    // (issues/fixed/2026-11-23-a-projection-may-return-a-reference-read-through-a-temporary-guard-whose-drop-rewrites-the-place.md).
-    if((!inner_mut || roots(i).is_mut) && root_arg_is_temporary(&roots(i), env, ctx), {
-      return(
-        _proj_err(
-          `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and this one is reached through \`${ast_expr_to_string(&root_arg)}\`, a temporary that is dropped when the body ends, before the caller reads the result.`,
-          Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
+    found := cond(
+      // Rule U3 (ZIG_STYLE_ALLOCATORS.A4-lend): an argument a cell-lend call
+      // may store where its result points.
+      roots(i).stored => _held_places_mode_error(&origin_of(&root_arg, env, ctx), false, &root_arg, env),
+      // A temporary lent to the inner call ends with the body: for the pass.
+      ((!inner_mut || roots(i).is_mut) && root_arg_is_temporary(&roots(i), env, ctx)) => Option(String).None,
+      // An argument lent as storage (`idr(&r)` with `r : &Foo`; VERDICTS-127
+      // rule O): the place lies in that slot.
+      (roots(i).lends_slot && !root_arg_is_temporary(&roots(i), env, ctx)) => _held_places_mode_error(&slot_lend_roots(&roots(i), env, ctx), is_mut, &root_arg, env),
+      true => {
+        // A holder argument (`h.get()` on `h : H(x)`, an impl's origin
+        // parameter bound from the receiver's type): the place lies where the
+        // holder's references point (`origin_of`), not in the holder.
+        held := if(
+          !roots(i).is_mut && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&root_arg)), .Some(ri) => type_carries_origin(&ri.ty()), .None => false),
+          origin_of(&root_arg, env, ctx),
+          ArrayList(OriginRootPlace).new()
+        );
+        cond(
+          !held.is_empty() => _held_places_mode_error(&held, is_mut, &root_arg, env),
+          (!inner_mut || roots(i).is_mut) => _projection_mode_error(&root_arg, is_mut, env, ctx),
+          // A `&` argument whose type holds an `UnsafeCell` lends the inner
+          // `&mut` result (ZIG_STYLE_ALLOCATORS.A4-lend).
+          (!roots(i).by_value && cell_lend_argument(&root_arg, ctx)) => _projection_mode_error(&root_arg, false, env, ctx),
+          true => Option(String).None
         )
+      }
+    );
+    if(found.is_some(), {
+      return(found);
+    });
+  });
+  Option(String).None
+});
+/// The mode rule for the places the references of the argument `holder` point
+/// into (`origin_of`). Of a `&mut` result only the `&mut` ones are asked. A place
+/// that is a slot of this frame (`own_storage`) is for the pass to judge.
+_held_places_mode_error :: (
+  fn(
+    held : &ArrayList(OriginRootPlace),
+    is_mut : bool,
+    holder : &AstExpr,
+    env : &Environment,
+    ensures(why.is_none() || !held.is_empty())
+  ) -> (why : Option(String))
+)({
+  (i : usize) = usize(0);
+  while(i < held.len(), i = (i + usize(1)), {
+    name := held(i).place.root_name.clone();
+    if((!is_mut || held(i).is_mut) && !held(i).place.own_storage, {
+      match(
+        find_variable_in_env(env, name.clone()),
+        .Some(v) => cond(
+          (v.*.is_module_level() && !v.*.is_compile_time_only()) => return(
+            Option(String).Some(
+              `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(holder)}\` points into \`${held(i).place.text}\`, a module-level binding: its storage ends with the call.`
+            )
+          ),
+          (is_mut && v.*.is_parameter() && !v.*.is_compile_time_only() && v.*.is_imm_borrow()) => return(Option(String).Some(_shared_borrow_error(&name))),
+          true => ()
+        ),
+        .None => ()
       );
     });
-    // A holder argument (`h.get()` on `h : H(x)`, an impl's origin
-    // parameter bound from the receiver's type): the place lies where the
-    // holder's references point (`origin_of`), not in the holder.
-    held := if(
-      !roots(i).is_mut && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&root_arg)), .Some(ri) => type_carries_origin(&ri.ty()), .None => false),
-      origin_of(&root_arg, env, ctx),
-      ArrayList(OriginRootPlace).new()
-    );
-    if(held.len() > usize(0), {
-      (hi : usize) = usize(0);
-      while(hi < held.len(), hi = (hi + usize(1)), {
-        if(!is_mut || held(hi).is_mut, {
-          match(_held_place_root_error(&held(hi), is_mut, &root_arg, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
-          checked = (checked + usize(1));
-        });
-      });
-    }, if(!inner_mut || roots(i).is_mut, {
-      match(_projection_root_error(&root_arg, is_mut, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
-      checked = (checked + usize(1));
-    }, if(!roots(i).by_value && cell_lend_argument(&root_arg, ctx), {
-      // A `&` argument whose type holds an `UnsafeCell` lends the inner
-      // `&mut` result (ZIG_STYLE_ALLOCATORS.A4-lend): it is rooted where a
-      // `&` root is, at one of this projection's borrow parameters.
-      match(_projection_root_error(&root_arg, false, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
-      checked = (checked + usize(1));
-    })));
-    i = (i + usize(1));
   });
-  cond(
-    (checked == usize(0)) => _proj_err(String.from("A projection yields a place, and this call borrows no argument: its storage ends with the call."), Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)),
-    true => Option(_ProjRootError).None
-  )
+  Option(String).None
 });
-/// The root rule for a place a holder argument's reference points into
-/// (`hp`, one of `origin_of(holder)`): it must be one of this projection's
-/// own borrow parameters, as a place written directly would be.
-/// `stored`: the place is held by an argument a cell-lend call may store
-/// (rule U3), which a parameter reaches whatever origin it spells.
-_held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &AstExpr, env : &Environment, ctx : &EvalContext, (stored : bool) ?= false) -> Option(_ProjRootError))(
-  match(
-    find_variable_in_env(env, hp.place.root_name.clone()),
-    .Some(v) => cond(
-      // The held place's root is a destructured holder's reference field
-      // (`{ _map, _key } := self`, no place of this frame): it points where
-      // its type's origin names, judged as the field itself is.
-      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (!v.*.is_module_level() && _spelled_reference_binding_error(&v, ctx).is_some()))) => match(
-        _spelled_reference_binding_error(&v, ctx),
-        .Some(sr_err) => sr_err,
-        .None => Option(_ProjRootError).None
-      ),
-      (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
-        `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(holder)}\` points into \`${hp.place.text}\`, ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call.`,
-        if(v.*.is_module_level(), Option(&(str, static)).None, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
-      ),
-      (is_mut && (!v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
-        `A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${hp.place.root_name}\` is a shared borrow (\`&T\`).`,
-        Option(&(str, static)).None
-      ),
-      stored => Option(_ProjRootError).None,
-      true => _spelled_origin_error(&hp.place.root_name, ctx)
-    ),
-    .None => Option(_ProjRootError).None
-  )
-);
 /// Whether `v` is a `&T` parameter passed BY VALUE: decision 34 passes a
 /// `&T` parameter as a copy, except a projection's (`-> &T`, decision 24),
 /// which `fn_param_is_ptr_borrow` passes as a pointer and binds `is_ref`. When
@@ -1024,18 +823,11 @@ evaluate_address_call :: (
   if(match(_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => true)), {
     try(call_promote_index_places_for_write(&place_arg, env, ctx, is_addr_of : true));
   });
-  // A projection's result (`rewrite_projection_tails`): the place must be
-  // rooted at the projection's own borrow parameters.
+  // A `&mut` projection's result (`rewrite_projection_tails`): the place must
+  // be one the projection may write.
   match(
     _tail_mode(expr),
-    .Some(pt_mut) => match(
-      _projection_root_error(&eval_arg, pt_mut, env, ctx),
-      .Some(pt_err) => {
-        pt_e := format_error_message(ast_expr_token(&arg_expr), &pt_err.msg);
-        try(raise_rejection(&match(pt_err.code, .Some(c) => with_code(&pt_e, c), .None => pt_e), ctx));
-      },
-      .None => ()
-    ),
+    .Some(pt_mut) => match(_projection_mode_error(&eval_arg, pt_mut, env, ctx), .Some(why) => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), &why))))), .None => ()),
     .None => ()
   );
   // A `&mut` result is a place the caller writes.

@@ -51,20 +51,10 @@ import("std/fmt");
   is_comptime_list_type
 } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
-{
-  transfer_value_into,
-  attach_temp_variable_to_expr,
-  lend_place_reference_type,
-  settle_literal_component,
-  loans_active,
-  local_borrow_place_of,
-  access_place,
-  LocalBorrowAccess
-} :: import("../utils.yo");
+{ transfer_value_into, attach_temp_variable_to_expr, lend_place_reference_type, settle_literal_component } :: import("../utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
-{ check_tuple_element_lends, check_literal_element_loans } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { require_mut_lend } :: import("../exprs/assignment.yo");
 { comptime_numeric_slot_type, check_comptime_int_expr_fits } :: import("./integer.yo");
@@ -273,13 +263,6 @@ evaluate_tuple_element_value :: (
   if(is_lend && lend_is_mut, {
     try(require_mut_lend(&evaluated_rhs, ast_expr_token(&evaluated_rhs), "a tuple's element", &env, ctx));
   });
-  if(is_lend && lend_is_mut && loans_active(), {
-    match(
-      local_borrow_place_of(&evaluated_rhs, &env, ctx),
-      .Some(ml_lp) => try(access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(expr), &env, ctx)),
-      .None => ()
-    );
-  });
   child_type := match(
     lend_ty,
     .Some(lt) => Rc.clone(lt),
@@ -389,12 +372,6 @@ evaluate_tuple_value :: (
     return(.Ok(Rc.clone(expr.*)));
   });
   result := try(evaluate_tuple_elements_value(&args, env, ctx));
-  // Decision 28's argument exclusivity over the literal's own elements
-  // (audit A17): a later element may not move, overwrite or lend `&mut` a
-  // place an earlier element lends — `(&x, x)`, `(&mut x, &mut x)` — as a
-  // call's later argument may not.
-  try(check_tuple_element_lends(&args, &result.env, ctx));
-  try(check_literal_element_loans(expr, &args, &result.env, ctx));
   // Build the resulting tuple type and (if all elements known) tuple value.
   tuple_ty := Rc.new(TypeValueNode.Tuple(shared_list(result.field_labels.clone()), shared_list(result.field_types.clone())));
   (all_known : bool) = true;

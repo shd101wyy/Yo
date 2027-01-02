@@ -597,9 +597,18 @@ comptime_expect_error(
   }),
   "Cannot read `cur.*` here: `n` borrows `cur` with `&mut` and is still live"
 );
-// That a re-point of `cur` leaves a borrow taken through the old target alone is
-// tests/origins/unsound/repoint-leaves-a-borrow-through-the-old-target-pos.yo: refused until the loan-facts
-// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
+// `d` borrows `l1.head`, which the re-point of `cur` does not touch.
+repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
+  mut(l1) := List(head : .None);
+  mut(l2) := List(head : .None);
+  cur := &mut l1.head;
+  d := &cur.*;
+  cur = &mut l2.head;
+  _b := d.is_some();
+});
+test("a re-point leaves a borrow taken through the old target alone", {
+  repoint_while_a_derived_borrow_outside_an_arm_is_live();
+});
 comptime_expect_error(
   the_old_target_stays_frozen_after_a_repoint :: (fn() -> unit)({
     mut(l1) := List(head : .None);
@@ -860,9 +869,8 @@ test("a match binding used only in an if condition ends at the condition", {
   );
   assert(!fa.classic, "the arm wrote the sibling field after the binding's last use");
 });
-// The same shape with a bare-identifier condition: only the `cond`-arm flag
-// of `_lb_region_end` keeps `if(b, …)`'s condition a use (a binding-shaped
-// left side would otherwise read as a closure parameter list).
+// The same shape with a bare-identifier condition: `if(b, …)`'s condition is a use
+// of the binding.
 GroupFlag :: struct(flag : Option(bool), classic : bool);
 test("a match binding that is an if condition by itself ends at the condition", {
   mut(fa) := GroupFlag(flag : .Some(true), classic : true);
@@ -1058,9 +1066,17 @@ comptime_expect_error(
   }),
   "Cannot read `cur.*` here: `n` borrows `cur` with `&mut` and is still live"
 );
-// That a re-point of a box walk leaves a borrow taken through the old target alone is
-// tests/origins/unsound/repoint-leaves-a-borrow-through-the-old-target-pos.yo: refused until the loan-facts
-// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
+box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
+  mut(l1) := BList(head : .None);
+  mut(l2) := BList(head : .None);
+  cur := &mut l1.head;
+  d := &cur.*;
+  cur = &mut l2.head;
+  _b := d.is_some();
+});
+test("a re-point of a box walk leaves a borrow taken through the old target alone", {
+  box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live();
+});
 // `cur = &mut n.next` reborrows `n` mutably for `cur`'s live range, so `n`
 // is frozen after it (Rust's verdict too).
 comptime_expect_error(
@@ -1745,3 +1761,58 @@ comptime_expect_error(
   }),
   "`ns` is a read-only borrow"
 );
+// ---------------------------------------------------------------------------
+// What a call builds is a place of its own: a lend of it lends nothing of the
+// receiver that the call took, nor of the type that the call names
+// (issues/fixed/2026-12-23-the-address-of-a-consuming-calls-result-is-a-false-e0910.md,
+// 2026-12-25-two-temporaries-of-one-generic-type-in-one-call-are-a-false-e0910.md and
+// 2026-12-26-a-lend-of-a-consuming-methods-result-is-refused-as-a-lend-of-its-receiver.md).
+// ---------------------------------------------------------------------------
+_len_and :: (fn(s : &String, n : usize) -> usize)(s.len() + n);
+_fill_and_count :: (fn(a : &ArrayList(i32), b : &mut ArrayList(bool)) -> usize)({
+  b.push(true);
+  a.len() + b.len()
+});
+_Taken :: struct(name : String);
+impl(
+  _Taken,
+  into_name : (fn(self : Self) -> String)({
+    { name } := self;
+    name
+  })
+);
+test("a lend of what a consuming call returns", {
+  some := Option(String).Some(String.from("abc"));
+  other := String.from("x");
+  assert(_len_and(&some.unwrap_or(String.new()), other.len()) == usize(4), "unwrap_or takes `some`");
+  taken := _Taken(name : String.from("four"));
+  assert(_len_and(&taken.into_name(), usize(0)) == usize(4), "a method that takes its receiver");
+  comptime_expect_error({
+    again := Option(String).Some(String.from("abc"));
+    _n := _len_and(&again.unwrap_or(String.new()), again.unwrap_or(String.new()).len());
+  }, "moved");
+});
+test("two temporaries of one generic type in one call", {
+  assert(_fill_and_count(&ArrayList(i32).new(), &mut ArrayList(bool).new()) == usize(1), "each is a list of its own");
+});
+// issues/fixed/2027-01-01-a-copy-written-through-a-rebound-reference-in-a-loop-is-e0911.md: the
+// `u32` that is stored holds no borrow of the place it was read from.
+_store_through_rebound :: (fn(x : &mut u32, n : u32) -> u32)({
+  (mut(a) : u32) = u32(1);
+  (mut(b) : u32) = u32(2);
+  (mut(q) : &mut u32) = &mut a;
+  (mut(i) : u32) = u32(0);
+  while(i < n, i = (i + u32(1)), {
+    if(i == u32(1), {
+      q = &mut b;
+    });
+    x.* = i;
+    q.* = x.*;
+  });
+  b
+});
+test("a copy written through a rebound reference in a loop", {
+  mut(x) := u32(0);
+  assert(_store_through_rebound(&mut x, u32(4)) == u32(3), "the last value of the loop");
+  assert(_store_through_rebound(&mut x, u32(1)) == u32(2), "`b` is not written in the first turn");
+});

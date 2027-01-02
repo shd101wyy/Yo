@@ -1,0 +1,126 @@
+//! A member named through a type parameter is that of the trait which bounds it, whatever the
+//! type it stands for declares itself
+//! (issues/fixed/2027-01-02-a-function-named-through-a-bounded-type-parameter-reaches-the-types-own.md).
+{ assert } :: import("std/assert");
+
+Say :: trait(
+  say : (fn(self : &Self, by : i32) -> i32),
+  make : (fn() -> i32),
+  (both : (fn(self : &Self) -> i32)) ?= (self -> ((Self.say(self, i32(0)) * i32(100)) + ((self.say(i32(0)) * i32(10)) + Self.make())))
+);
+
+/// Its own members have the signatures of the trait's.
+Dog :: struct(age : i32);
+
+impl(Dog, say : (fn(self : &Self, by : i32) -> i32)(by + i32(5)), make : (fn() -> i32)(i32(5)));
+
+impl(Dog, Say(say : (fn(self : &Self, by : i32) -> i32)(by + i32(1)), make : (fn() -> i32)(i32(1))));
+
+by_type :: (fn(generic(S : Type), s : &S, where(S <: Say)) -> i32)(S.say(s, i32(0)));
+
+by_value :: (fn(generic(S : Type), s : &S, where(S <: Say)) -> i32)(s.say(i32(0)));
+
+by_make :: (fn(generic(S : Type), _s : &S, where(S <: Say)) -> i32)(S.make());
+
+by_trait :: (fn(generic(S : Type), s : &S, where(S <: Say)) -> i32)((S <: Say).say(s, i32(0)));
+
+as_value :: (fn(generic(S : Type), s : &S, where(S <: Say)) -> i32)({
+  f := S.say;
+  f(s, i32(0))
+});
+
+test("the signatures are the same", {
+  dog := Dog(age : i32(0));
+  assert((by_type(&dog) == i32(1)) && (by_value(&dog) == i32(1)), "through the parameter and through the value");
+  assert((by_make(&dog) == i32(1)) && (by_trait(&dog) == i32(1)) && (as_value(&dog) == i32(1)), "without a receiver, by the trait, as a value");
+  assert((Dog.say(&dog, i32(0)) == i32(5)) && (dog.say(i32(0)) == i32(5)) && (Dog.make() == i32(5)), "the type's name reaches its own");
+  assert((dog.both() == i32(111)) && (Dog.both(&dog) == i32(111)), "a default of the trait");
+});
+
+Seek :: trait(seek : (fn(self : &Self, from : &i32) -> i32), at : (fn(from : &i32) -> i32));
+
+/// Its own members take the argument by value.
+File :: struct(pos : i32);
+
+impl(File, seek : (fn(self : &Self, from : i32) -> i32)(from + i32(5)), at : (fn(from : i32) -> i32)(from + i32(5)));
+
+impl(File, Seek(seek : (fn(self : &Self, from : &i32) -> i32)(from.* + i32(1)), at : (fn(from : &i32) -> i32)(from.* + i32(1))));
+
+seek_by_type :: (fn(generic(S : Type), s : &S, where(S <: Seek)) -> i32)((S.seek(s, &i32(0)) * i32(10)) + S.at(&i32(0)));
+
+seek_by_value :: (fn(generic(S : Type), s : &S, where(S <: Seek)) -> i32)(s.seek(&i32(0)));
+
+test("the signatures differ", {
+  file := File(pos : i32(0));
+  assert((seek_by_type(&file) == i32(11)) && (seek_by_value(&file) == i32(1)), "the bound's");
+  assert((file.seek(i32(0)) == i32(5)) && (File.at(i32(0)) == i32(5)), "the type's own");
+});
+
+Call :: trait(say : (fn(self : &Self, by : i32) -> i32));
+
+impl(Dog, Call(say : (fn(self : &Self, by : i32) -> i32)(by + i32(2))));
+
+named :: (fn(generic(S : Type), s : &S, where(S <: (Say, Call))) -> i32)(((S <: Say).say(s, i32(0)) * i32(10)) + (S <: Call).say(s, i32(0)));
+
+by_call :: (fn(generic(S : Type), s : &S, where(S <: Call)) -> i32)((S.say(s, i32(0)) * i32(10)) + s.say(i32(0)));
+
+test("two traits declare the name", {
+  dog := Dog(age : i32(0));
+  assert((named(&dog) == i32(12)) && (by_call(&dog) == i32(22)) && (by_type(&dog) == i32(1)), "each bound its own");
+});
+
+/// The bound's function comes from an impl for every type, the other one is registered for the type.
+Blanket :: trait(name : (fn(self : &Self) -> i32));
+
+Other :: trait(name : (fn(self : &Self) -> i32));
+
+Cat :: struct(age : i32);
+
+Cow :: struct(age : i32);
+
+impl(Cat, Other(name : (fn(self : &Self) -> i32)(i32(5))));
+
+impl(Cow, name : (fn(self : &Self) -> i32)(i32(5)));
+
+impl(generic(T : Type), T, Blanket(name : (fn(self : &Self) -> i32)(i32(1))));
+
+blanket :: (fn(generic(S : Type), s : &S, where(S <: Blanket)) -> i32)((S.name(s) * i32(10)) + s.name());
+
+test("an impl for every type", {
+  assert(blanket(&Cat(age : i32(0))) == i32(11), "beside another trait's");
+  assert(blanket(&Cow(age : i32(0))) == i32(11), "beside the type's own");
+});
+
+Base :: trait(base : (fn(self : &Self) -> i32), zero : (fn() -> i32));
+
+Mid :: trait(mid : (fn(self : &Self) -> i32), where(Self <: Base));
+
+Top :: trait(top : (fn(self : &Self) -> i32), where(Self <: Mid));
+
+Pig :: struct(age : i32);
+
+impl(Pig, base : (fn(self : &Self) -> i32)(i32(5)), zero : (fn() -> i32)(i32(5)), mid : (fn(self : &Self) -> i32)(i32(5)));
+
+impl(Pig, Base(base : (fn(self : &Self) -> i32)(i32(1)), zero : (fn() -> i32)(i32(2))));
+
+impl(Pig, Mid(mid : (fn(self : &Self) -> i32)(i32(3))));
+
+impl(Pig, Top(top : (fn(self : &Self) -> i32)(i32(4))));
+
+/// The operands after the first one are checked too: each of them is the bound's.
+up :: (fn(generic(S : Type), s : &S, where(S <: Top)) -> i32)(
+  (S.base(s) * i32(10000)) + (s.base() * i32(1000)) + ((S.zero() * i32(100)) + (S.mid(s) * i32(10)) + s.mid())
+);
+
+test("a supertrait of the bound", {
+  assert(up(&Pig(age : i32(0))) == i32(11233), "one and two levels up");
+});
+
+/// The bound stands on the parameter of an impl.
+Pen :: (fn(comptime(T) : Type) -> comptime(Type))(struct(held : T));
+
+impl(generic(T : Type), where(T <: Say), Pen(T), held_says : (fn(self : &Self) -> i32)((T.say(&self.held, i32(0)) * i32(10)) + self.held.say(i32(0))));
+
+test("a bound of an impl", {
+  assert(Pen(Dog)(held : Dog(age : i32(0))).held_says() == i32(11), "both ways");
+});
