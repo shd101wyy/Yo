@@ -9,8 +9,8 @@ Found 2027-01-02 on `v02100/downcast-cell-origin`; v0.2.99 has it too.
 Tr :: trait(go : (fn(self : &Self) -> unit));
 Up :: trait(more : (fn(self : &Self) -> unit), where(Self <: Tr));
 E :: struct(n : i32);
-impl(E, Tr(go : ((self) -> println(&self.n))));
-impl(E, Up(more : ((self) -> ())));
+impl(E, Tr(go : (self -> println(&self.n))));
+impl(E, Up(more : (self -> ())));
 main :: (fn() -> unit)({
   v := E(n : i32(1));
   (s : &Dyn(Up)) = dyn(&v);
