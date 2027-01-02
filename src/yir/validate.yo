@@ -2797,7 +2797,10 @@ _stmt_names_local :: (fn(body : &Body, cx : &_Cx, s : usize, l : usize, requires
 /// names a later statement of its own region that is a `call` and moves
 /// that temporary as an operand; and no statement between the two names the
 /// temporary, so that only the evaluation of the call's other operands lies
-/// between them. In phase `emit` no `ref` is two-phase.
+/// between them. Or it is the `ref` of a pattern's binding in an arm with a
+/// guard and names the `read` of that whole binding after the guard, which
+/// stands in another region; the guard between the two may name the binding.
+/// In phase `emit` no `ref` is two-phase.
 _v9 :: (fn(body : &Body, cx : &_Cx, phase : Phase, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   n := body.stmts.len();
   (mut(s) : usize) = usize(0);
@@ -2846,15 +2849,15 @@ _v9_ref :: (
   if(phase == Phase.Emit, {
     return(.Some(String.from("a two-phase mark is left in phase emit")));
   });
-  // The `ref` itself: `&mut`, into a whole temporary.
-  temp := match(
+  // The `ref` itself: `&mut`, into a whole local.
+  whole := match(
     &body.stmts(s),
     .Assign(dest, rv) => match(
       rv,
       .Ref(is_mut, _, _) => match(
         dest,
         .Some(d) => cond(
-          (is_mut.* && _place_is_whole(body, d.*) && (body.locals(usize(body.places(usize(d.*)).local)).kind == LocalKind.Temp)) => Option(LocalId).Some(body.places(usize(d.*)).local),
+          (is_mut.* && _place_is_whole(body, d.*)) => Option(LocalId).Some(body.places(usize(d.*)).local),
           true => Option(LocalId).None
         ),
         .None => Option(LocalId).None
@@ -2880,15 +2883,23 @@ _v9_ref :: (
     .Return => Option(LocalId).None,
     .Diverge => Option(LocalId).None
   );
+  not_whole := String.from("a two-phase ref is a &mut assigned to a whole temporary");
   l := match(
-    temp,
+    whole,
     .Some(found) => usize(found),
     .None => {
-      return(.Some(String.from("a two-phase ref is a &mut assigned to a whole temporary")));
+      return(.Some(not_whole));
     }
   );
+  begins := match(&body.stmts(at), .Read(p) => (_place_is_whole(body, p.*) && (usize(body.places(usize(p.*)).local) == l)), _ => false);
+  if(!begins && (body.locals(l).kind != LocalKind.Temp), {
+    return(.Some(not_whole));
+  });
   if(at <= s, {
     return(.Some(`a two-phase ref names s${at}, which is not after it`));
+  });
+  if(begins, {
+    return(.None);
   });
   if(cx.graph.region(s) != cx.graph.region(at), {
     return(.Some(`a two-phase ref names s${at}, which is in another region`));

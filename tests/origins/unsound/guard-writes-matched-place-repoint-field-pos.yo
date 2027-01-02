@@ -1,0 +1,40 @@
+// expect: accept
+// A guard may write what stands beside the matched place and beside the reference on the way to it.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+S :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : &(N, q), z : i32));
+mk :: (fn(generic(q : Origin), r : &(N, q), z : i32) -> S(q))(S(q)(r : r, z : z));
+T :: struct(e : N, z : i32);
+f :: (fn(t : &mut T) -> i32)(
+  match(
+    &t.e,
+    .A(_) => i32(0),
+    (
+      .O(_) && {
+        t.z = (t.z + i32(1));
+        false
+      }
+    ) => i32(1),
+    .O(b) => (b.*.* + t.z)
+  )
+);
+main :: (fn() -> unit)({
+  a := N.O(Box.new(i32(7)));
+  mut(s) := mk(&a, i32(0));
+  k := match(
+    &s.r.*,
+    .A(_) => i32(0),
+    (
+      .O(_) && {
+        s.z = i32(1);
+        false
+      }
+    ) => i32(1),
+    .O(b) => (b.*.* + s.z)
+  );
+  println(&k);
+  mut(t) := T(e : N.O(Box.new(i32(7))), z : i32(0));
+  println(f(&mut t));
+});
+export(main);

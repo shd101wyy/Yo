@@ -1,0 +1,30 @@
+// expect: E0911
+// The guard of a `match` inside the guard writes what the outer one looks at.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+M :: enum(A(n : usize), K(k : u8, v : usize), Z);
+f :: (fn(r : &mut M) -> usize)(
+  match(
+    r,
+    .Z => usize(3),
+    (
+      .K(_, _) && match(
+        usize(1),
+        (
+          usize(1) && {
+            r.* = .Z;
+            true
+          }
+        ) => false,
+        _ => false
+      )
+    ) => usize(1),
+    .K(_, v) => v.*,
+    .A(_) => usize(0)
+  )
+);
+main :: (fn() -> unit)({
+  mut(e) := M.K(u8(1), usize(9));
+  println(f(&mut e));
+});
+export(main);

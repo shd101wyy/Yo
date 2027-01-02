@@ -1,0 +1,23 @@
+// expect: accept
+// The guard reads through the binding, and the body writes through it.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+W :: enum(W(n : N), N);
+f :: (fn(r : &mut W) -> i32)(
+  match(
+    &mut r.*,
+    .N => i32(0),
+    (.W(n) && match(&n.*, .A(_) => true, .O(_) => false)) => {
+      n.* = .A(usize(5));
+      i32(1)
+    },
+    .W(.A(_)) => i32(2),
+    .W(.O(b)) => b.*.*
+  )
+);
+main :: (fn() -> unit)({
+  mut(e) := W.W(N.O(Box.new(i32(7))));
+  println(f(&mut e));
+});
+export(main);

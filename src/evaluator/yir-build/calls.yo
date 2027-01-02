@@ -706,11 +706,12 @@ _lower_args :: (
 // The call statement
 // ---------------------------------------------------------------------------
 /// The operands of a call did not come back: no `call` will activate the
-/// borrows made for it, so each is an ordinary one.
-_drop_activations :: (fn(lx : &mut Lower, lends : &_Lends, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> unit)({
+/// borrows `refs` made for it, so each is an ordinary one. So too for the `&mut`
+/// bindings of an arm whose guard leaves the `match`.
+drop_activations :: (fn(lx : &mut Lower, refs : &ArrayList(StmtId), ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> unit)({
   (mut(i) : usize) = usize(0);
-  while(i < lends.refs.len(), i = (i + usize(1)), {
-    s := usize(lends.refs(i));
+  while(i < refs.len(), i = (i + usize(1)), {
+    s := usize(refs(i));
     plain := match(
       &lx.b.body.stmts(s),
       .Assign(dest, rv) => match(rv, .Ref(is_mut, place, _) => Option(Stmt).Some(Stmt.Assign(dest : dest.*, rv : Rvalue.Ref(is_mut : is_mut.*, place : place.*, activation : .None))), _ => Option(Stmt).None),
@@ -741,7 +742,7 @@ _emit_call :: (
   ) -> Result(Lowered, Stop)
 )({
   if(!lx.reachable, {
-    _drop_activations(lx, lends);
+    drop_activations(lx, &lends.refs);
     return(.Ok(Lowered.Never));
   });
   rv := Rvalue.Call(callee : callee, args : lx.b.operand_list(operands));
@@ -1335,7 +1336,7 @@ _lower_alias :: (
   mut(lends) := _no_lends(true);
   operands := try(_lower_args(lx, args, &taken, &mut lends));
   // No `call` activates a borrow here: the builtin's statement uses it.
-  _drop_activations(lx, &lends);
+  drop_activations(lx, &lends.refs);
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
   });
@@ -2943,4 +2944,4 @@ lower_call :: (
     }
   )
 });
-export(function_ref, function_row, extern_ref, extern_row, lower_call);
+export(function_ref, function_row, extern_ref, extern_row, lower_call, drop_activations);

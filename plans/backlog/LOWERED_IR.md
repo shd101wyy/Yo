@@ -430,7 +430,7 @@ makes the frame.
   lowering it has both ids: the node as written and the node it became.
 - A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `drop-stmt` (the
   drop of a temporary right after the statement that lent it), `old-value`, `try`, `contract`,
-  `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
+  `clone-expansion`, `step-pin`, `guard-rebind`, `guard-lend`, `guard-path`, `frame` (L6).
 - A local has its declaration token. A temporary has the token of the sub-expression it holds.
 - A diagnostic of a pass over YIR is reported at the token. From L4 the C carries `#line` from the same tokens.
 
@@ -572,7 +572,7 @@ fails is not emitted.
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
 | V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once. The capture record of a body that does not own it (`captures` without `owned`) is not the body's to end and is not asked for. A closure has the drop glue of its captures and none of its own | L2, reported; L3, enforced |
-| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call | L1 |
+| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call. Or it gives a pattern's binding its place in an arm with a guard, and names the `read` of the whole binding after the guard | L1 |
 | V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern` (by its linkage; by its signature's mark while the body has not named its externs), and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |

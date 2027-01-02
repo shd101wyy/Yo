@@ -1,0 +1,28 @@
+// expect: accept
+// The matched reference is captured, and the guard writes another captured place.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+run :: (fn(f : &mut Impl(FnMut() -> i32)) -> i32)(f());
+main :: (fn() -> unit)({
+  a := N.O(Box.new(i32(7)));
+  r := &a;
+  mut(z) := i32(0);
+  k := run(
+    &mut (
+      () => match(
+        r,
+        .A(_) => i32(0),
+        (
+          .O(_) && {
+            z = (z + i32(1));
+            false
+          }
+        ) => i32(1),
+        .O(b) => (b.*.* + z)
+      )
+    )
+  );
+  println(&k);
+});
+export(main);
