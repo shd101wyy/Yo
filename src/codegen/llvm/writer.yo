@@ -29,7 +29,8 @@
 //! **Linkage.** Every function, defined or declared, and every `extern_data`
 //! object has external linkage and default visibility, as the prototypes of
 //! the C chunks have, so an IR chunk and a C chunk call each other by name;
-//! what a library has for itself is hidden (`hide_symbols`). A
+//! what a library has for itself is hidden (`hide_symbols`), and a function
+//! that only its own file names is internal (`keep_own`, `units.yo`). A
 //! declaration also links against a helper that chunk 0 defines with hidden
 //! visibility. Only the objects of `bytes_data` and
 //! `object_data` are private to their file.
@@ -276,8 +277,9 @@ derive(BlockRow, Copy, Clone);
 BodyRow :: struct(first_param : u32, allocas : Rows, variables : Rows, blocks : Rows);
 derive(BodyRow, Copy, Clone);
 /// A function: a declaration until `end_fn` gives it a body. `described` is its
-/// `MetaRow.Function`. The source of the body is in the Yo module `module`.
-FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String, hidden : bool);
+/// `MetaRow.Function`. The source of the body is in the Yo module `module`. An
+/// `own` one is named in no file but the one that defines it.
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String, hidden : bool, own : bool);
 derive(FnRow, Clone);
 // ---------------------------------------------------------------------------
 // Helpers of the checks
@@ -657,7 +659,7 @@ impl(
       .None => {
         f := IrFn(id : u32(self.fns.len()));
         address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
-        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new(), hidden : false));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new(), hidden : false, own : false));
         self.symbols.insert(String.from(name), Symbol.Fn(f));
         f
       }
@@ -743,6 +745,14 @@ impl(
         self.fns(i).hidden = true;
       })
     )
+  ),
+  /// The files beside the module name those of its functions that `outside`
+  /// has, and no other: LLVM may inline the last call of such a function away,
+  /// and a constant argument into it.
+  keep_own : (fn(self : &mut Self, outside : &HashSet(String), ensures(self.fns.len() == old(self.fns.len()))) -> unit)(
+    for(self.fns.indices(), i => {
+      self.fns(i).own = (self.fns(i).body.is_some() && !outside.contains(&self.fns(i).name));
+    })
   ),
   /// Give each symbol the name that `names` has for it, and leave one it does
   /// not have as it is.

@@ -92,7 +92,33 @@ split_module :: (fn(w : Writer, ids : &HashMap(u32, String), n : usize, by_modul
     units.home.push(u);
     if(here, units.statics(usize(u)).push(u32(i)));
   });
+  _settle_own(&mut units);
   units
+});
+/// A function that another file names is not its file's own.
+_settle_own :: (fn(units : &mut IrUnits, ensures(units.fns.len() == old(units.fns.len()))) -> unit)({
+  if(units.fns.len() == usize(1), {
+    return(());
+  });
+  mut(shared) := HashSet(u32).new();
+  for(units.fns.indices(), u => {
+    named := _names_of(units, u);
+    mut(here) := HashSet(u32).new();
+    for(units.fns.index(u), f => {
+      here.insert(f.*);
+      ()
+    });
+    for(
+      &named.fns,
+      f => if(!here.contains(f), {
+        shared.insert(f.*);
+        ()
+      })
+    );
+  });
+  for(&shared, f => {
+    units.w.fns(usize(f.*)).own = false;
+  });
 });
 /// What the text of one file names, each once, in the order of the first uses.
 _Named :: struct(unit : u32, data : ArrayList(u32), fns : ArrayList(u32), seen_data : HashSet(u32), seen_fns : HashSet(u32));
@@ -168,6 +194,13 @@ _name_body :: (fn(units : &IrUnits, named : &mut _Named, f : &FnRow, ensures(nam
     .None => ()
   )
 );
+/// What the file `u` names.
+_names_of :: (fn(units : &IrUnits, u : usize, requires(u < units.fns.len()), ensures(named.unit == u32(u))) -> (named : _Named))({
+  mut(named) := _Named(unit : u32(u), data : ArrayList(u32).new(), fns : ArrayList(u32).new(), seen_data : HashSet(u32).new(), seen_fns : HashSet(u32).new());
+  for(units.statics.index(u), id => _name_object(units, &mut named, id.*));
+  for(units.fns.index(u), f => _name_body(units, &mut named, units.w.fns.index(usize(f.*))));
+  named
+});
 /// How many lines of instructions the functions `fns` have.
 _lines_of :: (fn(w : &Writer, fns : &ArrayList(u32), ensures((lines == usize(0)) || !fns.is_empty())) -> (lines : usize))({
   mut(lines) := usize(0);
@@ -190,11 +223,8 @@ unit_text :: (fn(units : &IrUnits, u : usize, requires(u < units.fns.len()), ens
     return(String.new());
   });
   w := &units.w;
-  statics := units.statics.index(u);
   fns := units.fns.index(u);
-  mut(named) := _Named(unit : u32(u), data : ArrayList(u32).new(), fns : ArrayList(u32).new(), seen_data : HashSet(u32).new(), seen_fns : HashSet(u32).new());
-  for(statics, id => _name_object(units, &mut named, id.*));
-  for(fns, f => _name_body(units, &mut named, w.fns.index(usize(f.*))));
+  named := _names_of(units, u);
   mut(o) := new_out(CLANG_FLOOR, false);
   // A text of 100 MB that grows by doubling is there one and a half times when it
   // moves for the last time. Room that is not written to costs no memory.
