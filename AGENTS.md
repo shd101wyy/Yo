@@ -149,7 +149,7 @@ A PR is admin-merged as soon as its Tier 1 passes; develop's battery is the full
   - A change to what parses or type-checks outside `src/`/`std/` also needs: seed-run `yo test` steps in `.github/workflows/` run with the seed; `scripts/check-embedded-yo.sh`; and the tree binary first on `PATH` as `yo` for programs embedded in test string literals (`issues/fixed/2026-10-18-the-fv-job-runs-generation-a-test-files-with-the-seed.md`).
   - A change that touches sizes, capacities, integer bounds or bit math: its tests on wasm32 too (`--target wasm32-wasip1`; `usize` is 32 bits there; `testing.instructions.md`, "WASM testing").
   - A new or stricter rejection: `scripts/check-std-targets.sh`, because `yo check ./std` never evaluates std's Windows, macOS or wasm branches on a Linux box.
-  - A change to origins or borrows: `scripts/check-origin-sinks.sh`, and again with `--totality`.
+  - A change to origins or borrows: `scripts/check-origin-sinks.sh`, again with `--totality`, and `scripts/origins-unsound.sh` (`SHARD=i/n` for a stripe).
   - fmt and `scripts/check-issue-refs.sh`, on the final rebased head.
   - Not Tier 1: the full language suite, `yo test ./std`, the fixpoint. **Never run the whole `tests/internal` directory locally**, for any purpose.
 - **Tier 2, the PR's battery**: not waited for; cancel it once the PR merges.

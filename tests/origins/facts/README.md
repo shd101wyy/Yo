@@ -1,8 +1,9 @@
 # Programs and a ledger of the loan-facts pass
 
 [`LOAN_FACTS_PASS.md`](../../../plans/backlog/LOAN_FACTS_PASS.md) §8. The pass judges each body from its lowered
-form. Under `YO_BORROW_FACTS` it refuses nothing, and each body that it would refuse prints one line, whose text
-`src/evaluator/loans/report.yo` writes:
+form, and the tree checker must accept it too (`tests/origins/BOTH-REFUSE.tsv` lists what only the pass accepts). With
+`YO_BORROW_FACTS=pass` the pass decides alone. With any other value both refuse nothing, and each body that the pass would
+refuse prints one line, whose text `src/evaluator/loans/report.yo` writes:
 
 ```text
 [loan-facts] <key> pass=<code>@<token>:<rule> pass-then=… [unreached=…] [needs=…]
@@ -10,7 +11,7 @@ form. Under `YO_BORROW_FACTS` it refuses nothing, and each body that it would re
 
 ## `review/`
 
-Programs that the pass was judged on before it decided alone. The checker that it replaced, the tree checker,
+Programs that the pass was judged on beside the tree checker, which
 accepted unsound ones of them and refused right ones; what follows says what each set is about, and names that checker where
 it matters. Each has the header `// expect: E0xxx | accept` of `tests/origins/unsound/`, and
 `scripts/origins-unsound.sh` runs both directories.
