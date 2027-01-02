@@ -115,7 +115,9 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   generic bindings). `#<node>` is a number of one process, so a row of a ledger names the position and the
   instance and not the node. `body_key` is a function of `src/yir/body.yo`, and the knob's lines, the drop trace
   and both ledgers print what it returns. The join over a corpus has not been run yet.
-- **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
+- **Skipped, and counted in the report:** the body of a function that a compile-time call executes
+  (`FuncOrAsyncBlockCtx.executed`; not the method that a type constructor's call defines, nor an instance that such a
+  call was the first to ask for: each is a body of the program); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
   later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no `ref` step and no parameter or
@@ -127,6 +129,10 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass judges it (since
   2026-12-26; no rule of it reads a hidden type), and before the C is printed from YIR, each such body is lowered
   once its hidden type is known.
+- **A drop is a call that nothing in the program writes**, so nothing asks for the instance of a generic `Drop`. The
+  lowering notes the types of each judged body's locals (`owe_drop_of`, `values/drop-glue.yo`), and the end of the program's
+  evaluation evaluates the destructor of each (`judge_owed_drops`), whose bodies hold values again. Codegen asks the same
+  question of the types it meets (`type_has_own_drop_glue`).
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
