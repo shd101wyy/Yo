@@ -55,7 +55,7 @@ both types the wrong call is E0911.
 
 Refused over `q`, correctly (E0923): `a.* = b.*`, `t := b.*; a.* = t`, `a.r = b.*`, a by-value `s`'s `a.* = s.r`, and the elided form (`a : &mut &i32, b : &mut &i32`, `a.* = b.*`).
 
-Refused over both `q` and `p`: `a.* = &s.r.*` and the result `&s.r.*`. The `p` half is a separate bug, `issues/fixed/2026-12-22-a-shared-reborrow-through-a-reference-field-is-held-to-the-holders-origin.md`. `a.* = .Some(&mut s.m.*)` is refused over both too, and that is right: an exclusive reborrow through `s` cannot outlive the borrow of `s`.
+Refused over both `q` and `p`: `a.* = &s.r.*` and the result `&s.r.*`. The `p` half is a separate bug, `issues/2026-12-22-a-shared-reborrow-through-a-reference-field-is-held-to-the-holders-origin.md`. `a.* = .Some(&mut s.m.*)` is refused over both too, and that is right: an exclusive reborrow through `s` cannot outlive the borrow of `s`.
 
 ## Root cause
 

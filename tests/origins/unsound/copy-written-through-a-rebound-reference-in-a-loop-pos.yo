@@ -1,0 +1,23 @@
+// expect: accept
+// The `u32` that is stored holds no borrow of the place it was read from.
+{ assert } :: import("std/assert");
+_store_through_rebound :: (fn(x : &mut u32, n : u32) -> u32)({
+  (mut(a) : u32) = u32(1);
+  (mut(b) : u32) = u32(2);
+  (mut(q) : &mut u32) = &mut a;
+  (mut(i) : u32) = u32(0);
+  while(i < n, i = (i + u32(1)), {
+    if(i == u32(1), {
+      q = &mut b;
+    });
+    x.* = i;
+    q.* = x.*;
+  });
+  b
+});
+main :: (fn() -> unit)({
+  mut(x) := u32(0);
+  assert(_store_through_rebound(&mut x, u32(4)) == u32(3), "the last value of the loop");
+  assert(_store_through_rebound(&mut x, u32(1)) == u32(2), "`b` is not written in the first turn");
+});
+export(main);

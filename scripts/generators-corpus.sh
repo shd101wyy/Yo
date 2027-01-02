@@ -67,6 +67,9 @@ set -uo pipefail
 
 MODE=${1:-today}
 YO=${YO:-yo}
+# The rows speak of the loan-facts pass, without the tree checker beside it
+# (plans/backlog/LOAN_FACTS_PASS.md §8.5).
+export YO_BORROW_FACTS=${YO_BORROW_FACTS:-pass}
 ROOT=$PWD
 MANIFEST=tests/generators/corpus.tsv
 CORPUS=tests/generators/corpus

@@ -14,7 +14,12 @@
   record_consume_release
 } :: import("../../expr-info.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
-{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
+{
+  Environment,
+  find_variable_in_env,
+  get_variables_from_env,
+  variable_value_type
+} :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -25,7 +30,7 @@
   format_error_message
 } :: import("../../error.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ is_own_fnonce_capture } :: import("../utils.yo");
+{ is_own_fnonce_capture, access_move } :: import("../utils.yo");
 { AnyError } :: import("std/error");
 /// Mark the variable identified by `variable_name` in `env` as consumed at `token`.
 /// If the variable is already consumed and `allow_consume_again` is false, throws.
@@ -228,6 +233,13 @@ evaluate_consume :: (
       if(!is_tv && !_is_init_assignment(&arg_expr) && _consume_releases_variable(&vname, &cur_env, ctx), {
         record_consume_release(ast_expr_id(expr));
         releases = true;
+      });
+      // `consume(x)` moves `x` and releases it: a move access of its place,
+      // judged against every live loan exactly as passing `x` to a by-value
+      // parameter is (BORROW_CHECKER_COMPLETENESS.md §5: a consumed argument
+      // is `access(place, drop)`; audit A13).
+      if(!is_tv, {
+        match(find_variable_in_env(&cur_env, &vname), .Some(cv) => try(access_move(&cv, ast_expr_token(&arg_expr), &cur_env, ctx)), .None => ());
       });
       try(set_variable_as_consumed(&vname, ast_expr_token(&arg_expr), &cur_env, false, is_tv));
     },
