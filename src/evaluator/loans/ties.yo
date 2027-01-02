@@ -920,13 +920,14 @@ _hidden_traits :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Unit) => traits.is_
   )
 );
 /// The marks of `ty`, a slot of a member whose parameters are `labels`. What a function or a
-/// trait object that the slot takes has in its own slots goes both ways here (`depth`).
+/// trait object that the slot takes has in its own slots goes both ways here
+/// (`above` has those traits).
 _mark_slot :: (
-  fn(w : &mut TypeWalk, ty : &TypeValue, param : Option(usize), labels : &ArrayList(String), bindings : &ArrayList(TypeBinding), depth : usize, marks : &mut ArrayList(_Mark), ensures(marks.len() >= old(marks.len()))) -> Result(unit, ShapeError)
+  fn(w : &mut TypeWalk, ty : &TypeValue, param : Option(usize), labels : &ArrayList(String), bindings : &ArrayList(TypeBinding), above : &ArrayList(TypeValue), marks : &mut ArrayList(_Mark), ensures(marks.len() >= old(marks.len()))) -> Result(unit, ShapeError)
 )({
   table := try(positions(w, &TypeView(ty : Rc.clone(ty), bindings : bindings.clone())));
   for(&table.positions, p => {
-    both := ((depth > usize(0)) || p.*.invariant || p.*.shared);
+    both := (!above.is_empty() || p.*.invariant || p.*.shared);
     (mut(slots) : ArrayList(VariableSlot)) = ArrayList(VariableSlot).new();
     (mut(named) : ArrayList(usize)) = ArrayList(usize).new();
     match(
@@ -934,7 +935,7 @@ _mark_slot :: (
       .Some(x) => slots.push(x.clone()),
       .None => for(
         &_names_at(p).unwrap_or(ArrayList(String).new()),
-        n => match(labels.index_of(n), .Some(k) => if(depth == usize(0), named.push(k)), .None => slots.push(_origin_slot(n)))
+        n => match(labels.index_of(n), .Some(k) => if(above.is_empty(), named.push(k)), .None => slots.push(_origin_slot(n)))
       )
     );
     marks.push(
@@ -949,16 +950,19 @@ _mark_slot :: (
       )
     );
   });
-  if(depth < usize(4), {
-    for(
-      &_hidden_traits(ty),
-      t => for(&_member_sigs(t), sig => {
+  // A trait that is met again in its own members says the same there.
+  for(
+    &_hidden_traits(ty),
+    t => if((above.len() < usize(8)) && !above.iter().any({ t }(x) => Rc.ptr_eq(x, t)), {
+      mut(inside) := above.clone();
+      inside.push(Rc.clone(t.*));
+      for(&_member_sigs(t), sig => {
         inner := _labels_of(sig);
         slots := _slots_after_self(sig, true);
-        for(&slots, x => try(recur(w, x, param, &inner, bindings, depth + usize(1), marks)));
-      })
-    );
-  });
+        for(&slots, x => try(recur(w, x, param, &inner, bindings, &inside, marks)));
+      });
+    })
+  );
   .Ok(())
 });
 /// The slots of `sig`, the parameters and the result, without the receiver of a member
@@ -988,7 +992,7 @@ _marks_of :: (fn(w : &mut TypeWalk, sig : &TypeValue, bindings : &ArrayList(Type
   while(k < slots.len(), k = (k + usize(1)), {
     mut(marks) := ArrayList(_Mark).new();
     is_result := (has_result && ((k + usize(1)) == slots.len()));
-    try(_mark_slot(w, &slots(k), if(is_result, Option(usize).None, Option(usize).Some(k + first)), &labels, bindings, usize(0), &mut marks));
+    try(_mark_slot(w, &slots(k), if(is_result, Option(usize).None, Option(usize).Some(k + first)), &labels, bindings, &ArrayList(TypeValue).new(), &mut marks));
     all.push(marks);
   });
   .Ok(all)
@@ -1098,6 +1102,10 @@ _traits_fit :: (fn(w : &mut TypeWalk, from : &ArrayList(TypeValue), from_binding
   want := with_supertraits(into);
   (t : usize) = usize(0);
   while(t < want.len(), t = (t + usize(1)), {
+    // One object says one thing. `Error`, which has a member over a `Dyn(Error)`, ends here.
+    if(have.iter().any({ &want, t }(x) => Rc.ptr_eq(x, &want.*(t))), {
+      continue;
+    });
     theirs := _member_sigs(&want(t));
     ours := match(_same_trait(&have, &want(t)), .Some(x) => _member_sigs(&x), .None => ArrayList(TypeValue).new());
     (m : usize) = usize(0);
@@ -1138,9 +1146,12 @@ _slots_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayLi
 /// position for the origins that its members name, so nothing follows one of them from the
 /// first to the second. The function type that is the value's own is not compared.
 dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeView, into : &TypeView, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))(_dyns_fit(w, &from.ty, &from.bindings, &into.ty, &into.bindings, usize(0), false));
-_dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayList(TypeBinding), into : &TypeValue, into_bindings : &ArrayList(TypeBinding), depth : usize, in_slot : bool, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(64))), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+_dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayList(TypeBinding), into : &TypeValue, into_bindings : &ArrayList(TypeBinding), depth : usize, in_slot : bool, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(16)) || Rc.ptr_eq(from, into)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  if(Rc.ptr_eq(from, into), {
+    return(.Ok(true));
+  });
   // No type that is written is as deep.
-  if(depth > usize(64), {
+  if(depth > usize(16), {
     return(.Ok(false));
   });
   a := _type_of_variable(from, from_bindings);
