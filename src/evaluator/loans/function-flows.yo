@@ -5,7 +5,8 @@
 //! position (`positions`), so no flow of the facts carries what it says. This file reads the
 //! finished body, where each move of a value is an operand that goes to a place of a known
 //! type, so nothing is left out: an element, a field and its default, a payload, a
-//! binding, an assignment, an argument, a result. The evaluator judges the forms of a
+//! binding, an assignment, an argument, a result, and a reference to a place that holds one,
+//! which a caller reads or writes as the type of the reference says. The evaluator judges the forms of a
 //! store that it knows where they are written (`raise_function_value_origin_mismatch`),
 //! with a message that names the slot; the pass refuses what it let through (`decide.yo`).
 //!
@@ -14,7 +15,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Body, StmtId, DataId, Operand, AggregateKind, CastKind } :: import("../../yir/body.yo");
 { operand_type, place_type, callee_sig, step_base, sig_params, sig_result } :: import("../../yir/place-type.yo");
-{ TypeValue, SharedList, no_labels, t_origin_spelled_names, origins_in_order } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, no_labels, t_reference, t_origin_spelled_names, origins_in_order } :: import("../../types/definitions.yo");
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { TypeWalk, TypeStep, ShapeError, part, type_view, function_of } :: import("./relate.yo");
 { function_fits, function_fits_with } :: import("./ties.yo");
@@ -248,6 +249,19 @@ _part_type :: (fn(w : &mut TypeWalk, kind : AggregateKind, ty : &TypeValue, i : 
 _function_moved :: (fn(body : &Body, operand : Operand, ensures(match(&given, .Some(t) => _holds_function(t, u32(0)), .None => true))) -> (given : Option(TypeValue)))(
   match(operand_type(body, operand), .Ok(t) => if(_holds_function(&t, u32(0)), .Some(t), .None), .Err(_) => .None)
 );
+/// The type of the reference that statement `stmt` makes of a place, when a function is in
+/// that place.
+_function_lent :: (fn(body : &Body, stmt : StmtId, requires(usize(stmt) < body.stmts.len()), ensures(match(&given, .Some(t) => match(t, Rc(.Reference(..)) => true, _ => false), .None => true))) -> (given : Option(TypeValue)))(
+  match(
+    &body.stmts(usize(stmt)),
+    .Assign(_, rv) => match(
+      rv,
+      .Ref(is_mut, place, _) => match(place_type(body, place.*), .Ok(t) => if(_holds_function(&t, u32(0)), Option(TypeValue).Some(t_reference(&t, is_mut.*)), .None), .Err(_) => .None),
+      _ => .None
+    ),
+    _ => .None
+  )
+);
 /// A value of type `given` goes to a place of type `asked`.
 _goes_to :: (fn(w : &mut TypeWalk, body : &Body, given : &Option(TypeValue), asked : &Option(TypeValue), stmt : StmtId, found : &mut ArrayList(FunctionFlow), ensures(found.len() >= old(found.len()))) -> Result(unit, ShapeError))({
   from := match(given, .Some(t) => Rc.clone(t), .None => return(.Ok(())));
@@ -287,7 +301,12 @@ _statement :: (fn(w : &mut TypeWalk, body : &Body, stmt : StmtId, found : &mut A
         });
         _goes_to(w, body, &sig_result(&sig), &into, stmt, found)
       },
-      _ => .Ok(())
+      .Ref(..) => _goes_to(w, body, &_function_lent(body, stmt), &into, stmt, found),
+      .AddrOf(_) => .Ok(()),
+      .Discriminant(_) => .Ok(()),
+      .Len(_) => .Ok(()),
+      .Prim(..) => .Ok(()),
+      .Opaque(..) => .Ok(())
     ),
     _ => .Ok(())
   )
