@@ -13,9 +13,7 @@
 //! that the compiler wrote is not asked either (the drop function of a counted cell
 //! takes the payload out of its `self : &Self`).
 { ArrayList } :: import("std/collections/array-list");
-{ Body, BodyKind, StmtId, PlaceId, Access, AccessKind, Operand, stmt_accesses } :: import("../../yir/body.yo");
-{ has_drop_glue, operand_type } :: import("../../yir/place-type.yo");
-{ type_carries_origin } :: import("../../types/utils.yo");
+{ Body, BodyKind, StmtId, PlaceId, Access, AccessKind, stmt_accesses } :: import("../../yir/body.yo");
 /// Why a place is read-only.
 ReadOnly :: enum(Reference, Counted, Unmarked);
 derive(ReadOnly, Copy, Clone, Eq(ReadOnly));
@@ -63,11 +61,6 @@ read_only :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.pla
   });
   why
 });
-/// Nothing of the value at `place` is to be dropped and it holds no reference: a move of
-/// it leaves it there as it was. The copy that a `mut(name)` pattern makes of an enum is one.
-_is_plain :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!plain || !body.places.is_empty())) -> (plain : bool))(
-  match(operand_type(body, Operand.Move(place : place)), .Ok(ty) => (!has_drop_glue(&ty) && !type_carries_origin(&ty)), .Err(_) => false)
-);
 /// Every write of `body` to a read-only place, in the order of its statements. The
 /// initializer of a module-level binding stores the binding.
 read_only_writes :: (fn(body : &Body, ensures(found.is_empty() || !body.stmts.is_empty())) -> (found : ArrayList(ReadOnlyWrite)))({
@@ -82,7 +75,7 @@ read_only_writes :: (fn(body : &Body, ensures(found.is_empty() || !body.stmts.is
     stmt_accesses(body, StmtId(s), &mut accesses);
     for(&accesses, access => {
       if(
-        _writes(access.*.kind) && !((access.*.kind == AccessKind.Move) && _is_plain(body, access.*.place)),
+        _writes(access.*.kind),
         match(
           read_only(body, access.*.place),
           .Some(why) => if(!((why == ReadOnly.Unmarked) && (body.kind == BodyKind.Init) && (access.*.kind == AccessKind.Assign)), {

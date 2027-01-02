@@ -81,6 +81,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { is_unsized_str_type } :: import("../../types/guards.yo");
 { t_bool, t_usize } :: import("../../types/creators.yo");
+{ bits_of } :: import("./places.yo");
 { type_requires_explicit_copy, type_requires_comptime_modifier, type_holds_no_reference } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { variable_is_reference_binding } :: import("../utils.yo");
@@ -597,8 +598,8 @@ _declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr,
 });
 /// `to = aggregate(the fields of from)`: a second value of a type that is not
 /// `Copy` and holds nothing to drop. A field that is not `Copy` is rebuilt
-/// first, in a temporary. An enum or an array of such a type is moved: that
-/// leaves its bits where they are, which `modes.yo` lets a read-only place bear.
+/// first, in a temporary. An enum or an array of such a type is read through its
+/// address: its bits are its value, and the part stays as it was.
 _rebuild :: (
   fn(lx : &mut Lower, from : PlaceId, to : PlaceId, node : &AstExpr, requires((lx.scopes.len() > usize(0)) && (usize(from) < lx.b.body.places.len())), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
@@ -611,8 +612,8 @@ _rebuild :: (
     _ => Option(usize).None
   );
   if(fields.is_none() && !has_drop_glue(&ty), {
-    p := lx.node_prov(node);
-    _s := lx.assign(to, Rvalue.Use(operand : Operand.Move(place : from)), p);
+    bits := bits_of(lx, from, &ty, node);
+    _s := lx.assign(to, Rvalue.Use(operand : bits), lx.node_prov(node));
     return(.Ok(()));
   });
   n := match(fields, .Some(count) => count, .None => return(.Err(lx.fault("match-mut-copy", `a \`mut(name)\` pattern copies a \`${type_to_string_for_message(&ty)}\`, which is not Copy and is neither a struct nor a tuple`, node))));
