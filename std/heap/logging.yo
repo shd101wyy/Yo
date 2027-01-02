@@ -143,7 +143,7 @@ impl(
 unsafe(impl(_LoggingKind, Sync()));
 /// A wrapper over another allocator that logs its calls. See the module
 /// notes.
-LoggingAllocator :: struct(ticket : usize);
+LoggingAllocator :: struct(_ticket : usize);
 impl(
   LoggingAllocator,
   /// An allocator over `child` whose calls are written to the log at `level`
@@ -157,20 +157,20 @@ impl(
     // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
     unsafe(r.* = _Record(child : child, level : level));
     t := unsafe(registry.open((*void)(r)));
-    LoggingAllocator(ticket : t)
+    LoggingAllocator(_ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    unsafe(Allocator.from_raw((*_LoggingKind)(registry.ctx_of(self.ticket).unwrap())))
+    unsafe(Allocator.from_raw((*_LoggingKind)(registry.ctx_of(self._ticket).unwrap())))
   ),
   /// Panics if a block placed through this allocator is live. Afterwards
   /// every `Allocator` value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      r := registry.close(self.ticket, "LoggingAllocator dropped");
+      r := registry.close(self._ticket, "LoggingAllocator dropped");
       unsafe(GlobalAllocator.free(.Some(r)));
     })
   )

@@ -25,7 +25,7 @@
 { CParam, Carries } :: import("../shared/prototype.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
-{ Prototype, c_prototype, c_slot_prototype, prototype_of } :: import("./abi.yo");
+{ Prototype, c_prototype, c_value_prototype, c_slot_prototype, prototype_of } :: import("./abi.yo");
 { IrValue } :: import("./writer.yo");
 { Printer, COutside, value_base } :: import("./places.yo");
 { type_of_operand } :: import("./ops.yo");
@@ -171,11 +171,10 @@ _bridge :: (
 _listed :: (fn(name : &String, args : &ArrayList(String), ensures(text.starts_with(name.as_str()))) -> (text : String))(`${name}(${args.join(", ")})`);
 /// The arguments of a call as C parameters: what each carries, and its type.
 _Passed :: struct(carries : ArrayList(CParam), types : ArrayList(TypeValue));
-/// `operands` as the parameters of `sig` from `first` on take them. One beyond
-/// the declared ones is passed as its own type.
-/// `of_slot`: `sig` is the method type of a `Dyn` vtable slot, not of a function.
-_passed :: (fn(p : &Printer, body : &Body, sig : &TypeValue, of_slot : bool, first : usize, operands : &ArrayList(Operand), ensures(match(&r, .Ok(passed) => ((passed.types.len() == operands.len()) && (passed.carries.len() == operands.len())), .Err(_) => true))) -> (r : Result(_Passed, Unprinted)))({
-  found_proto := if(of_slot, c_slot_prototype(sig, &p.target), c_prototype(sig, false, &p.target));
+/// `operands` as the parameters of `sig` from `first` on take them, which
+/// `found_proto` is the prototype of. One beyond the declared ones is passed as
+/// its own type.
+_passed :: (fn(body : &Body, sig : &TypeValue, found_proto : Option(Prototype), first : usize, operands : &ArrayList(Operand), ensures(match(&r, .Ok(passed) => ((passed.types.len() == operands.len()) && (passed.carries.len() == operands.len())), .Err(_) => true))) -> (r : Result(_Passed, Unprinted)))({
   proto := match(found_proto, .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a call of what is no function")))));
   declared := proto.types.len();
   given := (operands.len() + first);
@@ -224,7 +223,7 @@ stand_in :: (fn(p : &mut Printer, n : &mut Dyn(CNames), spelling : &String, sig 
 });
 /// The call of `spelling`, a C function of the Yo type `sig`, with `operands`.
 c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &String, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
-  mut(passed) := try(_passed(p, body, sig, false, usize(0), operands));
+  mut(passed) := try(_passed(body, sig, c_prototype(sig, false, &p.target), usize(0), operands));
   result := try(_returned(p, sig));
   name := spelling.clone();
   if(starts_a_thread(spelling) && !operands.is_empty(), {
@@ -253,7 +252,7 @@ c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &
 /// The call of the function value `target` of type `sig`, whose parameters end
 /// in `...`: C promotes the arguments beyond the declared ones.
 variadic_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, target : Operand, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
-  passed := try(_passed(p, body, sig, false, usize(0), operands));
+  passed := try(_passed(body, sig, c_value_prototype(sig, &p.target), usize(0), operands));
   result := try(_returned(p, sig));
   mut(carries) := ArrayList(CParam).from([CParam(yo : .None, carries : Carries.Value, by_ref : false),]);
   mut(types) := ArrayList(TypeValue).new();
@@ -271,7 +270,7 @@ variadic_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, targe
 /// at. `takes_self`: the receiver is the first parameter of `sig`. `is_method`:
 /// the member is a method, and not the call of a closure trait.
 dyn_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, label : &String, recv : Operand, takes_self : bool, is_method : bool, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
-  passed := try(_passed(p, body, sig, is_method, if(takes_self, usize(1), usize(0)), operands));
+  passed := try(_passed(body, sig, if(is_method, c_slot_prototype(sig, &p.target), c_value_prototype(sig, &p.target)), if(takes_self, usize(1), usize(0)), operands));
   result := try(_returned(p, sig));
   own := step_base(&try(type_of_operand(body, recv)));
   mut(carries) := ArrayList(CParam).from([CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&own)),]);

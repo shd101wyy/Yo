@@ -1,15 +1,27 @@
 // Clauses that reach a place outside: one takes an address, one lends as
-// `&mut`, one writes through a pointer.
+// `&mut` and one writes. A clause may not do the last two with a name from outside
+// (E0959), so they go through a raw pointer that the clause binds.
 Slot :: struct(value : u32);
 _peek :: (fn(s : &mut Slot) -> bool)(s.value < u32(9));
 place_of :: (fn(s : &mut Slot, ensures(r == unsafe(addr_of(s.value)))) -> (r : *u32))(unsafe(addr_of(s.value)));
-lent :: (fn(s : &mut Slot, ensures(_peek(r))) -> (r : &mut(Slot, s)))(&mut s.*);
+lent :: (
+  fn(
+    s : &mut Slot,
+    ensures(
+      unsafe({
+        at := addr_of(r.*);
+        _peek(&mut at.*)
+      })
+    )
+  ) -> (r : &mut(Slot, s))
+)(&mut s.*);
 written :: (
   fn(
     p : *u32,
     ensures(
       unsafe({
-        p.* = u32(1);
+        at := p;
+        at.* = u32(1);
         true
       })
     )

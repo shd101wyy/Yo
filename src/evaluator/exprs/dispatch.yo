@@ -228,7 +228,8 @@ import("std/fmt");
 { ast_expr_is_atom_of, ast_expr_is_infix_op_fn_call, synthesized_call } :: import("../../expr.yo");
 { TokenKind } :: import("../../token.yo");
 { Environment, Variable, find_variable_in_env } :: import("../../env.yo");
-{ EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn, resolve_pending_definition } :: import("../context.yo");
+{ judge_owed_drops } :: import("../values/drop-glue.yo");
+{ EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn, set_program_end_fn, resolve_pending_definition } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
@@ -237,7 +238,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
-{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend, new_expr_info, expr_info_set_lowered_to, record_lowering } :: import("../../expr-info.yo");
+{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend, new_expr_info, expr_info_set_lowered_to, record_lowering, yield_reference_mode } :: import("../../expr-info.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { evaluate_expression_raw, set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
@@ -1569,7 +1570,10 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   if(match(transparent_operand_id(ast_expr_id(expr)), .Some(settled) => (settled == ast_expr_id(result)), .None => false), {
     return(());
   });
-  at_binder := binder_read_take(expr);
+  // A `yield` whose resume type is a reference is a call that returns one: bare at
+  // an open binder it is ambiguous, which the call says (`reject_ambiguous_reference`).
+  // The argument of any other call took the mark before.
+  at_binder := (binder_read_take(expr) && yield_reference_mode(ast_expr_id(result)).is_none());
   // Already the reference value: an inner evaluation of the same node (a
   // one-expression block shares its tail's id) made it one in this
   // evaluation. For a projection call the type alone cannot tell: at
@@ -1692,6 +1696,7 @@ register_evaluate_expression :: (fn() -> unit)({
   register_pending_definition_forcer();
   set_module_end_fn(judge_overlaps_to_ask);
   set_module_statement_fn(yir_module_statement);
+  set_program_end_fn(judge_owed_drops);
   register_function_value_marker();
   ()
 });

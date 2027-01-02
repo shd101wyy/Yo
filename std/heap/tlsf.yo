@@ -606,7 +606,7 @@ impl(
 unsafe(impl(_TlsfKind, Sync()));
 /// A TLSF allocator over a buffer lent for the allocator's whole life. See
 /// the module notes.
-TlsfAllocator :: struct(buf : &mut [u8], ticket : usize);
+TlsfAllocator :: struct(_buf : &mut [u8], _ticket : usize);
 impl(
   TlsfAllocator,
   /// An allocator over `buf`. The buffer stays lent until the allocator is
@@ -622,18 +622,18 @@ impl(
     // SAFETY: `r` is a fresh block of `size_of(TlsfHeap)` bytes.
     unsafe(r.* = TlsfHeap.over(__yo_slice_ptr(buf), __yo_slice_len(buf)));
     t := unsafe(registry.open((*void)(r)));
-    TlsfAllocator(buf : buf, ticket : t)
+    TlsfAllocator(_buf : buf, _ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    unsafe(Allocator.from_raw((*_TlsfKind)(registry.ctx_of(self.ticket).unwrap())))
+    unsafe(Allocator.from_raw((*_TlsfKind)(registry.ctx_of(self._ticket).unwrap())))
   ),
   /// The bytes of the buffer the heap uses, control block included.
   capacity : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(TlsfHeap.capacity(_heap(s)));
     unsafe(registry.leave(s));
     n
@@ -641,21 +641,21 @@ impl(
   /// Bytes in blocks placed here and not freed, block headers and owner
   /// prefixes included.
   used_bytes : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(TlsfHeap.live_bytes(_heap(s)));
     unsafe(registry.leave(s));
     n
   }),
   /// The most `used_bytes` has been.
   peak_bytes : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(TlsfHeap.peak_bytes(_heap(s)));
     unsafe(registry.leave(s));
     n
   }),
   /// Blocks placed here and not yet freed.
   live_blocks : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(registry.live_of(s));
     unsafe(registry.leave(s));
     n
@@ -664,7 +664,7 @@ impl(
   /// value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      r := registry.close(self.ticket, "TlsfAllocator dropped");
+      r := registry.close(self._ticket, "TlsfAllocator dropped");
       unsafe(GlobalAllocator.free(.Some(r)));
     })
   )

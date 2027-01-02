@@ -13,8 +13,9 @@
 { RefCell } :: import("std/sync/refcell");
 { scope_release_depth, scope_release_set_depth } :: import("../../expr-info.yo");
 { reject_idle_tests } :: import("../test-body.yo");
-{ loan_errors_swallowed, no_verdict_error } :: import("../loans/verdicts.yo");
-{ unanswered_error } :: import("../loans/expected.yo");
+{ loan_errors_swallowed, no_verdict_error, drop_no_verdict_since } :: import("../loans/verdicts.yo");
+{ unanswered_error, drop_unanswered_since } :: import("../loans/expected.yo");
+{ owed_drops_forget } :: import("../loans/owed-drops.yo");
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
@@ -103,7 +104,8 @@
   forcing_depths,
   truncate_forcing_depths,
   ExpectedTypeCtx,
-  judge_module_end
+  judge_module_end,
+  judge_program_end
 } :: import("../context.yo");
 { stable_sns_module_id, module_text, line_of_row } :: import("../../utils.yo");
 { constant_object_key, is_constant_data, member_object, record_member_object } :: import("../../constant-object.yo");
@@ -114,7 +116,7 @@
 { is_valid_variable_name } :: import("../utils.yo");
 { format_error_message, format_error_message_with_help, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
 { E_MODULE_FIELD_NOT_FOUND, E_STATEMENT_NOTHING_RUNS } :: import("../../diagnostics.yo");
-{ is_overload_set_capable_file, judge_pending_unsafe_wraps } :: import("../memory-safety.yo");
+{ is_overload_set_capable_file, judge_pending_unsafe_wraps, drop_pending_unsafe_wraps_since } :: import("../memory-safety.yo");
 { raise_pass_errors } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 /// Result type for `evaluate_anonymous_module_begin_exprs`.
@@ -1310,6 +1312,14 @@ evaluate_anonymous_module_begin_exprs :: (
   // inside an earlier walk must not leave its depth behind.
   mw_saved_depth := scope_release_depth();
   scope_release_set_depth(usize(0));
+  // What a program that was refused left waiting is no part of the next one
+  // (`yo check <dir>`, `--watch`, the language server).
+  if(defer_definitions && prev_mod_exprs.is_none(), {
+    owed_drops_forget();
+    drop_no_verdict_since(usize(0));
+    drop_unanswered_since(usize(0));
+    drop_pending_unsafe_wraps_since(usize(0));
+  });
   result := _run_module_walk(begin_exprs, init_env, ctx, allow_partial_module, keep_frame_at_end, defer_definitions);
   scope_release_set_depth(mw_saved_depth);
   match(
@@ -1334,6 +1344,8 @@ evaluate_anonymous_module_begin_exprs :: (
     // The outermost walk is the program's: whatever calls a function has been
     // evaluated.
     if(prev_mod_exprs.is_none(), {
+      // A value is dropped by no call that the program writes.
+      try(judge_program_end(&result.env, ctx));
       match(no_verdict_error(), .Some(fault) => return(.Err(dyn(Box.new(fault)))), .None => ());
       match(unanswered_error(), .Some(waiting) => return(.Err(dyn(Box.new(waiting)))), .None => ());
     });

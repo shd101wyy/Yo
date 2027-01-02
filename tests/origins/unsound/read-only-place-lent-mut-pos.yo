@@ -1,0 +1,71 @@
+// expect: accept
+// issues/fixed/2027-01-02-a-mut-borrow-of-a-read-only-place-in-a-form-no-rule-asks.md
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+T :: trait(go : (fn(self : &mut Self) -> unit));
+impl(
+  String,
+  T(
+    go : (fn(self : &mut Self) -> unit)({
+      self.* = String.from("x");
+    })
+  )
+);
+S :: struct(f : String);
+H :: struct(r : &mut String);
+wm :: (fn(a : &mut String) -> unit)({
+  a.* = String.from("x");
+});
+first :: (fn(x : &mut [String]) -> unit)({
+  x(usize(0)) = String.from("x");
+});
+call :: (fn(z : &mut Dyn(T)) -> unit)({
+  z.go();
+});
+result :: (fn(p : &mut S) -> &mut Dyn(T))(dyn(&mut p.f));
+each_form :: (fn(p : &mut S) -> unit)({
+  {
+    (z : &mut Dyn(T)) = dyn(&mut p.f);
+    z.go();
+  };
+  call(dyn(&mut p.f));
+  result(&mut p.*).go();
+  wm(a : &mut p.f);
+  {
+    mut(l) := ArrayList(&mut String).new();
+    l.push(&mut p.f);
+    l(usize(0)).* = String.from("y");
+  };
+  {
+    mut(o) := String.from("o");
+    mut(h) := H(r : &mut o);
+    h.r = &mut p.f;
+    h.r.* = String.from("x");
+  };
+  {
+    q := &mut p.f;
+    (c : Impl(FnOnce() -> unit)) = ({ k : &mut q.* }() => {
+      k.* = String.from("z");
+    });
+    c();
+  };
+});
+(mut(G) : Option(i32)) = .Some(i32(1));
+main :: (fn() -> unit)({
+  mut(v) := S(f : String.from("a string that is long enough for the heap"));
+  each_form(&mut v);
+  println(&v.f);
+  mut(a) := Array(String, 2)(String.from("a string that is long enough for the heap"), String.from("b"));
+  first(unsize(&mut a));
+  println(&a(usize(0)));
+  match(
+    &mut G,
+    .Some(s) => {
+      s.* = i32(2);
+    },
+    .None => ()
+  );
+  println(match(G, .Some(n) => n, .None => i32(0)));
+});
+export(main);

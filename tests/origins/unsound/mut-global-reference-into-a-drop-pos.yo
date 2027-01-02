@@ -1,0 +1,32 @@
+// expect: accept
+// mut-global-reference-into-a-drop's positive twin: a copy made before is no part of the module.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Held :: struct(number : i32, text : String);
+(mut(Shared) : Held) = Held(number : i32(1), text : String.from("the text of a module-level place, on the heap"));
+replace_it :: (fn() -> unit)({
+  Shared = Held(number : i32(2), text : String.from("x"));
+});
+show :: (fn(text : &String) -> unit)({
+  replace_it();
+  println(text);
+});
+View :: struct(text : &String);
+impl(
+  generic(p : Origin),
+  View,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      replace_it();
+      println(self.text);
+    })
+  )
+);
+main :: (fn() -> unit)({
+  text := Shared.text.clone();
+  r := &text;
+  {
+    _view := View(text : r);
+  };
+});
+export(main);

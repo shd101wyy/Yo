@@ -266,7 +266,7 @@ contention.
 
 Every lock in `std/sync` records its holder, so misuse is a **panic** with a message naming the
 API, on every platform, never the OS primitive's undefined behaviour: locking a mutex again from
-the thread that holds it, unlocking from another thread, `Condvar.wait_with(m)` without holding `m`,
+the thread that holds it, unlocking from another thread, `Condvar.wait_with(m, v)` without holding `m`,
 and a `Once` initializer that re-enters its own `Once` all trap.
 `try_with_lock` answers `.None` for the holder on
 Windows too, where the underlying `CRITICAL_SECTION` would have recursed.
@@ -316,6 +316,22 @@ This is structurally guaranteed by the compiler, so the lock window cannot escap
 Unlock is automatic — a private unlocker object releases the lock when the closure returns, guaranteeing structured unlock pairing.
 
 **Re-entrant locking panics.** Calling `with_lock` from inside another `with_lock` on the same mutex, on the same thread, panics with `Mutex: locked again by the thread that already holds it` on every platform, where Rust's `std::sync::Mutex` may deadlock or panic. Yo does not provide a reentrant mutex.
+
+**Waiting on a `Condvar`** releases the mutex while the thread is parked, so the wait takes the value that the body was lent: `cv.wait_with(m, v)`, or `cv.wait_timeout_with(m, v, timeout)` with a deadline. Another thread may change or replace the value in the meantime. A reference into it that was taken before the wait and is used after it is therefore E0911; `v` itself is good again when the wait returns. A `v` that is not the value of `m` panics.
+
+```yo
+{ Mutex } :: import("std/sync/mutex");
+{ Condvar } :: import("std/sync/condvar");
+
+wait_until_ready :: (fn(m : &Mutex(bool), cv : &Condvar) -> unit)(
+  m.with_lock({ &m, &cv }(ready) => {
+    // A wake may be spurious: check the condition again.
+    while(!ready.*, {
+      cv.wait_with(m, ready);
+    });
+  })
+);
+```
 
 On one thread, the closure-scoped counterpart is `RefCell(T)` (`std/sync/refcell`): `with` and `with_mut` check exclusivity at run time and panic on a conflict instead of blocking. A `RefCell` is `Send` when `T` is and never `Sync`, so `Arc(RefCell(T))` is rejected: across threads, use `Arc(Mutex(T))`.
 
@@ -476,7 +492,7 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 | Layer                      | What's Trusted                                 | What's Enforced                                                                                                                                      |
 | -------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **User code** (no `unsafe(...)`) | Nothing                                        | All cross-thread sharing goes through `std/sync/` primitives. Manual Send and Sync impls rejected. Atomic-object writes rejected (field and index assignment, `&mut` arguments, `&mut self` receivers). Non-Send captures rejected. A function value crossing threads is judged by what it captures and what its code reaches; a bare `fn` field or payload is not Send. |
-| **`std/` bodies** | Their own module-level globals are synchronized (`std/log` under a mutex, the html tables under a lock); a `Drop` impl only frees storage and drops its elements | The check follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
+| **`std/` bodies** | Their own module-level globals are synchronized (`std/log` under a mutex, the environment that `std/env` reads and writes and the html tables each under a lock); a `Drop` impl only frees storage and drops its elements | The check follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
 | **`std/sync/`** | Primitive bodies implement contracts correctly | Manual Send and Sync impls require `// SAFETY:` comments. Each `std/sync` type (an OS primitive, a C11 atomic or a raw pointer in a private `Box`) opts in with them; any other atomic object must have `Sync` fields. |
 | **Codegen runtime**        | Atomic RC ops use correct memory ordering      | C11 `atomic_fetch_add_explicit(..., relaxed)` for increment, `atomic_fetch_sub_explicit(..., acq_rel)` for decrement.                                |
 | **`extern("c", ...)`**     | C functions are reentrant-safe                 | Out of scope — same audit boundary as the memory-safety pass.                                                                                        |

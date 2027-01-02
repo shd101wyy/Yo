@@ -1756,3 +1756,50 @@ test("the object of a Box(Dyn) is written through a mut(...) binding only", {
   };
   assert(c.n == i32(3), "a `&mut Dyn` binding is written through, not written");
 });
+// A type over an origin behind a lent `Dyn`: an `impl` that is generic in origins alone makes no
+// instance, so the table takes its own function.
+_DoCount :: trait(
+  count : (fn(self : &Self, by : usize) -> usize),
+  more : (fn(self : &mut Self) -> unit),
+  (twice : (fn(self : &Self) -> usize)) ?= (self -> (self.count(usize(0)) * usize(2)))
+);
+_DoView :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(String, p), n : usize));
+impl(
+  generic(p : Origin),
+  _DoView(p),
+  _DoCount(
+    count : ((self, by) -> (self.at.len() + self.n + by)),
+    more : (
+      self -> {
+        self.n = (self.n + usize(10));
+      }
+    )
+  )
+);
+_DoPair :: (fn(comptime(p) : Origin, comptime(T) : Type) -> comptime(Type))(struct(at : &(String, p), other : T, n : usize));
+impl(
+  generic(p : Origin, T : Type),
+  _DoPair(p, T),
+  _DoCount(
+    count : ((self, by) -> (self.at.len() + self.n + by)),
+    more : (
+      self -> {
+        self.n = (self.n + usize(10));
+      }
+    )
+  )
+);
+_do_count :: (fn(d : &mut Dyn(_DoCount)) -> usize)({
+  d.more();
+  d.count(usize(100))
+});
+test("dyn(&v) of a type with an origin parameter", {
+  text := String.from("abc");
+  mut(view) := _DoView(text)(at : &text, n : usize(0));
+  mut(pair) := _DoPair(text, i32)(at : &text, other : i32(1), n : usize(5));
+  assert(_do_count(dyn(&mut view)) == usize(113), "generic in an origin alone");
+  assert(_do_count(dyn(&mut pair)) == usize(118), "generic in an origin and a type");
+  (d : &Dyn(_DoCount)) = dyn(&view);
+  assert(d.count(usize(1)) == usize(14), "through a `&Dyn`");
+  assert(d.twice() == usize(26), "the trait's default");
+});

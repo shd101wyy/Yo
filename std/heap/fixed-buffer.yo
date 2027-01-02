@@ -160,7 +160,7 @@ impl(
 unsafe(impl(_FixedBufferKind, Sync()));
 /// A bump allocator over a buffer lent for the allocator's whole life. See the
 /// module notes.
-FixedBufferAllocator :: struct(buf : &mut [u8], ticket : usize);
+FixedBufferAllocator :: struct(_buf : &mut [u8], _ticket : usize);
 impl(
   FixedBufferAllocator,
   /// An allocator over `buf`. The buffer stays lent until the allocator is
@@ -175,18 +175,18 @@ impl(
     // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
     unsafe(r.* = _Record(base : __yo_slice_ptr(buf), len : __yo_slice_len(buf), top : usize(0)));
     t := unsafe(registry.open((*void)(r)));
-    FixedBufferAllocator(buf : buf, ticket : t)
+    FixedBufferAllocator(_buf : buf, _ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    unsafe(Allocator.from_raw((*_FixedBufferKind)(registry.ctx_of(self.ticket).unwrap())))
+    unsafe(Allocator.from_raw((*_FixedBufferKind)(registry.ctx_of(self._ticket).unwrap())))
   ),
   /// The buffer's length in bytes.
   capacity : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(_record(s).*.len);
     unsafe(registry.leave(s));
     n
@@ -194,14 +194,14 @@ impl(
   /// Bytes of the buffer in use: the bump offset, alignment padding and owner
   /// prefixes included.
   used_bytes : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(_record(s).*.top);
     unsafe(registry.leave(s));
     n
   }),
   /// Blocks placed here and not yet freed.
   live_blocks : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(registry.live_of(s));
     unsafe(registry.leave(s));
     n
@@ -209,7 +209,7 @@ impl(
   /// Rewind to an empty buffer. Panics if a block placed here is live.
   /// `Allocator` values made before the reset stay valid.
   reset : (fn(self : &mut Self) -> unit)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     unsafe(registry.require_empty(s, "FixedBufferAllocator.reset", "the reset"));
     r := unsafe(_record(s));
     unsafe(r.*.top = usize(0));
@@ -219,7 +219,7 @@ impl(
   /// value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      r := registry.close(self.ticket, "FixedBufferAllocator dropped");
+      r := registry.close(self._ticket, "FixedBufferAllocator dropped");
       unsafe(GlobalAllocator.free(.Some(r)));
     })
   )

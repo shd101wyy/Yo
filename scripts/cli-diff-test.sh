@@ -234,14 +234,12 @@ run_with_timeout() {
 # byte-exact) then GOLDEN-DIFFs on a Windows host on framing bytes alone
 # (found 2026-10-06 scoring lsp-member-definition after the develop merge:
 # `tr -d '\r'` on the golden made it byte-identical to the normalized run).
-# GNU sed's --binary flag opens files in binary mode; it exists only on builds
-# with a text/binary distinction (Cygwin, MSYS), so probe it and fall back to
-# plain sed — which is already byte-exact on POSIX — everywhere else.
-if printf 'x\r\n' | sed --binary -e p 2>/dev/null | od -An -c | grep -q '\\r'; then
-  SED=(sed --binary)
-else
-  SED=(sed)
-fi
+# GNU sed's --binary flag opens files in binary mode. Bash says which system this
+# is, and no program is asked.
+case "$OSTYPE" in
+  msys* | cygwin*) SED=(sed --binary) ;;
+  *) SED=(sed) ;;
+esac
 
 # Artifacts that are legitimately allowed to differ byte-for-byte between runs
 # (emitted C, object files, linked binaries) or that are pure noise. A case may
@@ -509,17 +507,14 @@ if [[ -n "$SHARD" ]]; then
   [[ ${#CASES[@]} -eq 0 ]] && { echo "error: shard $SHARD selects no case" >&2; exit 2; }
 fi
 
-# A case has a HOME of its own and no network, and on Linux and Windows `yo` compiles with its own C toolchain: found, or
-# fetched, once for all cases, here.
-TOOLCHAIN=
-if [[ "$(uname)" == Linux || "$(uname)" == MINGW* || "$(uname)" == MSYS* ]]; then
-  TOOLCHAIN=${YO_TOOLCHAIN_DIR:-$("$YO_SELF_BIN" toolchain path 2>/dev/null)}
-  if [[ -z "$TOOLCHAIN" ]]; then
-    "$YO_SELF_BIN" toolchain install >&2 || exit 2
-    TOOLCHAIN=$("$YO_SELF_BIN" toolchain path)
-  fi
-  TOOLCHAIN=${TOOLCHAIN%$'\r'}
+# A case has a HOME of its own and no network, and `yo` compiles with its own C toolchain: found, or fetched, once for all
+# cases, here.
+TOOLCHAIN=${YO_TOOLCHAIN_DIR:-$("$YO_SELF_BIN" toolchain path 2>/dev/null)}
+if [[ -z "$TOOLCHAIN" ]]; then
+  "$YO_SELF_BIN" toolchain install >&2 || exit 2
+  TOOLCHAIN=$("$YO_SELF_BIN" toolchain path)
 fi
+TOOLCHAIN=${TOOLCHAIN%$'\r'}
 
 # ── run the case ────────────────────────────────────────────────────────────
 # Runs every line of the case's `cmd` in a fresh sandbox.
@@ -663,7 +658,9 @@ for cdir in "${CASES[@]}"; do
     extra_ignores+=$'\n*_ir.ll\n*_ir[0-9][0-9][0-9].ll\n*_chunk[0-9][0-9][0-9].c\n*_chunk_headers.c'
     said='^\[emit\] llvm: printed [0-9]+ of '
     grep -q '^chunks: ' "$cdir/expected_stdout" 2>/dev/null || said+='|^chunks: [0-9]+ unit'
-    grep -vE "$said" "$work/run.out" > "$work/run.kept" || true
+    # MSYS's grep, as its sed, drops the \r of a line end, and with it those of
+    # the LSP frames.
+    SAID="$said" perl -Mbytes -ne 'print unless /$ENV{SAID}/' "$work/run.out" > "$work/run.kept"
     mv "$work/run.kept" "$work/run.out"
   fi
   apply_stdout_filters "$work/run.out"
