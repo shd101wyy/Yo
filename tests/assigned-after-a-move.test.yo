@@ -1,0 +1,267 @@
+//! A variable that was moved and then assigned holds the new value, and every way
+//! out drops it: the source order of the move and the exit does not say so
+//! (issues/fixed/2027-01-02-a-value-assigned-after-a-move-is-not-dropped-at-a-return.md).
+//! Each function makes values in every path, and as many are dropped as were made.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+(mut(g_made) : i32) = i32(0);
+(mut(g_dropped) : i32) = i32(0);
+/// The choices of one run, one bit for each `bit()`.
+(mut(g_bits) : u32) = u32(0);
+
+V :: struct(s : String);
+impl(
+  V,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_dropped = (g_dropped + i32(1));
+    })
+  )
+);
+
+make :: (fn() -> V)({
+  g_made = (g_made + i32(1));
+  V(s : String.from("a value, long enough for the heap"))
+});
+
+bit :: (fn() -> bool)({
+  b := ((g_bits % u32(2)) == u32(1));
+  g_bits = (g_bits / u32(2));
+  b
+});
+
+take :: (fn(v : V, k : usize) -> usize)(v.s.len() + k);
+
+some :: (fn() -> Option(V))(if(bit(), .Some(make()), .None));
+
+ok :: (fn() -> Result(usize, i32))(if(bit(), .Ok(usize(1)), .Err(i32(1))));
+
+/// Run `f` with each choice of 7 bits: it drops what it makes, no less and no more.
+balanced :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> unit))) -> bool)({
+  (mut(all) : bool) = true;
+  for(u32(0) .. u32(128), bits => {
+    g_bits = bits;
+    g_made = i32(0);
+    g_dropped = i32(0);
+    f();
+    all = (all && (g_made == g_dropped));
+  });
+  all
+});
+
+// ---------------------------------------------------------------------------
+// Assigned in an arm that leaves
+// ---------------------------------------------------------------------------
+in_an_if :: (fn() -> unit)({
+  mut(v) := make();
+  drop(v);
+  if(bit(), {
+    v = make();
+    return();
+  });
+});
+
+in_each_arm :: (fn() -> usize)({
+  mut(v) := make();
+  _taken := take(v, usize(0));
+  if(bit(), {
+    if(bit(), {
+      v = make();
+    }, {
+      v = make();
+    });
+    return(usize(1));
+  }, {
+    if(bit(), {
+      return(usize(2));
+    });
+  });
+  v = make();
+  take(v, usize(3))
+});
+
+in_a_match :: (fn() -> unit)({
+  mut(v) := make();
+  _other := v;
+  match(
+    some(),
+    .Some(_w) => {
+      v = make();
+      return();
+    },
+    .None => ()
+  );
+});
+
+in_a_while :: (fn() -> unit)({
+  mut(v) := make();
+  drop(v);
+  while(bit(), {
+    v = make();
+    return();
+  });
+});
+
+at_a_try :: (fn() -> Result(usize, i32))({
+  mut(v) := make();
+  drop(v);
+  if(bit(), {
+    v = make();
+    k := try(ok());
+    return(.Ok(k));
+  });
+  .Ok(usize(0))
+});
+
+of_a_parameter :: (fn(v0 : V) -> unit)({
+  mut(v) := v0;
+  drop(v);
+  if(bit(), {
+    v = make();
+    if(bit(), {
+      return();
+    });
+    drop(v);
+    v = make();
+    return();
+  });
+});
+
+of_a_loops_own :: (fn() -> unit)({
+  for(i32(0) .. i32(4), _i => {
+    mut(v) := make();
+    drop(v);
+    if(bit(), {
+      v = make();
+      continue;
+    });
+    if(bit(), {
+      v = make();
+      break;
+    });
+  });
+});
+
+test("a value assigned in an arm that leaves", {
+  assert(balanced(in_an_if), "if");
+  assert(
+    balanced(() => {
+      _k := in_each_arm();
+    }),
+    "each arm"
+  );
+  assert(balanced(in_a_match), "match");
+  assert(balanced(in_a_while), "while");
+  assert(
+    balanced(() => {
+      _r := at_a_try();
+    }),
+    "try"
+  );
+  assert(balanced(() => of_a_parameter(make())), "parameter");
+  assert(balanced(of_a_loops_own), "break and continue");
+});
+
+// ---------------------------------------------------------------------------
+// Assigned in a later operand of the call that takes the value
+// ---------------------------------------------------------------------------
+in_an_argument :: (fn() -> usize)({
+  mut(v) := make();
+  take(v, {
+    if(bit(), {
+      v = make();
+      if(bit(), {
+        return(usize(1));
+      });
+      drop(v);
+      return(usize(2));
+    });
+    usize(3)
+  })
+});
+
+/// The value assigned in the operand ends with its arm, and the one that waits is the call's.
+kept_in_an_argument :: (fn() -> usize)({
+  mut(v) := make();
+  take(v, {
+    if(bit(), {
+      if(bit(), {
+        v = make();
+      });
+      if(bit(), {
+        return(usize(1));
+      });
+    });
+    usize(2)
+  })
+});
+
+in_an_argument_in_a_loop :: (fn() -> usize)({
+  mut(v) := make();
+  (mut(sum) : usize) = usize(0);
+  for(i32(0) .. i32(3), _i => {
+    sum = (
+      sum + take(v, {
+        if(bit(), {
+          v = make();
+          if(bit(), {
+            break;
+          });
+          continue;
+        });
+        usize(1)
+      })
+    );
+    v = make();
+  });
+  sum
+});
+
+test("a value assigned in a later operand", {
+  assert(
+    balanced(() => {
+      _k := in_an_argument();
+    }),
+    "return"
+  );
+  assert(
+    balanced(() => {
+      _k := kept_in_an_argument();
+    }),
+    "the end of an arm"
+  );
+  assert(
+    balanced(() => {
+      _k := in_an_argument_in_a_loop();
+    }),
+    "break and continue"
+  );
+});
+
+// ---------------------------------------------------------------------------
+// A `break` in an arm that keeps what another arm moves
+// ---------------------------------------------------------------------------
+kept_at_a_break :: (fn() -> usize)({
+  mut(v) := make();
+  for(i32(0) .. i32(3), _i => {
+    if(bit(), {
+      if(bit(), {
+        break;
+      });
+    }, {
+      drop(v);
+    });
+    v = make();
+  });
+  v.s.len()
+});
+
+test("a `break` leaves a value of an outer block alone", {
+  assert(
+    balanced(() => {
+      _k := kept_at_a_break();
+    }),
+    "kept"
+  );
+});

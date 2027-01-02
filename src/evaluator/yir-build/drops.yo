@@ -116,9 +116,9 @@ _place_capture_drop :: (
 /// `cb(io)`; where the call moved the callee the field holds nothing and
 /// no drop is placed); any other drop of a captured variable is the
 /// closure's owner's, as the emitter has it, and is counted apart
-/// (`left out: a scheduled drop of a captured variable`). A
-/// local whose value an operand list moved into a settling temporary is
-/// dropped there (`Lower.settled`), beside the value it has been given since.
+/// (`left out: a scheduled drop of a captured variable`). The value that an
+/// operand list moved out of the local into a settling temporary is not dropped
+/// with it: the statement takes it, or an exit drops it (`exit_drops`).
 place_drop :: (
   fn(lx : &mut Lower, drop_expr : &AstExpr, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
 )({
@@ -136,17 +136,7 @@ place_drop :: (
     return(.Ok(false));
   });
   named := try(lx.local_of(&v));
-  // The values operand lists moved into settling temporaries are dropped
-  // there, the last one first, while the statements that take them have not
-  // run.
-  temps := if(lx.is_init(named), ArrayList(LocalId).new(), _settled_of(lx, named));
-  (mut(placed) : bool) = _drop_local(lx, named, why, reason, at);
-  (mut(k) : usize) = temps.len();
-  while(k > usize(0), {
-    k = (k - usize(1));
-    placed = (_drop_local(lx, temps(k), why, reason, at) || placed);
-  });
-  .Ok(placed)
+  .Ok(_drop_local(lx, named, why, reason, at))
 });
 /// The settling temporaries that the values of the local `named` were moved into.
 _settled_of :: (fn(lx : &Lower, named : LocalId) -> ArrayList(LocalId))(lx.settled.get(&named).cloned().unwrap_or(ArrayList(LocalId).new()));
@@ -199,10 +189,31 @@ _scheduled_at_exit :: (fn(lx : &Lower, exit : &AstExpr, depth : usize, requires(
   });
   all
 });
+/// Whether the local `l` was made in one of the scopes deeper than `depth`, which an
+/// exit leaves.
+_left_with :: (fn(lx : &Lower, l : LocalId, depth : usize, requires(depth <= lx.scopes.len()), ensures((depth < lx.scopes.len()) || !r)) -> (r : bool))(
+  lx.scopes.iter().skip(depth).any(scope => scope.locals.contains(&l))
+);
+/// The settling temporaries made in the scopes deeper than `depth`
+/// (`Lower.settled`).
+_settled_within :: (fn(lx : &Lower, depth : usize, requires(depth <= lx.scopes.len()), ensures((depth < lx.scopes.len()) || temps.is_empty())) -> (temps : ArrayList(LocalId)))({
+  mut(temps) := ArrayList(LocalId).new();
+  for(lx.settled.values(), made => {
+    for(made, t => {
+      if(_left_with(lx, t.*, depth), {
+        temps.push(t.*);
+      });
+    });
+  });
+  temps
+});
 /// The drops of an exit at `exit` that leaves every scope deeper than
 /// `depth` (`0` for a `return`; a loop frame's `depth` for `break` and
 /// `continue`): the exit node's own `deferred_drop_expressions`, then
-/// `_scheduled_at_exit`, in `_drop_at_exit`'s order. Each is placed
+/// `_scheduled_at_exit`, and the settling temporaries of those scopes, in
+/// `_drop_at_exit`'s order. No list needs to name the local that such a
+/// temporary's value came from: it may have been assigned and moved again since.
+/// Each is placed
 /// only where its local holds a value on this path, so a local declared
 /// after the exit, moved before it or released by an earlier list is left
 /// out. The caller assigns the result before, and calls
@@ -212,18 +223,32 @@ exit_drops :: (
 )({
   mut(drops) := match(lx.info_opt(exit), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
   drops.extend(_scheduled_at_exit(lx, exit, depth));
-  _drop_at_exit(lx, &drops, exit)
+  // A local made outside the loop keeps its value at a `break` or `continue`: an
+  // arm that keeps a value which another arm moves has a drop of it for its own end.
+  if(depth > usize(0), {
+    mut(left) := ArrayList(AstExpr).new();
+    for(&drops, drop_expr => {
+      stays := match(drop_target(lx, drop_expr), .Some(v) => (lx.has_local(&v) && !_left_with(lx, try(lx.local_of(&v)), depth)), .None => false);
+      if(!stays, {
+        left.push(Rc.clone(drop_expr));
+      });
+    });
+    drops = left;
+  });
+  waiting := _settled_within(lx, depth);
+  _drop_at_exit(lx, &drops, waiting, exit)
 });
-/// Place the drops `scheduled` of the exit `exit`: of the locals that hold a
+/// Place the drops `scheduled` of the exit `exit`, and those of the temporaries
+/// `waiting`: of the locals that hold a
 /// value there, the one made last first, whichever list names it. An exit in an
 /// operand leaves the statements that would have taken the values, so the
 /// settling temporaries go with them, and a local that was written again is
 /// dropped too. What names no local, a captured variable, comes after them
 /// (issues/fixed/2026-12-31-an-early-exit-drops-in-the-order-of-creation-and-a-value-that-moves-later-first.md).
 _drop_at_exit :: (
-  fn(lx : &mut Lower, scheduled : &ArrayList(AstExpr), exit : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, scheduled : &ArrayList(AstExpr), waiting : ArrayList(LocalId), exit : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
 )({
-  mut(holders) := ArrayList(LocalId).new();
+  mut(holders) := waiting;
   mut(others) := ArrayList(AstExpr).new();
   (mut(i) : usize) = usize(0);
   while(i < scheduled.len(), i = (i + usize(1)), {
@@ -276,7 +301,7 @@ drops_before_exit_check :: (
       of_the_body.push(Rc.clone(&drops(k)));
     });
   });
-  _drop_at_exit(lx, &of_the_body, &exit)
+  _drop_at_exit(lx, &of_the_body, ArrayList(LocalId).new(), &exit)
 });
 /// The end of the statement `stmt` of the block `block` that is not the
 /// block's last (the statement is the node the drop and the storage end are
