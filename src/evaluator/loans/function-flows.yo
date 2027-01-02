@@ -60,23 +60,49 @@ _is_of_body :: (fn(body : &Body, name : &String, ensures(!is_it || !body.signatu
   );
   false
 });
-/// The names in `sig` that it declares nowhere and `body` neither. The member of an
-/// instance has some (`_Slot(a).put` over `generic(p : Origin), _Slot(p)`): its `Self` names the place
-/// `a` and its other slots the binder `p`, and the two are one origin.
-_loose_names :: (fn(body : &Body, sig : &TypeValue, ensures(names.is_empty() || !_origins_of(sig).is_empty())) -> (names : ArrayList(String)))({
-  (labels, own) := match(
-    sig,
+/// Adds the origin names that `ty` declares, if it is a function, and those of the functions in its slots.
+_declared :: (fn(ty : &TypeValue, names : &mut ArrayList(String), depth : u32, ensures(names.len() >= old(names.len()))) -> unit)({
+  if(depth > _MAX_DEPTH, {
+    return();
+  });
+  own := step_base(ty);
+  next := (depth + u32(1));
+  match(
+    &own,
+    Rc(.Reference(to, _, _)) => return(recur(to, names, next)),
+    Rc(.SliceT(element)) => return(recur(element, names, next)),
+    Rc(.Array({ element })) => return(recur(element, names, next)),
+    Rc(.Tuple({ field_types })) => for(&field_types.*.*.items, t => recur(t, names, next)),
+    Rc(.Struct({ type_arguments })) => for(&type_arguments.*.*.items, t => recur(t, names, next)),
+    Rc(.EnumT({ type_arguments })) => for(&type_arguments.*.*.items, t => recur(t, names, next)),
+    _ => ()
+  );
+  sig := match(function_of(&own), .Some(f) => f, .None => return());
+  (labels, origins) := match(
+    &sig,
     Rc(.Func({ meta })) => (Rc.clone(meta.*.*.param_labels), match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels())),
     Rc(.FnTraitT({ call_param_labels })) => (Rc.clone(call_param_labels), no_labels()),
     _ => (no_labels(), no_labels())
   );
+  for(&labels.*.items, n => names.push(n.clone()));
+  for(&origins.*.items, n => names.push(n.clone()));
+  params := sig_params(&sig);
+  for(&params, t => recur(t, names, next));
+  match(sig_result(&sig), .Some(t) => recur(&t, names, next), .None => ());
+});
+/// The names in `sig` that nothing in it declares and `body` neither. The member of an
+/// instance has some (`_Slot(a).put` over `generic(p : Origin), _Slot(p)`): its `Self` names the place
+/// `a` and its other slots the binder `p`, and the two are one origin.
+_loose_names :: (fn(body : &Body, sig : &TypeValue, ensures(names.is_empty() || !_origins_of(sig).is_empty())) -> (names : ArrayList(String)))({
+  mut(declared) := ArrayList(String).new();
+  _declared(sig, &mut declared, u32(0));
   mut(names) := ArrayList(String).new();
   origins := _origins_of(sig);
   for(
     &origins,
     o => match(
       t_origin_spelled_names(o),
-      .Some(spelled) => for(&spelled.*.items, n => if(!labels.*.items.contains(n) && !own.*.items.contains(n) && !_is_of_body(body, n) && !names.contains(n), names.push(n.clone()))),
+      .Some(spelled) => for(&spelled.*.items, n => if(!declared.contains(n) && !_is_of_body(body, n) && !names.contains(n), names.push(n.clone()))),
       .None => ()
     )
   );
@@ -117,6 +143,10 @@ _same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, both
         return(false);
       }),
       .None => {
+        // Two names of `given` under one of `asked` would be two origins that became one.
+        if(into.contains(&m), {
+          return(false);
+        });
         from.push(n);
         into.push(m);
       }
@@ -125,7 +155,7 @@ _same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, both
   loose := _loose_names(body, asked);
   (mut(k) : usize) = usize(0);
   while(k < from.len(), k = (k + usize(1)), {
-    if(stays.contains(&from(k)) && (!loose.contains(&from(k)) || !loose.contains(&into(k))), {
+    if(stays.contains(&into(k)) || (stays.contains(&from(k)) && (!loose.contains(&from(k)) || !loose.contains(&into(k)))), {
       return(false);
     });
   });
