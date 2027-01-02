@@ -1,0 +1,32 @@
+//! cwdrv <std> <app> (<path> <file with its new text>)*: loads app, then one watch round for each pair
+main_stack_size :: usize(1073741824);
+{ String } :: import("std/string");
+import("../../src/value.yo");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+{ Path } :: import("std/path");
+{ write_string, read_to_string } :: import("std/fs/file");
+{ watch_round } :: import("../../src/check-watch.yo");
+{ mm_load_file, mm_invalidate_document } :: import("../../src/module-manager.yo");
+{ set_retain_walk_contexts } :: import("../../src/evaluator/context.yo");
+main :: (fn(io : Io) -> unit)({
+  argv := args();
+  std_path := argv(usize(1)).clone();
+  app := argv(usize(2)).clone();
+  set_retain_walk_contexts(true);
+  _ := mm_invalidate_document(app.clone());
+  mut(files) := ArrayList(String).new();
+  files.push(app.clone());
+  println(`load: ${mm_load_file(app.clone(), std_path.clone(), true, io).expect("load").ok.to_string()}`);
+  mut(i) := usize(3);
+  while((i + usize(1)) < argv.len(), {
+    text := io.await(read_to_string(Path.new(argv(i + usize(1)).as_str()), io)).expect("read");
+    io.await(write_string(Path.new(argv(i).as_str()), text, io)).expect("write");
+    mut(changed) := ArrayList(String).new();
+    changed.push(argv(i).clone());
+    println(`round ${argv(i + usize(1))}: failed ${watch_round(&changed, &files, &std_path, io).expect("round").to_string()}`);
+    i = (i + usize(2));
+  });
+});
+export(main);
