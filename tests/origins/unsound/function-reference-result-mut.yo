@@ -1,0 +1,24 @@
+// expect: E0923
+// A function of any reference may be read as one of `static` references and not written as one: the field would hold `keep` after it.
+// issues/fixed/2027-01-02-a-reference-to-a-function-has-another-function-type.md
+{ println } :: import("std/fmt");
+(mut(G) : Option(&(i32, static))) = .None;
+keep :: (fn(x : &(i32, static)) -> unit)({
+  G = .Some(x);
+});
+show :: (fn(x : &i32) -> unit)(println(`${x.*}`));
+FS :: (fn(x : &(i32, static)) -> unit);
+FA :: (fn(x : &i32) -> unit);
+H :: struct(s : FA);
+g :: (fn(h : &mut H) -> &mut FS)(&mut h.s);
+main :: (fn() -> unit)({
+  mut(h) := H(show);
+  g(&mut h).* = keep;
+  {
+    y := Box.new(i32(7));
+    (h.s)(&y.*);
+  };
+  o := G;
+  match(o, .Some(p) => println(`${p.*}`), .None => ());
+});
+export(main);
