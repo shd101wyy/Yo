@@ -1314,7 +1314,7 @@ Tied :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(u32, p)));
 tied :: (fn(generic(p : Origin), r : &mut(u32, p)) -> Tied(p))(Tied(p)(r : &mut r.*));
 set_by :: (fn(p : &mut u32, v : u32) -> unit)({ p.* = v; });
 // A box is about to be replaced: an address of its value that something kept is none to write by after that.
-let_go :: (fn(p : &u32) -> unit)(match(kept_at, .Some(at) => if(unsafe(usize(at)) == unsafe(usize(addr_of(p.*))), { kept_at = .None; }), .None => ()));
+let_go :: (fn(p : *u32) -> unit)(match(kept_at, .Some(at) => if(at == p, { kept_at = .None; }), .None => ()));
 '''
 
 
@@ -1424,7 +1424,7 @@ class Turns:
         if 't' in self.has and 't.a' in self.places:
             ways.append(self.picked)
         if 'h' in self.has and 'h.*' in self.places:
-            v, go = self.new('v'), 'let_go(&h.*); ' if self.keeps else ''
+            v, go = self.new('v'), 'unsafe(let_go(addr_of(h.*))); ' if self.keeps else ''
             ways += [lambda: f'{go}{v} := h; h = Box(u32).new({v}.*.wrapping_add({self.lit()}))', lambda: f'{go}h = Box(u32).new({self.value()})']
         if 'e' in self.has and depth and 'e(usize(0))' in self.places:
             ways.append(lambda: f'e(usize({r.choice([x for x in self.names if x.startswith("turn")])} % u32(3))) = {self.value()}')
