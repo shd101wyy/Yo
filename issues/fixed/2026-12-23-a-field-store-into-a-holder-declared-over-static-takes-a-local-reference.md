@@ -38,6 +38,6 @@ Not looked into. By the message of the refused forms, the store of a whole value
 
 ## Fix
 
-The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker, which accepted it, is deleted in v0.2.100.
+The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker accepts it, and a program must pass both.
 
 Test: `tests/origins/unsound/static-holder-field-store-of-a-local.yo` (E0912).

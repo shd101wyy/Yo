@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program is rejected.
 
-**Status:** fixed (v0.2.100): the loan-facts pass alone judges where a value points, and it accepts the program. Test: `tests/origins/accepted/a-generic-function-wraps-its-reference-in-an-option.yo`.
+**Status:** open. The tree borrow checker decides too (v0.2.100), and it refuses the program; the loan-facts pass alone accepts it. Program: `tests/origins/accepted/a-generic-function-wraps-its-reference-in-an-option.yo`, a row of `tests/origins/BOTH-REFUSE.tsv`.
 
 Found 2026-11-10 while closing R3 (`issues/fixed/2026-11-07-a-generic-function-storing-a-by-value-reference-parameter-emits-invalid-c.md`). Present on the v0.2.76 seed and on develop 367f37489, so it is not R3's regression.
 

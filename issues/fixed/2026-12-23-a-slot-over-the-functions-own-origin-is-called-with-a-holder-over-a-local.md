@@ -44,6 +44,6 @@ Either the call is E0923, or a slot that names an origin of the enclosing functi
 
 ## Fix
 
-The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker, which accepted it, is deleted in v0.2.100.
+The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker accepts it, and a program must pass both.
 
 Test: `tests/origins/unsound/slot-over-own-origin-given-a-local.yo` (E0912).

@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid function is refused. The same holder written as a struct is accepted.
 
-**Status:** fixed (v0.2.100): the loan-facts pass alone judges where a value points, and it accepts the program. Test: `tests/origins/accepted/a-reference-matched-out-of-a-by-value-enum-holder-is-returned.yo`.
+**Status:** open. The tree borrow checker decides too (v0.2.100), and it refuses the program; the loan-facts pass alone accepts it. Program: `tests/origins/accepted/a-reference-matched-out-of-a-by-value-enum-holder-is-returned.yo`, a row of `tests/origins/BOTH-REFUSE.tsv`.
 
 **Found:** 2026-12-24, by lane `named-origins`, while testing methods of generic holders. v0.2.93's develop (d0efeab0b1) refuses it too, with and without a type parameter.
 
