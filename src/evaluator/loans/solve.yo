@@ -1834,6 +1834,74 @@ _at_activation :: (
   });
   at
 });
+/// The classes of what statement `s` hands to code that may name any global: the operands
+/// of a call and of an `await`, the callee's own captures among them, and the value
+/// that a `drop` gives to a user's `Drop`.
+_handed_over :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(classes.is_empty() || _shape(body, s).call || _shape(body, s).drop || _shape(body, s).suspends)) -> (classes : ArrayList(u32))
+)({
+  mut(classes) := ArrayList(u32).new();
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, .Call(..)) => _add_carried(body, facts, t, s, &mut classes),
+    .Suspend(.Await(_), _, _, _) => _add_carried(body, facts, t, s, &mut classes),
+    .Drop(place, _, true) => {
+      l := usize(body.places(usize(place.*)).local);
+      (mut(p) : usize) = usize(facts.first_position(l));
+      while(p < usize(facts.first_position(l + usize(1))), p = (p + usize(1)), {
+        classes.push(t.class_of(usize(facts.position_vars(p))));
+      });
+    },
+    _ => ()
+  );
+  classes
+});
+/// Whether `loan` is the lend that `s` makes of a global for its own operand
+/// (`f(&G)`, `G.clone()`): the evaluator says which calls may have it (E0916).
+_lent_to_it :: (fn(body : &Body, facts : &Facts, s : StmtId, loan : LoanId, requires((usize(s) < body.stmts.len()) && (usize(loan) < facts.loans.len())), ensures(!lent || _shape(body, facts.loans(usize(loan)).stmt).fills.is_some())) -> (lent : bool))({
+  made := _shape(body, facts.loans(usize(loan)).stmt).fills;
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  match(
+    made,
+    .Some(l) => accesses.iter().any(a => {
+      place := body.places(usize(a.*.place));
+      ((a.*.kind == AccessKind.Copy) || (a.*.kind == AccessKind.Move)) && (place.local == l) && (place.step_count == u32(0))
+    }),
+    .None => false
+  )
+});
+/// Rule 3, and rule 4 at an `await`, for the loans that `s` hands over: the code that gets
+/// them can name the global while it holds them, also where nothing here does
+/// after `s`. `held` is what the classes hold on entry to `s`.
+_judge_handed_over :: (
+  fn(
+    body : &Body,
+    facts : &Facts,
+    t : &_Tables,
+    live : &Liveness,
+    held : &Held,
+    s : StmtId,
+    out : &mut _Notes,
+    requires((usize(s) < body.stmts.len()) && (usize(s) < live.entry.len())),
+    ensures(out.raws.len() >= old(out.raws.len()))
+  ) -> unit
+)({
+  rule := if(_shape(body, s).suspends, Rule.Rule4, Rule.Rule3);
+  if(t.global_loans && t.switches.has(rule), {
+    classes := _handed_over(body, facts, t, s);
+    loans := _live_loans(t, held, &classes);
+    (mut(k) : usize) = usize(0);
+    while(k < loans.len(), k = (k + usize(1)), {
+      if((_storage(body, facts.loans(usize(loans(k))).place) == _Storage.GlobalMut) && !_lent_to_it(body, facts, s, loans(k)), {
+        _note(out, s, rule, Code.E0911);
+        if(out.keep, {
+          out.because(_key(s, rule, Code.E0911), _held_by(t, held, &classes, live.entry.index(usize(s)), loans(k), .None));
+        });
+      });
+    });
+  });
+});
 /// C1 and C2 at statement `s`, and the rules of a `suspend`: each access of
 /// `s` against each loan that is live on entry to it and overlaps it.
 /// `held` is what the classes hold on entry to `s`.
@@ -2369,6 +2437,7 @@ _lazy_accepts :: (
   while(found.raws.is_empty() && (s < body.stmts.len()), s = (s + usize(1)), {
     if(graph.reachable.get(s), {
       _judge_before(body, graph, facts, t, live, &held, u32(s), &mut found);
+      _judge_handed_over(body, facts, t, live, &held, u32(s), &mut found);
       _judge_after(body, graph, facts, t, live, &held, u32(s), &mut found);
     });
   });
@@ -2417,6 +2486,7 @@ _sweep :: (
     if(running, {
       if(report, {
         _judge_before(body, graph, facts, t, live, &cur, s, out);
+        _judge_handed_over(body, facts, t, live, &cur, s, out);
       });
       _transfer(body, facts, t, live, &mut cur, s, quarantine, report, out, asked);
       if(report, {
