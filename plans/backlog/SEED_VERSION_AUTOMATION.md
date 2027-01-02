@@ -129,6 +129,13 @@ three `comptime_assert`s in `std/build.yo` tell a `yo` that does not know them w
 `__yo_build_platform_of` in `src/evaluator/builtins/build.yo`, beside the long forms. **Generation B, a seed later:** the
 wrappers call those, and the long forms and the asserts go.
 
+## Seed-gated follow-up (2027-01-02): an allocator's `impl` is written inside `unsafe(...)` (v0.3.1)
+
+**Generation A (v0.2.100):** the compiler accepts `unsafe(impl(T, AllocOps(...)))` and `unsafe(impl(T, GlobalAlloc(...)))`;
+v0.2.99 refuses the wrap with E1002. **Generation B, once `SEED_VERSION` is v0.2.100:** the wrap is required in every
+module, and std, `src/image-heap.yo`, the tests, the manuals and the embedded programs write it. The files are listed in
+`issues/2027-01-02-an-allocator-written-without-unsafe-can-hand-out-any-memory.md`.
+
 ## Seed-gated follow-up (2026-12-31): the heap reports' label is a `cond` value (v0.2.99)
 
 `std/heap/debug.yo` and `std/heap/tlsf.yo` write the label of their report line into a local buffer with `snprintf`.
