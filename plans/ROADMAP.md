@@ -7,6 +7,10 @@ here, and puts anything longer in the linked doc.
 **v0.3.0 is published and nothing is in progress.** The 0.3.x series under "What comes next" is planned and not
 started: nothing of it is in `develop`, no row has a date, and no row is a promise.
 
+**First comes a small release with fixes only** (maintainer, 2027-01-02): v0.3.0 is installed and tried from the README
+alone on Linux, macOS and Windows, and what that finds is repaired. It takes the number v0.3.1, and every row below
+moves down by one when it is cut.
+
 ## Positioning
 
 Memory-safe without a collector or region lifetimes, checks contracts and
