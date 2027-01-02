@@ -736,9 +736,15 @@ flow of the same placeholder is not".)
 
 - **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live after a `call` step,
   whatever its callee, or after a `drop` step, whose glue may run a user `Drop` that names the global. E0911.
+  Nor may such a step be handed one: by an operand of the `call` (its callee's captures are one), or by the value
+  that a `drop` with a user `Drop` ends, also where nothing reads the loan after the step. The code that gets the
+  reference can write the global by its name while it holds it. The one exception is the lend that the call makes for
+  its own operand (`f(&G)`, `G.clone()`, a closure door): the evaluator decides that one (E0916). (Added 2027-01-02,
+  `issues/fixed/2027-01-02-a-reference-into-a-mut-global-is-handed-to-a-call-that-writes-the-global.md`.)
   (Ruling of 2026-12-24; it read "live across a `call` step (live after it)". Today's checker accepts the `drop`
   form, an expected `hole` row. Test: "rule 3, no loan of a mutable global is live after a call or a drop".)
-- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local. E0911. An await that blocks
+- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local, and the awaited task may hold
+  none. E0911. An await that blocks
   (`io.await` outside an `io.async` body, a join handle's `await`) is a call of the run time, so rule 3 judges it. What
   only the `suspend`'s destination holds is not live while it waits. A call of a function that awaits inside is not
   judged. A loan through an `Rc` or an `Arc` may wait (ruling of 2026-12-26; decision 18 banned it for a payload that
