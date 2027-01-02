@@ -1415,8 +1415,8 @@ The checker refuses some programs that are right. Each of these has a way around
   is E0912 in a `once` that returns the closure's reference. Pass the value as an
   argument.
 - **A value with a `Drop` that one branch moves counts as alive after the `if`.** After
-  `if(c, { e.finish(); })`, what `e` borrows stays frozen (E0911). Move `e` in both
-  branches, or end its block first.
+  `if(c, { e.finish(); })`, what `e` borrows stays frozen (E0911). Put `e` and the
+  `if` in a block of their own.
 - **Two temporaries of one generic type count as one place** when a call lends one of
   them with `&mut`: `f(&ArrayList(i32).new(), &mut ArrayList(bool).new())` is E0910.
   Give one of them a name.
