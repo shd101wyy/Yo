@@ -1227,7 +1227,19 @@ _dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayLis
 /// Whether the function or closure `given` may be called as the function type or trait `asked`
 /// says, which is what a `Dyn` of a function trait does: it ties no two places that the trait leaves independent where one can reach the other,
 /// takes no `static` where the trait takes any, and gives one where the trait says so.
-function_fits :: (fn(w : &mut TypeWalk, given : &TypeValue, asked : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+function_fits :: (fn(w : &mut TypeWalk, given : &TypeValue, asked : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))(function_fits_with(w, given, asked, &ArrayList(String).new()));
+_has_one_of :: (fn(m : &_Mark, names : &ArrayList(String), ensures(!has || !names.is_empty())) -> (has : bool))({
+  for(
+    &m.slots,
+    x => if(names.contains(&x.*.name), {
+      return(true);
+    })
+  );
+  false
+});
+/// `function_fits` where the type `given` has the names `loose` from somewhere else: two of
+/// them may stand for one origin.
+function_fits_with :: (fn(w : &mut TypeWalk, given : &TypeValue, asked : &TypeValue, loose : &ArrayList(String), ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
   none := ArrayList(TypeBinding).new();
   have := try(_marks_of(w, given, &none, false));
   want := try(_marks_of(w, asked, &none, false));
@@ -1241,7 +1253,7 @@ function_fits :: (fn(w : &mut TypeWalk, given : &TypeValue, asked : &TypeValue, 
     (j : usize) = (i + usize(1));
     while(j < pairs.len(), j = (j + usize(1)), {
       (other, its) := pairs(j).clone();
-      if(_meet(&asks, &other) && _one_origin(&has, &its) && !_one_origin(&asks, &other), {
+      if(_meet(&asks, &other) && (_one_origin(&has, &its) || (_has_one_of(&has, loose) && _has_one_of(&its, loose))) && !_one_origin(&asks, &other), {
         return(.Ok(false));
       });
     });
@@ -1362,4 +1374,4 @@ _all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -
   match(sig_result(f), .Some(r) => slots.push(r), .None => ());
   slots
 });
-export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of, gives_a_named_origin, takes_a_named_origin, with_supertraits, dyns_fit, hidden_fits, function_fits);
+export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of, gives_a_named_origin, takes_a_named_origin, with_supertraits, dyns_fit, hidden_fits, function_fits, function_fits_with);
