@@ -1981,6 +1981,36 @@ test("yir validator: V9 takes the end of the two-phase temporary's storage on a 
   _print(&rejoined);
   assert(rejoined.len() > usize(0), "a path that ends the temporary's storage and then reaches the call that moves it is accepted");
 });
+/// `match(x, (n && go) => n, _ => ())` over `x : &mut usize`: the two-phase
+/// `ref` of the binding `n`, which the `read` of `n` in the arm activates, or
+/// with `wrong` the `read` of `x`.
+_guarded_binding :: (fn(wrong : bool) -> Body)({
+  lent := t_reference(&t_usize(), true);
+  mut(b) := BodyBuilder.new(_key(), String.from("guarded"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(30)));
+  x := b.add_local(LocalKind.Param, &lent, .Some(String.from("x")), &_tok(u32(1), u32(9)));
+  go := b.add_local(LocalKind.Param, &t_bool(), .Some(String.from("go")), &_tok(u32(1), u32(20)));
+  n := b.add_local(LocalKind.Named, &lent, .Some(String.from("n")), &_tok(u32(2), u32(5)));
+  n_place := b.place_of(n);
+  target := b.project(b.place_of(x), Step.DerefRef(is_mut : true));
+  begins := b.new_label();
+  after := b.new_label();
+  b.assign(n_place, Rvalue.Ref(is_mut : true, place : target, activation : .Some(begins)), prov(usize(40), &_tok(u32(2), u32(5))));
+  b.branch(Operand.Copy(place : b.place_of(go)), &_labels(begins, after), prov(usize(41), &_tok(u32(2), u32(12))));
+  b.open_region(RegionKind.Arm);
+  b.bind(begins);
+  b.push(Stmt.Read(place : if(wrong, b.place_of(x), n_place)), prov_synth(&_tok(u32(2), u32(12)), Reason.GuardLend));
+  b.close_region();
+  b.bind(after);
+  b.push(Stmt.StorageDead(local : n), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(45), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V9 takes a pattern's `&mut` binding that the `read` after the guard activates", {
+  found := validate(&_guarded_binding(false), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a two-phase binding of an arm with a guard is refused");
+  assert(_only(&validate(&_guarded_binding(true), Phase.Built), "V9"), "a two-phase binding that the `read` of another local activates is not refused under V9");
+});
 /// `of :: (fn(a : From) -> To)(cast(kind, copy a))`.
 _cast_of :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue) -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("of"), BodyKind.Function, to, &_tok(u32(1), u32(30)));

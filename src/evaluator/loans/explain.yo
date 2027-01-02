@@ -158,6 +158,9 @@ _who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), e
   if(_is_cursor(body, l), {
     return(String.from("the `for` loop"));
   });
+  if(_is_guard_lend(body, l), {
+    return(String.from("the `match`"));
+  });
   match(
     local_role(body, l),
     .Result => {
@@ -471,7 +474,8 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
     mut(use) := _next_use(body, graph, l, s);
     // An operand that copies a named reference, or lends it on: the binding
     // is what holds the borrow, and the operand's call or literal its use.
-    if(_name(body, l).is_none() && !_is_cursor(body, l), {
+    at_guard := _is_guard_lend(body, l);
+    if(_name(body, l).is_none() && !_is_cursor(body, l) && !at_guard, {
       match(
         _same_reference(body, l),
         .Some(r) => {
@@ -481,7 +485,7 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
       );
     });
     (mut(hops) : usize) = usize(0);
-    while(_name(body, l).is_none() && !_is_cursor(body, l) && (hops < usize(8)), hops = (hops + usize(1)), {
+    while(_name(body, l).is_none() && !_is_cursor(body, l) && !at_guard && (hops < usize(8)), hops = (hops + usize(1)), {
       onward := match(use, .Some(u) => _filled(body, u.stmt), .None => Option(LocalId).None);
       match(
         onward,
@@ -500,7 +504,7 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
         }
       );
     });
-    named := (_name(body, l).is_some() || _is_cursor(body, l));
+    named := (_name(body, l).is_some() || _is_cursor(body, l) || at_guard);
     // Smaller is better: a named binding, then a use after `s`, then the
     // nearest use.
     rank := ((if(named, u64(0), u64(1)) << u64(40)) | (match(use, .Some(u) => if(u.stmt > s, u64(0), u64(1)), .None => u64(2)) << u64(36)) | match(use, .Some(u) => u64(u.stmt), .None => u64(0)));
@@ -687,9 +691,18 @@ _note_use :: (fn(d : &mut _Draft, body : &Body, holder : &_Holder, s : StmtId, l
     .None => ()
   )
 );
+/// Local `l` is the hidden `&` by which a `match` lends what its guards may
+/// read and not write.
+_is_guard_lend :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!is || (body.locals(usize(l)).kind == LocalKind.Hidden))) -> (is : bool))(
+  (body.locals(usize(l)).kind == LocalKind.Hidden) && match(
+    _maker(body, l),
+    .Some(s) => match(body.provenance.get(usize(s)), .Some(p) => match(p.reason, .Some(r) => ((r == Reason.GuardLend) || (r == Reason.GuardPath)), .None => false), .None => false),
+    .None => false
+  )
+);
 /// Statement `s` is the `&mut` of a call's operand (`xs` in `xs.push(v)`).
 _is_operand_ref :: (fn(body : &Body, s : StmtId, ensures(!is || (usize(s) < body.stmts.len()))) -> (is : bool))(
-  match(body.stmts.get(usize(s)), .Some(stmt) => match(stmt, .Assign(_, rv) => match(rv, .Ref(is_mut, _, activation) => (is_mut.* && activation.is_some()), _ => false), _ => false), .None => false)
+  match(body.stmts.get(usize(s)), .Some(stmt) => match(stmt, .Assign(_, rv) => match(rv, .Ref(is_mut, _, activation) => (is_mut.* && match(activation, .Some(at) => match(&body.stmts(usize(at.*)), .Read(_) => false, _ => true), .None => false)), _ => false), _ => false), .None => false)
 );
 /// Statement `s` takes the value that an assignment replaces out of its
 /// place, to drop it after the new one is written.
@@ -727,8 +740,8 @@ _verb :: (fn(body : &Body, s : StmtId, access : &Option(Access), rule : Rule) ->
 // C1 and C2: a conflict of an access with a live loan
 // ---------------------------------------------------------------------------
 /// The place a rejection is reported at: where the refused `&mut` is written
-/// for an activation (C2), which is `s` in `s.push_str(…)` and not the dot,
-/// and the statement otherwise.
+/// for an activation (C2), which is `s` in `s.push_str(…)` and not the dot, or
+/// the binding of a pattern, and the statement otherwise.
 _refused_at :: (fn(body : &Body, facts : &Facts, entry : &Entry, access : &Option(Access), requires(usize(entry.stmt) < body.provenance.len()), ensures(at.*.row >= u32(0))) -> (at : Token))({
   here := _at(body, entry.stmt);
   if(entry.rule == Rule.C2, {
@@ -737,7 +750,7 @@ _refused_at :: (fn(body : &Body, facts : &Facts, entry : &Entry, access : &Optio
       loan := facts.loans(i);
       if((loan.activation == Option(StmtId).Some(entry.stmt)) && match(access, .Some(a) => (a.place == loan.place), .None => false), {
         lent := _at(body, loan.stmt);
-        if((lent.*.row == here.*.row) && (lent.*.module_path.* == here.*.module_path.*), {
+        if(match(&body.stmts(usize(entry.stmt)), .Read(_) => true, _ => false) || ((lent.*.row == here.*.row) && (lent.*.module_path.* == here.*.module_path.*)), {
           return(lent);
         });
       });
@@ -1011,6 +1024,23 @@ _conflict :: (
       return(d);
     }
   );
+  if(_is_guard_lend(body, holder.local), {
+    why := cond(
+      l.is_mut => `the \`match\` looks through a \`&mut\` of ${held} to the end of each guard, and nothing else reaches ${held} while a \`&mut\` of it is in use`,
+      l.shallow => `the \`match\` finds its value by way of ${held}, and the arms after this one look it up again and rely on what the patterns before it found, so a guard may read ${held} and not write it, move it or lend it with \`&mut\``,
+      true => `the \`match\` lends ${held} to the end of each guard, because the arms after this one rely on what the patterns before it found, so a guard may read ${held} and not write it, move it or lend it with \`&mut\``
+    );
+    mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} in the guard of a \`match\`: ${why}${handle_note}${taker}.`);
+    d.note(&_at(body, l.stmt), if(l.is_mut, `${held} is borrowed with \`&mut\` here:`, `${held} is lent to the guards here:`));
+    d.repair(
+      if(
+        l.is_mut && (verb == "read"),
+        String.from("read it through a binding of the arm's pattern, or match with `&` if no arm writes it"),
+        String.from("make this access in the body of the arm, which runs when the guard has held, or before the `match`")
+      )
+    );
+    return(d);
+  });
   who := _who(body, holder.local);
   rule := if(
     l.is_mut,
