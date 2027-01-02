@@ -954,6 +954,36 @@ _global :: (fn(across : bool, by_drop : bool) -> _Built)({
   c.ret();
   c.done()
 });
+/// Rule 3 for what a step is handed. `r := &G.f0`, and `r` is not read after
+/// statement 2:
+///
+/// ```text
+/// 1  r = ref(&, G.f0)
+/// 2  call(f, copy r)   or `call(f, copy n)` when `harmless`, or `drop(r)`, whose
+///                      `Drop` may read what it holds unless `harmless`
+/// ```
+_handed :: (fn(by_drop : bool, harmless : bool) -> _Built)({
+  mut(c) := _C.new("handed", BodyKind.Function, u32(0));
+  g := c.local(LocalKind.GlobalMut, "G", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  n := c.local(LocalKind.Named, "n", u32(0));
+  g_ := c.whole(g);
+  r_ := c.whole(r);
+  n_ := c.whole(n);
+  part := c.field(g_, u32(0));
+  c.at(u32(1));
+  c.set(n);
+  c.ref_(r, false, part);
+  c.at(u32(2));
+  if(by_drop, {
+    c.drop_(r, !harmless);
+  }, {
+    c.call(.None, &_l1(Operand.Copy(place : if(harmless, n_, r_))));
+  });
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
 /// C1 and rule 3 on one row with one code: `y := &G.f0` and a call while
 /// `r`, a `&mut` of `G.f0`, is live.
 _global_twice :: (fn() -> _Built)({
@@ -2639,6 +2669,12 @@ test("loans solve: rule 3, no loan of a mutable global is live after a call or a
   assert(_accepted(&_global(false, false)), "a loan of a mutable global that ends before the call is refused");
   assert(_is(&_global(true, true), Switches.all(), "E0911@2:rule-3"), "a loan of a mutable global is live across a drop");
   assert(_accepted(&_global(false, true)), "a loan of a mutable global that ends before the drop is refused");
+});
+test("loans solve: rule 3, a loan of a mutable global is not handed to a call or a user's drop", {
+  assert(_is(&_handed(false, false), Switches.all(), "E0911@2:rule-3"), "a loan of a mutable global is an operand of a call, and its last use");
+  assert(_accepted(&_handed(false, true)), "a call that is not handed the loan is refused");
+  assert(_is(&_handed(true, false), Switches.all(), "E0911@2:rule-3"), "a user's drop is handed a loan of a mutable global");
+  assert(_accepted(&_handed(true, true)), "a drop that reads no loan is refused");
 });
 test("loans solve: G6, no loan of the frame's storage is live across a yield", {
   assert(_is(&_yields(u32(0), false), Switches.all(), "E0942@3:G6"), "a loan of a local is live across a gen's yield");

@@ -120,6 +120,7 @@ export(main);
 | 内联汇编 | `unsafe(asm("nop"))` | 无 |
 | 读取联合体的成员 | `unsafe(u.x)` | `enum` 与 `match` |
 | 手动声明 `Send` 或 `Sync` | `unsafe(impl(T, Send()))` | 让编译器推导 |
+| 实现 `CloneInto`：它得到未初始化的内存，而 `Box.clone` 随后把它当作值使用 | `unsafe(impl(T, CloneInto(...)))` | 实现 `Clone`，它会带来 `CloneInto` |
 
 `unsafe(...)` 在运行时没有开销。它标记这一行，让审阅者找得到每一个可能出错的地方。
 

@@ -129,6 +129,7 @@ Each of these is E1001 outside `unsafe(...)`:
 | Inline assembly | `unsafe(asm("nop"))` | none |
 | Reading a member of a union | `unsafe(u.x)` | an `enum` and `match` |
 | Claiming `Send` or `Sync` by hand | `unsafe(impl(T, Send()))` | let the compiler derive it |
+| An `impl` of `CloneInto`: it is given uninitialized memory, and `Box.clone` uses it as a value | `unsafe(impl(T, CloneInto(...)))` | an `impl` of `Clone`, which gives `CloneInto` |
 
 `unsafe(...)` costs nothing at run time. It marks the line, so that a reviewer finds each place that
 can go wrong.

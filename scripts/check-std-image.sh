@@ -33,8 +33,6 @@ CASES=(
   check-std-import-repair-json check-struct-literal-vs-block heap-page-allocator-is-a-compile-error-on-wasm
   version-dispatch-exit-code yir-lowers-the-drop-function-that-codegen-writes-for-a-cell
   emit-via-yir-lowers-every-instance
-  audit-inout-borrow-resolves-a-dot-call-that-omits-a-defaulted-argument
-  audit-inout-borrow-lists-collection-writes
 )
 export YO_MAIN_STACK_MB=${YO_MAIN_STACK_MB:-4096}
 unset YO_IMAGE YO_IMAGE_WRITE

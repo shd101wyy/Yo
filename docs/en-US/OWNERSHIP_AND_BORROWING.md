@@ -214,6 +214,8 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Loops.** The ways out of a loop (each `break`, and the condition turning
   false) must agree: a value moved on some of them and not on others is
   E0907. Record what the loop found and move the value once, after the loop.
+  So is a value moved before the loop that an iteration leaves with a new value:
+  the first iteration would find nothing to drop, and the next one would.
 - **Temporaries.** A value that no binding holds is dropped at the end of its
   statement ([Temporaries](#temporaries)).
 
@@ -440,9 +442,9 @@ then. A few more rules decide liveness:
 
 - A use in one arm of an `if`, `cond` or `match` does not freeze the place in
   the others, in whichever order the arms are written.
-- An assignment to a variable ends the borrow it held: after `r = &b` or
-  `h = .Some(&b)`, the place that `r` or `h` borrowed before is free again. An
-  assignment to a field, `h.r = &b`, adds a borrow and ends none.
+- An assignment adds a borrow and ends none: after `r = &b`, `h = .Some(&b)` or
+  `h.r = &b`, the place that `r` or `h` borrowed before stays frozen too, until the
+  last use of `r` or `h`.
 - A loop that uses a reference made before it keeps it live for the whole loop,
   because the next iteration uses it again.
 - A value the loop body takes from a holder before it stores into that holder
@@ -462,7 +464,9 @@ then. A few more rules decide liveness:
 
 Assigning through a `&T`, passing it to a `&mut T` parameter, calling a
 `self : &mut Self` method on it, or taking `&mut` of a place under it is
-E0908.
+E0908, whatever the callee does with the place: the signature says `&mut`. So a
+method that only reads takes `self : &Self`. A `&mut` reference behind a `&` (a
+`&mut T` field or element reached through it) is read-only too.
 
 ```yo ignore
 reset :: (fn(p : &Point) -> unit)({
@@ -588,6 +592,8 @@ export(main);
   reference matched bare) binds as a `&` reference to its referent: writing
   through it, or storing it in a `&mut` slot, is E0908. A borrowing
   destructuring through a `&` source binds a `&mut` field the same way.
+- `.Some(mut(v))` under a borrowed scrutinee binds a copy of the part, so the
+  part must be `Copy`; any other is E0901. Write `.Some(v) => { mut(w) := v.clone(); … }`.
 
 ## Element access and iteration
 
@@ -1272,7 +1278,9 @@ export(main);
 - A re-point to an unrelated place (`cur = &mut other.head`) is a new loan,
   checked as a declaration is: `other` needs `mut` for `&mut`, and `cur` may
   not be used after `other`'s scope ends.
-- A cursor may also step through a call that takes it, `cur = step(cur)`.
+- What `cur` borrowed before stays borrowed until `cur`'s last use. So a `&mut`
+  cursor does not step through a call that takes it, `cur = step(cur)` (E0911):
+  walk with `match`, as above. A `&` cursor does.
 - An `Rc` payload is read-only, so a `&mut` walk needs `Box` cells; a `&`
   walk works over `Option(Rc(Node))` as well.
 
@@ -1284,9 +1292,14 @@ to any call. A `mut(G)` binding is reachable by every function a callee
 calls, so lending it, or a place under it, to a call is E0916; copy it into a
 local, lend the local and write it back.
 
-A local reference to a `mut` module-level place may not be live across a call or an
-`await` (E0911): copy or clone the value. One to an immutable module-level place may
-be, and so may one through a local `Rc` or `Arc`, which freezes the handle.
+A local reference to a module-level place, `mut` or not, may not be live across a
+call or an `await` (E0911): copy or clone the value. One to a `mut` place may not be
+handed to a call or an `await` either: as an argument or a receiver, in a struct or an
+`Option`, or in what a closure, a generator or a task captured.
+
+To share a module-level value, keep it in an `Rc` or an `Arc` and clone the handle into
+a local. A reference through that handle freezes it, so it may be live across a call,
+and not across an `await`.
 
 A `::` constant or a `comptime` parameter that is lent as an argument, `f(&C)`, or
 in a payload or a field, `.Some(&C)`, is an object that lives for the whole program,
@@ -1385,11 +1398,31 @@ main :: (fn() -> unit)({
 
 The checker refuses some programs that are right. Each of these has a way around it:
 
-- **An assignment to a field does not end a borrow.** After `h.r = &b` the old place of
-  `h.r` stays frozen until `h`'s last use. Assign the whole value, `h = H(r : &b)`.
+- **An assignment does not end a borrow.** After `r = &b` the old place of `r` stays
+  frozen until `r`'s last use, and `cur = step(cur)` over a `&mut` is E0911. Use a
+  new name (`s := &b`), or a block that ends the old one.
 - **A borrow below a `Box`, an `Rc` or an `Arc` holds everything below that
   handle.** With `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
   `n.*.*.value` too while `cur` is live. Use the value before the re-point.
+- **A local reference through an `Rc` or an `Arc`** (`r := &h.*.x`) **is not live across
+  an `await`**, and one to a module-level place not across a call or an `await`. Copy
+  the value out, or make the borrow again afterwards. To lend `&h.*.x` to the awaited
+  call itself is accepted.
+- **A reference that a local `Option` gives back counts as a part of that local.**
+  After `o := xs.get(i)`, the result `match(o, .Some(s) => s, .None => d)` is E0912.
+  Write `match(xs.get(i), …)`.
+- **What a closure returns counts as a part of the closure.** `once({ r : &s }() => &r.*)`
+  is E0912 in a `once` that returns the closure's reference. Pass the value as an
+  argument.
+- **A value with a `Drop` that one branch moves counts as alive after the `if`.** After
+  `if(c, { e.finish(); })`, what `e` borrows stays frozen (E0911). Move `e` in both
+  branches, or end its block first.
+- **Two temporaries of one generic type count as one place** when a call lends one of
+  them with `&mut`: `f(&ArrayList(i32).new(), &mut ArrayList(bool).new())` is E0910.
+  Give one of them a name.
+- **A `for` over a borrowed list whose elements hold a `static` reference is E0923**,
+  `for(&l, s => …)` with `l : ArrayList(&(str, static))`. Walk the indices,
+  `for(l.indices(), i => …)`.
 - **`dyn(&v)` is E0912 for some values that hold a borrow of a local**, such as one that
   holds it in a cell ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#ownership)). A `&Impl(Trait)`
   parameter takes `&v`.

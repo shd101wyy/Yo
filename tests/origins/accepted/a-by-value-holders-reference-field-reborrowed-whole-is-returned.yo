@@ -1,0 +1,15 @@
+// expect: accept
+// issues/fixed/2026-12-23-a-by-value-holders-reference-field-reborrowed-whole-cannot-be-returned.md
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+into :: (fn(generic(q : Origin), x : W(q)) -> W(q))(W(q)(m : &mut x.m.*));
+field :: (fn(generic(q : Origin), x : W(q)) -> &mut(ArrayList(i32), q))(&mut x.m.*);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  w := into(W(xs)(m : &mut xs));
+  w.m.*.push(i32(1));
+  field(w).*.push(i32(2));
+  assert(xs.len() == usize(2), "both writes reach `xs`");
+});
+export(main);
