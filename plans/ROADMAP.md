@@ -39,9 +39,8 @@ Release notes: <https://github.com/shd101wyy/Yo/releases/tag/v0.3.0>. They cover
   ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)). WebAssembly needs Emscripten.
 - **Contracts:** every clause that can run is checked at run time. `--report` says which checks Yo's kernel proved.
   [WHEN: step KE shipped, else strike the sentence] `--proved-checks erase` leaves the proved ones out.
-- **The borrow checker:** [WHEN: the loan-facts pass replaced the tree checker; else "the old checker decides, and the
-  loan-facts pass runs beside it"] the loan-facts pass decides alone
-  ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
+- **The borrow checker:** there are two, and a program has to pass both: the older tree checker and the loan-facts pass
+  ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)). When the older one goes stands below the release tables.
 - **Memory safety:** the soundness claim (S) is made only when no S1 is open. [WHEN: the count on the release's commit]
   S1s are open in `issues/`, and the release notes list those that a user can meet.
 - **Platforms:** Linux, macOS and Windows on x64 and arm64. Intel Macs stay supported until GitHub drops its Intel
@@ -121,6 +120,13 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
+
+**The old borrow checker is deleted** in any release whose gate holds; the target is v0.3.2, the first release after the
+one with fixes only. Until then a program has to pass both checkers, and the right programs that only the old one refuses
+wait (`tests/origins/BOTH-REFUSE.tsv` lists those of the test corpus). It goes when the loan-facts pass alone refuses every
+known wrong program, two reviews in a row by readers new to it find no S1 in it, and the program of each disagreement is
+explained ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). An S1 found in a review starts the count again; on
+2027-01-02 it was at none.
 
 **The LLVM backend**, in any release whose gate holds: `yo`'s own binaries built through LLVM, and `wasm32-wasip1`
 (LLVM_BACKEND §3.10). Nothing that needs the borrow checker to be right to make a program faster (`noalias`) is
