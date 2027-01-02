@@ -14,6 +14,7 @@ main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { Path } :: import("std/path");
 fs_file :: import("std/fs/file");
 { FuncId } :: import("../../src/func-id.yo");
+{ Sanitizer, set_sanitizer } :: import("../../src/sanitizer.yo");
 { parse_target, set_current_target } :: import("../../src/target.yo");
 { TypeValue, t_reference, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_u8, t_i8, t_i32, t_i64, t_f32, t_usize, t_ptr, t_str, t_extern_opaque, t_dyn_simple, t_func_simple, t_array } :: import("../../src/types/creators.yo");
@@ -113,10 +114,21 @@ test("llvm body: every definition of a module for Windows has an unwind table", 
   });
 });
 // What clang gives the C of these targets: Apple's ABI has a frame pointer in
-// every function that calls another.
-test("llvm body: every definition of a module for macOS keeps a frame pointer", {
-  for(&ArrayList(Tuple(String, String)).from([(`aarch64-apple-darwin`, ` "frame-pointer"="non-leaf"`), (`x86_64-apple-darwin`, ` "frame-pointer"="all"`), (`x86_64-unknown-linux-gnu`, ``), (`aarch64-unknown-linux-gnu`, ``)]), row => {
+// every function that calls another, and a sanitizer walks the stack by them.
+test("llvm body: a definition keeps a frame pointer on macOS and under a sanitizer", {
+  for(&ArrayList(Tuple(String, Sanitizer, String)).from(
+    [
+      (`aarch64-apple-darwin`, Sanitizer.None, ` "frame-pointer"="non-leaf"`),
+      (`x86_64-apple-darwin`, Sanitizer.None, ` "frame-pointer"="all"`),
+      (`aarch64-apple-darwin`, Sanitizer.Address, ` "frame-pointer"="all"`),
+      (`x86_64-unknown-linux-gnu`, Sanitizer.Address, ` "frame-pointer"="all"`),
+      (`x86_64-unknown-linux-gnu`, Sanitizer.Undefined, ` "frame-pointer"="all"`),
+      (`x86_64-unknown-linux-gnu`, Sanitizer.None, ``),
+      (`aarch64-unknown-linux-gnu`, Sanitizer.None, ``)
+    ]
+  ), row => {
     _target(row.0.as_str());
+    set_sanitizer(row.1);
     mut(p) := new_printer();
     body := checked_add();
     assert(print_as(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
@@ -124,11 +136,12 @@ test("llvm body: every definition of a module for macOS keeps a frame pointer", 
     for(
       heads.lines(),
       line => if(line.starts_with("define "), {
-        assert(line.contains("frame-pointer") == !row.1.is_empty(), `${row.0}: ${line}`);
-        assert(line.contains(row.1.as_str()), `${row.0}: ${line}`);
+        assert(line.contains("frame-pointer") == !row.2.is_empty(), `${row.0}: ${line}`);
+        assert(line.contains(row.2.as_str()), `${row.0}: ${line}`);
       })
     );
   });
+  set_sanitizer(Sanitizer.None);
 });
 // Microsoft's C gives a struct of a zero-length array four bytes: x64 passes
 // them, and arm64 passes nothing.
