@@ -1343,10 +1343,12 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    hold no such program. Three things are the pass's alone, and the checker does not repeat them: what the checker read from a
    callee's body (the mutation mask) is the rule about writable places (`loans/modes.yo`), a body the pass has no verdict
    on is an error whatever the checker says, and a `comptime_expect_error` whose argument the checker accepts waits for the pass.
-   The pass decides alone, and the checker and the list are deleted, when
+   The pass decides alone, and the checker and the list are deleted (target: v0.3.2, by this evidence and not by a date), when
    - no wrong program is in the list;
-   - a full round of two readers who only try to break the pass (`YO_BORROW_FACTS=pass`) ends without a program that the
-     checker refuses and the pass accepts;
+   - two full rounds in a row, each by a reader who is new to the pass and only tries to break it (`YO_BORROW_FACTS=pass`),
+     end without a wrong program that the pass accepts, whatever the checker says of it; a find starts the count again
+     (2027-01-02; the count is at none);
+   - each program that only the checker refuses has an explanation: it is right, or the pass refuses it too by now;
    - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
    - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it.
 
