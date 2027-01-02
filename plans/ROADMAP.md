@@ -41,7 +41,7 @@ Release notes: <https://github.com/shd101wyy/Yo/releases/tag/v0.3.0>. They say w
   [WHEN: step KE shipped, else strike the sentence] `--proved-checks erase` leaves the proved ones out.
 - **The borrow checker:** there are two, and a program has to pass both: the older tree checker and the loan-facts pass
   ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)). When the older one goes stands below the release tables.
-- **Memory safety:** the soundness claim (S) is made only when no S1 is open. [WHEN: the count on the release's commit]
+- **Memory safety:** the soundness claim (S) is made only when no S1 is open. [WHEN: the count on the release's commit; two on 2027-01-02, a signal handler and an allocator of one's own]
   S1s are open in `issues/`, and the release notes list those that a user can meet.
 - **Platforms:** Linux, macOS and Windows on x64 and arm64. Intel Macs stay supported until GitHub drops its Intel
   runners (maintainer, 2026-12-31): the download, the tests and `x86_64-apple-darwin`.
