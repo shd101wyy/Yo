@@ -671,16 +671,17 @@ _ties_of_impl :: (
     mut(more) := try(variables_in(&written_by(&impl_.traits(t))));
     met.append(&mut more);
   });
+  mut(all_met) := met.clone();
   mut(shared) := try(_only_in_arguments(impl_));
-  met.append(&mut shared);
+  all_met.append(&mut shared);
   mut(insts) := ArrayList(TypeValue).new();
   insts.push(Rc.clone(ty.*));
   mut(bindings) := try(bindings_by_instance(&slots, &insts));
   // One that only a bound writes is known by nothing yet.
   (i : usize) = usize(0);
-  while(i < met.len(), i = (i + usize(1)), {
-    if(one_with(&met(i), &met, &bindings).is_none(), {
-      id := _id_of(&met(i));
+  while(i < all_met.len(), i = (i + usize(1)), {
+    if(one_with(&all_met(i), &all_met, &bindings).is_none(), {
+      id := _id_of(&all_met(i));
       if(!id.is_empty(), bindings.push(TypeBinding(id : id.clone(), ty : .None, as_ : id, whole : false)));
     });
   });
@@ -708,7 +709,9 @@ _ties_of_impl :: (
   });
   said := try(associated_origins(w, &slots, &bindings));
   mut(e) := try(_variable_edges(w, impls, &met, &bindings, &said, &impl_.bounded, &impl_.traits, asked));
-  try(_static_by_members(w, impl_, trait_ty, in_dyn, &bindings, &mut e));
+  // What a bound alone writes ties no two parts of `ty`, but a member may keep it in one.
+  taken := try(_variable_edges(w, impls, &all_met, &bindings, &said, &impl_.bounded, &impl_.traits, asked));
+  try(_static_by_members(w, impl_, trait_ty, in_dyn, &bindings, &taken, &mut e));
   try(_static_by_associated(w, ty, trait_ty, &bindings, &mut e));
   if(e.any_into_static && !ties.contains(&Tie(from : .None, into : .None)), ties.push(Tie(from : .None, into : .None)));
   if(e.flows.is_empty() && e.into_static.is_empty() && e.from_any.is_empty(), {
@@ -830,7 +833,7 @@ _has_id :: (fn(types : &ArrayList(TypeValue), id : &String, ensures(!yes || !typ
 /// bound reads it, and an argument comes from there: with `S <: Sink(&str)` each call
 /// gives another reference, and an impl of `Sink(T)` for `K(T)` may keep it as its `T`.
 _static_by_members :: (
-  fn(w : &mut TypeWalk, impl_ : &ImplWritten, trait_ty : &TypeValue, in_dyn : bool, bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
+  fn(w : &mut TypeWalk, impl_ : &ImplWritten, trait_ty : &TypeValue, in_dyn : bool, bindings : &ArrayList(TypeBinding), taken : &VariableEdges, e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
 )({
   asked := match(trait_ty, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
   given := match(&impl_.trait_, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
@@ -841,9 +844,9 @@ _static_by_members :: (
     (k : usize) = usize(0);
     while((wants.len() == gives.len()) && (k < wants.len()), k = (k + usize(1)), {
       try(_static_between(w, &wants(k), &gives(k), true, bindings, e));
-      try(_any_between(w, &wants(k), &gives(k), in_dyn, &kept, bindings, e));
+      try(_any_between(w, &wants(k), &gives(k), in_dyn, &kept, bindings, taken, e));
     });
-    if(in_dyn, try(_any_by_member(w, &asked(m), &given(m), &kept, is_gen_struct_type(&impl_.self_), bindings, e)));
+    if(in_dyn, try(_any_by_member(w, &asked(m), &given(m), &kept, is_gen_struct_type(&impl_.self_), bindings, taken, e)));
     match(
       (sig_result(&asked(m)), sig_result(&given(m))),
       (.Some(want), .Some(give)) => try(_static_between(w, &want, &give, false, bindings, e)),
@@ -952,16 +955,18 @@ takes_a_named_origin :: (
   });
   .Ok(false)
 });
-/// Whether what `slot` has comes to be in one of `kept`, also by the bounds of the impl:
-/// what `Box(C)` with `C <: Coroutine(R)` takes as an `R` is in the `C` afterwards.
-_comes_into :: (fn(e : &VariableEdges, slot : &VariableSlot, kept : &ArrayList(VariableSlot), ensures(!yes || !kept.is_empty())) -> (yes : bool))(
-  _reached(e, slot).iter().any({ kept }(x) => kept.contains(x))
-);
+/// The ones of `kept` that what `slot` has comes to be in, also by the bounds of the impl
+/// (`taken`): what `Box(C)` with `C <: Coroutine(R)` takes as an `R` is in the `C` afterwards.
+_kept_from :: (fn(taken : &VariableEdges, slot : &VariableSlot, kept : &ArrayList(VariableSlot), ensures(found.is_empty() || !kept.is_empty())) -> (found : ArrayList(VariableSlot)))({
+  found := ArrayList(VariableSlot).new();
+  for(&_reached(taken, slot), x => if(kept.contains(x), found.push(x.*.clone())));
+  found
+});
 /// What comes in where the bound's slot `want` takes any origin, and the impl's slot
 /// `give` has one of its own: a variable or an origin parameter that the member can store
 /// in (`kept`), or `static`.
 _any_between :: (
-  fn(w : &mut TypeWalk, want : &TypeValue, give : &TypeValue, in_dyn : bool, kept : &ArrayList(VariableSlot), bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.from_any.len() >= old(e.from_any.len()))) -> Result(unit, ShapeError)
+  fn(w : &mut TypeWalk, want : &TypeValue, give : &TypeValue, in_dyn : bool, kept : &ArrayList(VariableSlot), bindings : &ArrayList(TypeBinding), taken : &VariableEdges, e : &mut VariableEdges, ensures(e.from_any.len() >= old(e.from_any.len()))) -> Result(unit, ShapeError)
 )({
   wanted := try(positions(w, &type_view(want)));
   if(!wanted.positions.iter().any({ in_dyn }(p) => _is_any(p, in_dyn)), {
@@ -974,7 +979,7 @@ _any_between :: (
   for(
     &pairs,
     p => if((p.b < wanted.positions.len()) && (p.a < table.positions.len()) && _is_any(&wanted.positions(p.b), in_dyn), {
-      for(slots(p.a).iter(), x => if(_comes_into(e, x, kept), _holds_any(e, x)));
+      for(slots(p.a).iter(), x => for(&_kept_from(taken, x, kept), y => _holds_any(e, y)));
       if(is_static_origin(&table.positions(p.a).origin), {
         e.any_into_static = true;
       });
@@ -1405,7 +1410,7 @@ hidden_fits :: (fn(w : &mut TypeWalk, ty : &TypeValue, traits : &ArrayList(TypeV
 /// be in the value, and what goes out through a parameter must not end. A coroutine may keep
 /// each argument in its frame, and its type does not say of which origin (`hides`).
 _any_by_member :: (
-  fn(w : &mut TypeWalk, ask : &TypeValue, give : &TypeValue, kept : &ArrayList(VariableSlot), hides : bool, bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
+  fn(w : &mut TypeWalk, ask : &TypeValue, give : &TypeValue, kept : &ArrayList(VariableSlot), hides : bool, bindings : &ArrayList(TypeBinding), taken : &VariableEdges, e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
 )({
   want := try(_marks_of(w, ask, &ArrayList(TypeBinding).new(), true));
   have := try(_marks_of(w, give, bindings, true));
@@ -1424,7 +1429,7 @@ _any_by_member :: (
       if(has.is_static || (hides && !has.slots.is_empty()), {
         e.any_into_static = true;
       });
-      for(&has.slots, x => if(_comes_into(e, x, kept), _holds_any(e, x)));
+      for(&has.slots, x => for(&_kept_from(taken, x, kept), y => _holds_any(e, y)));
     });
     if(asks.gives && (asks.is_static || asks.param.is_some()), for(&has.slots, x => _ends_nowhere(e, &Option(VariableSlot).Some(x.*.clone()))));
     (j : usize) = (i + usize(1));
