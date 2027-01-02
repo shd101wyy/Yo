@@ -37,6 +37,9 @@ _in_a_box :: (fn(f : &Impl(Fn() -> i32)) -> i32)({
   (d : Box(Dyn(Fn() -> i32))) = dyn(Box.new({ f : f.* }() => f()));
   d()
 });
+// The inner call's instance hides a closure over `f`, and what `f` hides is open there too.
+_boxes :: (fn(f : Impl(Fn() -> i32)) -> Box(Dyn(Fn() -> i32)))(dyn(Box.new({ f }() => f())));
+_boxes_one_over_it :: (fn(f : Impl(Fn() -> i32)) -> Box(Dyn(Fn() -> i32)))(_boxes({ f }() => f()));
 // Nobody calls these either. They are wrong.
 comptime_expect_error(
   _gives_back_another :: (fn(s : &i32, t : &i32, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
@@ -86,4 +89,6 @@ test("the same forms, called", {
   assert(n == i32(7), "the closure ran under the lock");
   k := i32(8);
   assert(_in_a_box(&(() => k)) == i32(8), "the boxed closure ran");
+  d := _boxes_one_over_it({ k }() => k);
+  assert(d() == i32(8), "the closure over the closure ran");
 });
