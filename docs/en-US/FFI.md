@@ -334,7 +334,6 @@ in one and not in the other. Where the LLVM backend cannot compile something, th
 | a struct with a bit-field, by value | E1510 | works with clang; gcc may refuse it (E0638) |
 | a packed struct, by value | E1510 | works |
 | a vector type such as `__m128i`, by value | E1510 | works |
-| a write to a `bool` field over a C `int` | E1510; build a new struct value instead | works |
 
 ## Raw pointers
 
