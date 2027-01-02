@@ -53,12 +53,12 @@ Tests: `tests/origins/unsound/dyn-names-*.yo`.
 The first repair was wrong about coroutines in both directions.
 
 - A coroutine that holds no borrow was refused (E0923) behind a `Dyn(Coroutine(i64)(...))`. Its type is a struct that no type constructor made, and the search for its impls took the prelude's one for `Box(C)` as one of them (`_impl_as_written`). Such a type has only the impls for itself now.
-- A coroutine that keeps an argument of `resume` in its frame was accepted behind a `Dyn(Coroutine(Option(&(i32, q)))(...))`, and read freed memory. The type of a coroutine has one position for all that it holds and names no origin there, so what comes in under a name counts as kept. 
+- A coroutine that keeps an argument of `resume` in its frame was accepted behind a `Dyn(Coroutine(Option(&(i32, q)))(...))`, and read freed memory. The type of a coroutine has one position for all that it holds and names no origin there, so what comes in under a name counts as kept.
 
 An argument without a name in its type (`Coroutine(&i64)`) is lent for one `resume`, and such a coroutine is accepted. A future has no place behind a `Dyn` (E0614).
 
 ## A wrapper that has the trait by a bound
 
-`impl(generic(C, R), where(C <: Sink(R)), W(C), Sink(R)(...))` takes an `R` that the type `W(C)` does not write, and the walk over the impl's variables did not meet it. So a `W` of a value that keeps its argument was accepted, and read freed memory; the prelude's impl for a `Box` of a coroutine is of this form. The walk now has the variables that stand in two traits of an impl, and `R` is what the `Dyn` says it is. That also repairs two refusals of right programs: a `W` that borrows, behind a `Dyn(Sink(i32))`, and a type that borrows and has the trait for two different arguments.
+`impl(generic(C, R), where(C <: Sink(R)), W(C), Sink(R)(...))` takes an `R` that the type `W(C)` does not write, and the walk over the impl's variables did not meet it. So a `W` of a value that keeps its argument was accepted, and read freed memory; the prelude's impl for a `Box` of a coroutine is of this form. The walk now has the variables that stand in two traits of an impl, and `R` is what the `Dyn` says it is. The same wrapper met the bound `S <: Sink(Option(&i32))` of a function, which is asked with a reference of any origin; v0.2.99 accepts that one, and the `Dyn` of a `&self` member that writes a cell. That also repairs two refusals of right programs: a `W` that borrows, behind a `Dyn(Sink(i32))`, and a type that borrows and has the trait for two different arguments.
 
-Tests: `tests/origins/unsound/dyn-names-coroutine-*.yo`, `dyn-names-sink-of-a-wrapper.yo`, `dyn-names-wrapper-pos.yo` and `tests/coroutines.test.yo`.
+Tests: `tests/origins/unsound/dyn-names-coroutine-*.yo`, `dyn-names-sink-of-a-wrapper.yo`, `dyn-names-sink-of-a-wrapper-in-a-cell.yo`, `bound-sink-of-a-wrapper.yo`, `dyn-names-wrapper-pos.yo` and `tests/coroutines.test.yo`.
