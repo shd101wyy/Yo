@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a wrong program passes `yo check`; `yo compile`, `yo build` and `yo test` refuse it, so nothing unsound is built.
 
-**Status: OPEN.** Found 2027-01-02 by an independent reader of the loan-facts pass, on origin/try/v100 18ec5230b2.
+**Status: FIXED** (v0.2.100), with [a wrong destructor of a generic type](2027-01-02-check-accepts-a-wrong-destructor-of-a-generic-type-that-compile-refuses.md): `yo check` judges the bodies of an `impl` that a type constructor makes, and the `drop` of a generic type that is only dropped. Each of the three programs below is E0911 under `yo check` with the compiler of af7f3143c6. Found 2027-01-02 by an independent reader of the loan-facts pass, on origin/try/v100 18ec5230b2.
 
 ## Reproducer
 
