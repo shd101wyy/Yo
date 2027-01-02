@@ -96,7 +96,7 @@
   MATCH_MODE_CONSUME,
   MATCH_PICK_CONFLICT
 } :: import("../../pattern.yo");
-{ LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, AggregateKind, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
+{ Body, LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, AggregateKind, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
 { has_drop_glue, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { Lower, Lowered, Reach, Stop, Want, ref_depth, lower, lower_into, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries } :: import("./drops.yo");
@@ -539,6 +539,21 @@ _variable_of :: (fn(lx : &Lower, atom : &AstExpr, ensures(v.is_none() || ast_exp
 /// other): the arm owns a second value made of the part's own fields.
 _How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent(is_mut : bool), Rebuild);
 derive(_How, Copy, Clone, Eq(_How));
+/// `part` is reached through a reference, a handle or a raw pointer, or is in a
+/// module-level binding: what the match looks at does not own it.
+_is_lent :: (fn(body : &Body, part : PlaceId, requires(usize(part) < body.places.len()), ensures(lent || (body.locals(usize(body.places(usize(part)).local)).kind != LocalKind.Global))) -> (lent : bool))({
+  at := body.places(usize(part));
+  if(match(body.locals(usize(at.local)).kind, .Global => true, .GlobalMut => true, _ => false), {
+    return(true);
+  });
+  (mut(i) : u32) = u32(0);
+  while(i < at.step_count, i = (i + u32(1)), {
+    if(match(body.steps(usize(at.first_step + i)), .DerefRef(_) => true, .DerefRaw => true, .DerefOwn(handle) => (handle != OwnKind.Box), _ => false), {
+      return(true);
+    });
+  });
+  false
+});
 _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(usize(part) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(_How, Stop)))({
   slot := step_base(&variable_slot_type(v));
   part_ty := try(_type_at(lx, part, node));
@@ -556,8 +571,10 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
       // A `str` part is lent: a copy of it would hold no loan.
       is_unsized_str_type(&part_ty) => lent,
       !type_requires_explicit_copy(&part_ty) => _How.Copy,
+      // A `mut(name)` that the arm assigns anew owns its value too, and has it
+      // from a copy where the part is another value's.
+      (is_mut_binding(&v.*.*.token, &v.*.*.name) && (!v.*.*.is_owning_the_rc_value() || (_is_lent(&lx.b.body, part) && !has_drop_glue(&part_ty)))) => _How.Rebuild,
       v.*.*.is_owning_the_rc_value() => _How.Move,
-      is_mut_binding(&v.*.*.token, &v.*.*.name) => _How.Rebuild,
       true => lent
     )
   )
@@ -580,7 +597,8 @@ _declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr,
 });
 /// `to = aggregate(the fields of from)`: a second value of a type that is not
 /// `Copy` and holds nothing to drop. A field that is not `Copy` is rebuilt
-/// first, in a temporary. An enum or an array of such a type is a fault.
+/// first, in a temporary. An enum or an array of such a type is moved: that
+/// leaves its bits where they are, which `modes.yo` lets a read-only place bear.
 _rebuild :: (
   fn(lx : &mut Lower, from : PlaceId, to : PlaceId, node : &AstExpr, requires((lx.scopes.len() > usize(0)) && (usize(from) < lx.b.body.places.len())), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
@@ -592,6 +610,11 @@ _rebuild :: (
     Rc(.Tuple(_, fts)) => Option(usize).Some(fts.len()),
     _ => Option(usize).None
   );
+  if(fields.is_none() && !has_drop_glue(&ty), {
+    p := lx.node_prov(node);
+    _s := lx.assign(to, Rvalue.Use(operand : Operand.Move(place : from)), p);
+    return(.Ok(()));
+  });
   n := match(fields, .Some(count) => count, .None => return(.Err(lx.fault("match-mut-copy", `a \`mut(name)\` pattern copies a \`${type_to_string_for_message(&ty)}\`, which is not Copy and is neither a struct nor a tuple`, node))));
   mut(operands) := ArrayList(Operand).with_capacity(n);
   (mut(i) : usize) = usize(0);

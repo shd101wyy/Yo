@@ -241,6 +241,37 @@ test("a mut binding of a borrowed match is a copy of its part", {
   assert(po == i32(1), "an or-pattern's copy");
   assert(match(&e, .Two(x, y) => ((x.* == i32(1)) && (y.* == i32(21))), _ => false), "under the general lowering");
 });
+_E :: enum(A(n : i32), B);
+_R :: struct(e : _E, a : Array(i32, 2));
+_V :: enum(Two(x : _E, y : _R), One);
+test("a mut binding copies an enum and an array that are not Copy out of a borrow", {
+  w := _V.Two(x : _E.A(i32(1)), y : _R(e : _E.B, a : Array(i32, 2)(i32(3), i32(4))));
+  r := &w;
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : i32) = i32(0);
+  while(i < i32(2), i = (i + i32(1)), {
+    match(
+      r,
+      .Two(mut(x), mut(y)) => {
+        sum = (sum + match(&x, .A(n) => n.*, .B => i32(100)));
+        sum = (sum + y.a(usize(1)));
+        y.a(usize(1)) = i32(50);
+        x = _E.B;
+        y = _R(e : _E.A(i32(9)), a : Array(i32, 2)(i32(7), i32(8)));
+        sum = (sum + y.a(usize(0)));
+      },
+      .One => ()
+    );
+  });
+  assert(sum == i32(24), "each round copies the same parts");
+  match(
+    &w,
+    .Two(mut(x), _) => {
+      match(&x, .A(n) => assert(n.* == i32(1), "the scrutinee's enum is untouched"), .B => panic("the variant"));
+    },
+    .One => ()
+  );
+});
 // The copy is not a reference: `.*` on it is an error (VERDICTS-28 Q2), E0621
 // (`.*` on a value, VERDICTS-41 Q1).
 comptime_expect_error({
