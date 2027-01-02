@@ -22,6 +22,37 @@
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { lookup_trait_type_args, lookup_trait_ctor_fid, lookup_trait_instance, lookup_trait_value_args } :: import("../../expr-info.yo");
 { MethodEntry, type_id_or_empty, bound_method_site, site_in_default, assoc_type_registry_key, get_type_trait_methods_by_name, get_assoc_type_entries } :: import("../values/type-trait-methods.yo");
+/// The identity of the trait instance with the id `id`, by its constructor and its arguments
+/// (`trait_instance_key`, which has no origin in it). Empty for a trait without arguments, and
+/// where one is open.
+trait_instance_of :: (fn(id : &String, ensures(!id.is_empty() || key.is_empty())) -> (key : String))(
+  cond(
+    id.is_empty() => String.new(),
+    true => match(
+      (lookup_trait_ctor_fid(id), lookup_trait_type_args(id)),
+      (.Some(ctor), .Some(args)) => trait_instance_key(&ctor, &args, &lookup_trait_value_args(id), &no_value_bindings()),
+      _ => String.new()
+    )
+  )
+);
+/// Whether the ids `a` and `b` are of one trait: `Sink(&(i32, q))` has an id for each place
+/// that writes it. A trait has each instance at most once for a type, whatever its origins
+/// are (E0612), so a member that is told by this is told for certain.
+same_trait :: (fn(a : &String, b : &String, ensures(!(a.* == b.*) || yes)) -> (yes : bool))({
+  if(a.* == b.*, {
+    return(true);
+  });
+  key := trait_instance_of(a);
+  !key.is_empty() && (key == trait_instance_of(b))
+});
+/// Whether `a` and `b` are two instances of one generic trait: `Sink(i32)` and `Sink(bool)`.
+is_other_instance :: (fn(a : &String, b : &String, ensures(!yes || !(a.* == b.*))) -> (yes : bool))({
+  if((a.* == b.*) || a.is_empty() || b.is_empty(), {
+    return(false);
+  });
+  (x, y) := (trait_instance_of(a), trait_instance_of(b));
+  !x.is_empty() && !y.is_empty() && (x != y) && (lookup_trait_ctor_fid(a) == lookup_trait_ctor_fid(b))
+});
 /// The type that the innermost binding of `name` in `env` holds.
 _type_bound_to_name :: (fn(name : &String, env : &Environment, ensures(r.is_none() || find_variable_in_env(env, name).is_some())) -> (r : Option(TypeValue)))(
   match(
@@ -126,7 +157,8 @@ all_member_entries :: (fn(t : &TypeValue, label : &String, ensures(entries.len()
   entries
 });
 /// The member `label` that an impl of the trait `trait_id` registered for `t`.
-/// A generic impl's member carries the id of the trait's constructor.
+/// A generic impl's member may carry the id of the trait's constructor, which says no
+/// argument: it answers for a trait whose own arguments are open alone.
 member_entry_of_trait :: (fn(t : &TypeValue, label : &String, trait_id : &String, ensures(match(&r, .Some(m) => ((m.source_trait_id == trait_id.*) || lookup_trait_ctor_fid(trait_id).is_some()), .None => true))) -> (r : Option(MethodEntry)))({
   entries := all_member_entries(t, label);
   for(
@@ -135,6 +167,15 @@ member_entry_of_trait :: (fn(t : &TypeValue, label : &String, trait_id : &String
       return(Option(MethodEntry).Some(m.clone()));
     })
   );
+  for(
+    &entries,
+    m => if(same_trait(&m.source_trait_id, trait_id), {
+      return(Option(MethodEntry).Some(m.clone()));
+    })
+  );
+  if(!trait_instance_of(trait_id).is_empty(), {
+    return(Option(MethodEntry).None);
+  });
   match(
     lookup_trait_ctor_fid(trait_id),
     .Some(ctor) => {
@@ -148,6 +189,22 @@ member_entry_of_trait :: (fn(t : &TypeValue, label : &String, trait_id : &String
     .None => ()
   );
   Option(MethodEntry).None
+});
+/// The member `label` of `t` that carries the id of `trait_id`'s constructor alone, where
+/// there is one: asked last, when nothing told the instances apart.
+member_entry_of_ctor :: (fn(t : &TypeValue, label : &String, trait_id : &String, ensures(r.is_none() || lookup_trait_ctor_fid(trait_id).is_some())) -> (r : Option(MethodEntry)))({
+  ctor := match(lookup_trait_ctor_fid(trait_id), .Some(c) => c, .None => return(Option(MethodEntry).None));
+  (found : Option(MethodEntry)) = .None;
+  for(
+    &all_member_entries(t, label),
+    m => if(m.source_trait_id == ctor, {
+      if(found.is_some(), {
+        return(Option(MethodEntry).None);
+      });
+      found = .Some(m.clone());
+    })
+  );
+  found
 });
 /// The associated type `label` that an impl of the trait `trait_id` registered
 /// for `t`. A trait with an open argument (`Index(I)`) names no instance, and
@@ -211,4 +268,4 @@ trait_of_member_site :: (fn(member_tok : &Token, of_default : &String, env : &En
     )
   )
 });
-export(trait_id_in_env, trait_args_named_in, note_trait_member_site, is_site_of_several_bounds, trait_of_member_site, all_member_entries, member_entry_of_trait, registered_associated_type);
+export(trait_instance_of, same_trait, is_other_instance, trait_id_in_env, trait_args_named_in, note_trait_member_site, is_site_of_several_bounds, trait_of_member_site, all_member_entries, member_entry_of_trait, member_entry_of_ctor, registered_associated_type);

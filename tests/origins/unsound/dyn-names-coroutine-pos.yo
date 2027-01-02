@@ -1,0 +1,37 @@
+// expect: accept
+// A coroutine and a generator that hold no borrow behind a `Dyn`.
+{ println } :: import("std/fmt");
+mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: bool)))(
+  coro((first : i64) => {
+    x := yield(first);
+    x > i64(0)
+  })
+);
+lens :: (fn() -> Impl(Coroutine(&i64)(Yield :: i64, Return :: bool)))(
+  coro((first : &i64) => {
+    got := yield(first.*);
+    got.* > i64(0)
+  })
+);
+count :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
+  gen(() => {
+    yield(n);
+    yield(n + i32(1));
+  })
+);
+step :: (fn(c : &mut Dyn(Coroutine(i64)(Yield :: i64, Return :: bool)), arg : i64) -> unit)(
+  match(c.resume(arg), .Yielded(n) => println(`${n}`), .Complete(b) => println(`${b}`))
+);
+main :: (fn() -> unit)({
+  (mut(a) : Box(Dyn(Coroutine(i64)(Yield :: i64, Return :: bool)))) = dyn(Box.new(mean()));
+  step(&mut a.*, i64(8));
+  step(&mut a.*, i64(4));
+  mut(b) := mean();
+  step(dyn(&mut b), i64(5));
+  z := i64(2);
+  (mut(l) : Box(Dyn(Coroutine(&i64)(Yield :: i64, Return :: bool)))) = dyn(Box.new(lens()));
+  match(l.*.resume(&z), .Yielded(n) => println(`${n}`), .Complete(_) => ());
+  (mut(g) : Box(Dyn(Iterator(Item :: i32)))) = dyn(Box.new(count(i32(1))));
+  match(g.*.next(), .Some(n) => println(`${n}`), .None => ());
+});
+export(main);
