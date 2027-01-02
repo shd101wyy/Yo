@@ -56,7 +56,7 @@
 { t_unit, t_ptr, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
-{ type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type, type_has_no_open_some } :: import("../../types/utils.yo");
+{ type_carries_origin, first_type_visit, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type, type_has_no_open_some } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, in_def_time_trial, trait_of_default_in_progress } :: import("../context.yo");
 { set_lowered_default } :: import("../values/type-trait-methods.yo");
@@ -78,6 +78,7 @@
 { YoError, error_message_text } :: import("../../error.yo");
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
+{ owe_drop_of } :: import("../values/drop-glue.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
@@ -1832,6 +1833,11 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
         _count(built.events(e).clone());
       });
       if(!trial, note_verdict(ast_expr_id(&spec.root)));
+      // Codegen asks for the glue of what it drops. Under `check` nobody does.
+      if(!trial && !g_emits && !loan_errors_are_swallowed(), {
+        mut(met) := ArrayList(TypeValue).new();
+        for(&built.body.locals, l => if(first_type_visit(&mut met, &l.*.ty), owe_drop_of(&l.*.ty)));
+      });
       cond(
         trial => {
           _count_open(spec, &built.body, String.from("skipped: abstract trial"));
@@ -2089,15 +2095,12 @@ _is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || loan_errors_are_swa
 /// recorded scopes of what it evaluated are still held. Lowers it unless it
 /// is one of the skips of LOAN_FACTS_PASS §2, each counted under its reason:
 ///
-/// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`, or the body
-///   of a function whose declared result is `comptime(…)`);
-/// - "skipped: expected error" (a body inside the argument of a
-///   `comptime_expect_error`, whose error may come after the body ended).
-///   Neither of the two holds when codegen prints from the lowered bodies
-///   (`g_emits`), for an instance (the program can call the one that a
-///   compile-time call or such an argument was the first to ask for) and for
-///   a method that a type constructor's call defines
-///   (`FuncOrAsyncBlockCtx.executed`);
+/// - "skipped: compile-time execution" (the body of a function that a
+///   compile-time call executes, `FuncOrAsyncBlockCtx.executed`, or whose
+///   declared result is `comptime(…)`). Not an instance that such a call was the
+///   first to ask for, which the program can call, nor a method that a type
+///   constructor's call defines: each is a body of the program, evaluated at
+///   `ctfe_depth > 0`.
 /// - "skipped: mistyped body" (a body whose type is not its declared
 ///   result's, which the evaluator refuses after the body ended:
 ///   `_mistyped`);
@@ -2118,10 +2121,6 @@ _is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || loan_errors_are_swa
 /// the body's key, what was met and where (`_fault`).
 yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
   if(!yir_on(), {
-    return(());
-  });
-  if((ctx.ctfe_depth > usize(0)) && !g_emits, {
-    _count(String.from("skipped: compile-time execution"));
     return(());
   });
   fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));

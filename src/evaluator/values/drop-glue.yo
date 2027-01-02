@@ -1,0 +1,181 @@
+//! The glue that runs a type's destructor, and the values whose drop is the one call
+//! nothing in the program writes.
+//!
+//! A drop has no call in the text, so no call asks for the instance of a `drop` whose
+//! `impl` is generic. Codegen asks for it, of every type that it meets
+//! (`collect_dispose_methods`, codegen/functions/collection.yo). `yo check` writes no
+//! code: there the lowering notes the types of the values of each body
+//! (`owe_drop_of`), and the end of the program's evaluation asks for the glue of each
+//! (`judge_owed_drops`), whose own bodies hold values again.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ AnyError } :: import("std/error");
+{ ast_expr_id } :: import("../../expr.yo");
+{ expr_info_table_get } :: import("../../expr-info.yo");
+{ EvalValue } :: import("../../value.yo");
+{ generate_expr_from_code } :: import("../../parser.yo");
+{ Environment, clone_env } :: import("../../env.yo");
+{ TypeValue, TypeValueNode, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
+{ is_some_type, is_dyn_cell_type, is_box_future_type, is_reference_struct_type, is_reference_enum_type, cell_handle_view } :: import("../../types/guards.yo");
+{ get_all_some_types, resolution_chain_end, type_contains_some_type_deep, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
+{ resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ get_trait_type_from_env } :: import("../../types/env-lookup.yo");
+{ EvalContext } :: import("../context.yo");
+{ evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ extract_fn_trait_from_type } :: import("../trait-checking.yo");
+{ find_methods_from_generic_impls, get_trait_key, get_base_trait_key } :: import("./impl.yo");
+{ get_type_trait_methods_by_name, type_id_or_empty } :: import("./type-trait-methods.yo");
+/// The destructor `ct` carries (plans/reference/VALUES_AND_OWNERSHIP.md decision 45):
+/// `"drop"` for a `Drop` impl, `""` for none. A `drop` method counts only when
+/// the prelude `Drop` trait supplies it, since `drop` is a common method name.
+destructor_method_name :: (fn(ct : &TypeValue, module_env : &Environment, ensures(name.is_empty() || (name == "drop"))) -> (name : String))({
+  match(
+    get_trait_type_from_env(module_env, String.from("Drop")),
+    .Some(drop_tt) => {
+      dk := get_trait_key(&drop_tt);
+      dbk := get_base_trait_key(&drop_tt);
+      gm := find_methods_from_generic_impls(ct, String.from("drop"), module_env);
+      (gi : usize) = usize(0);
+      while(gi < gm.len(), gi = (gi + usize(1)), {
+        match(
+          gm.get(gi).cloned(),
+          .Some(c) => if((c.source_trait_id == dk) || (c.source_trait_id == dbk), {
+            return(String.from("drop"));
+          }),
+          .None => ()
+        );
+      });
+      cm := get_type_trait_methods_by_name(type_id_or_empty(ct), String.from("drop"));
+      (ci : usize) = usize(0);
+      while(ci < cm.len(), ci = (ci + usize(1)), {
+        match(
+          cm.get(ci).cloned(),
+          .Some(m) => if((m.source_trait_id == dk) || (m.source_trait_id == dbk), {
+            return(String.from("drop"));
+          }),
+          .None => ()
+        );
+      });
+    },
+    .None => ()
+  );
+  String.new()
+});
+/// The synthesized `__yo_drop_glue`'s receiver: `self : &mut Self` over a `Drop`
+/// impl, whose `drop` takes it so (Rust's `drop(&mut self)`, decision 45), so
+/// what the destructor writes lands in the dropped value's own storage; `self
+/// : &Self` without a user destructor. Every C
+/// caller of a pointer-receiver `__yo_drop_glue` passes the storage's address
+/// (`dispose_function_takes_pointer`, codegen/exprs/drop-dup.yo).
+destructor_receiver :: (fn(method : &String) -> String)(
+  cond(
+    (method.* == "drop") => String.from("self : &mut Self"),
+    true => String.from("self : &Self")
+  )
+);
+/// The synthesized `__yo_drop_glue`'s call of the user destructor. The
+/// trait-qualified call names `Drop`'s `drop`, never an inherent method of
+/// that name. Its tokens are `auto-generated://`, so E0915 (an explicit
+/// destructor call) exempts it.
+destructor_call_code :: (fn() -> String)(String.from("(Self <: Drop).drop(self); "));
+/// `ty` holds an `Impl(Fn(...))` that no closure fills. `type_contains_some_type`
+/// calls such a type concrete, but no value has it: `Box(Impl(Fn() -> i32))` is
+/// what a call rejected inside `comptime_expect_error` leaves registered. The
+/// calls in its drop glue were bound to another payload's specializations
+/// (issues/fixed/2026-12-28-a-rejected-box-of-a-closure-in-comptime-expect-error-leaves-drop-glue-the-c-compiler-refuses.md).
+_holds_open_closure_type :: (fn(ty : &TypeValue) -> bool)(
+  get_all_some_types(ty).iter().any(st => (extract_fn_trait_from_type(st).is_some() && is_some_type(&resolution_chain_end(st))))
+);
+/// Whether `ty` is a type whose values are dropped by a glue function of its own: a
+/// reference type, a move-only value type, or a cell handle (`Rc`, `Arc`), which is
+/// not move-only and whose `Drop` impl is its release.
+///
+/// Not one that is open, at any depth: such a type is registered by the trial of a
+/// generic body, which nothing compiles.
+///
+/// Nor an interim `__yo_cell(Dyn)` (VERDICTS-61 decision 1). Its handle's `Drop` releases
+/// it, whose decrement frees the counted block the vtable's payload lives in: a
+/// glue that walks the fields would take the payload's field out of a cell whose C
+/// type is the fat pointer. Nor `BoxFuture(T)`, the block's pointer, which the
+/// future's own release releases (drop-dup.yo).
+type_has_own_drop_glue :: (fn(ty : &TypeValue, ensures(!has || !is_some_type(ty))) -> (has : bool))(
+  (is_reference_struct_type(ty) || is_reference_enum_type(ty) || (is_value_nominal_type(ty) && (type_is_move_only(ty) || cell_handle_view(ty).is_some())))
+  && !type_contains_some_type_deep(ty)
+  && !_holds_open_closure_type(ty)
+  && !is_dyn_cell_type(ty)
+  && !is_box_future_type(ty)
+);
+/// The function that `code` writes, evaluated with `Self` bound to `ty`.
+evaluate_with_self :: (
+  fn(ty : &TypeValue, code : &String, env : &Environment, ctx : &mut EvalContext, ensures(f.is_err() || (ctx.ctfe_depth == old(ctx.ctfe_depth)))) -> (f : Result(Option(EvalValue), AnyError))
+)({
+  // The parser's and the evaluator's errors end the synthesis as its `Err`.
+  expr := try(generate_expr_from_code(code.clone()));
+  fresh := clone_env(env);
+  saved_self := replace(&mut ctx.self_type, Option(TypeValue).Some(Rc.clone(ty)));
+  evaluated := try(evaluate_expression_raw(&expr, &fresh, ctx));
+  ctx.self_type = saved_self;
+  .Ok(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(ei) => ei.value(), .None => Option(EvalValue).None))
+});
+// The types that have a value in a body judged since `judge_owed_drops` ran last, and
+// the keys of all there ever were.
+(g_owed : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_owed_keys : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+_owe_each :: (fn(types : &SharedList(TypeValue), ensures(g_owed.with(xs => xs.len()) >= old(g_owed.with(xs => xs.len())))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    match(types.get(i), .Some(t) => owe_drop_of(&t), .None => ());
+  });
+});
+/// A judged body holds a value of type `ty`: the glue that drops it, and that of each
+/// value in it, is to be judged too. What is behind a reference or a raw pointer is
+/// somebody else's value, a local of the body that made it.
+owe_drop_of :: (fn(ty : &TypeValue, ensures(g_owed.with(xs => xs.len()) >= old(g_owed.with(xs => xs.len())))) -> unit)({
+  held := resolve_enum_shell(&resolve_struct_shell(&t_refine_inner(&resolution_chain_end(ty))));
+  match(
+    &held,
+    Rc(.Array(element : element)) => recur(element),
+    Rc(.Tuple({ field_types : fields })) => _owe_each(fields),
+    Rc(.Struct({ field_types : fields })) => if(_owed_first(&held), _owe_each(fields)),
+    Rc(.EnumT({ variant_fields : variants })) => if(_owed_first(&held), {
+      (i : usize) = usize(0);
+      while(i < variants.len(), i = (i + usize(1)), {
+        match(variants.get(i), .Some(fields) => _owe_each(&fields), .None => ());
+      });
+    }),
+    _ => ()
+  );
+});
+/// The nominal type `ty` is met for the first time; its glue is owed when it has one.
+_owed_first :: (fn(ty : &TypeValue, ensures(!first || (g_owed_keys.with(s => s.len()) > usize(0)))) -> (first : bool))({
+  key := type_key(ty);
+  first := g_owed_keys.with_mut({ key }(s) => s.insert(key));
+  if(first && type_has_own_drop_glue(ty), {
+    owed := Rc.clone(ty);
+    g_owed.with_mut({ owed }(xs) => xs.push(owed));
+  });
+  first
+});
+/// Evaluate the destructor of each type that a judged body holds a value of, so that the
+/// instances of generic ones are judged, and go on with the values in their bodies until
+/// none is left. Run where the program's evaluation ends.
+judge_owed_drops :: (fn(env : &Environment, ctx : &mut EvalContext, ensures(r.is_err() || g_owed.with(xs => xs.is_empty()))) -> (r : Result(unit, AnyError)))({
+  while(g_owed.with(xs => !xs.is_empty()), {
+    batch := g_owed.with_mut(xs => replace(xs, ArrayList(TypeValue).new()));
+    for(&batch, ty => {
+      method := destructor_method_name(ty, env);
+      if(!method.is_empty(), {
+        _glue := try(evaluate_with_self(ty, &value_drop_glue_code(&method), env, ctx));
+      });
+    });
+  });
+  .Ok(())
+});
+/// The glue of a move-only value type with the destructor `method`. It runs that alone: the value's
+/// fields are dropped where the value is (`generate_drop_code_for_value`).
+value_drop_glue_code :: (fn(method : &String, requires(!method.is_empty()), ensures(!code.is_empty())) -> (code : String))(`(fn(${destructor_receiver(method)}) -> unit)({ ${destructor_call_code()}() })`);
+export(destructor_method_name, destructor_receiver, destructor_call_code, value_drop_glue_code, type_has_own_drop_glue, evaluate_with_self, owe_drop_of, judge_owed_drops);
