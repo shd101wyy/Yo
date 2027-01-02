@@ -500,23 +500,27 @@ _erase :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId
 });
 /// `into = downcast(operand, V)`: what the one position of the `Dyn` holds may be at any of
 /// `V`, for the test of the type id reads no origin, but where the definition of a type in
-/// `V` says `static`. What is stored through a `&mut V` comes to be in the value behind the
-/// `Dyn`, and nothing says so where the `Dyn` was made (`_erase`): it has to be `static`, and
-/// so has what is read there. `held` is what a `Dyn` that is lent right there holds, without
-/// its loan for the downcast.
+/// `V` says `static`. What is stored through a `&mut V`, or through a `&V` in a cell or in
+/// what may hide one (`can_be_filled`), comes to be in the value behind the `Dyn`, and nothing
+/// says so where the `Dyn` was made (`_erase`): it has to be `static`, and so has what is read
+/// there. `held` is what a `Dyn` that is lent right there holds, without its loan for the
+/// downcast.
 _downcast :: (fn(d : &mut _Derive, operand : &_Value, held : &Option(_Vars), into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   is_mut := match(&step_base(&into.view.ty), Rc(.Reference(_, mutable, _)) => mutable.*, _ => return(_carry(d, operand, into, stmt)));
   table := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  filled := match(can_be_filled(&mut d.walk, &into.view), .Ok(f) => f, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   hidden := match(held, .Some(all) => all.clone(), .None => _all_of(operand, usize(0)));
   mut(ends) := _Vars.new();
   ends.push(STATIC_VAR);
   _pair_all(d, &operand.at(usize(0)), &into.at(usize(0)), false, stmt);
   (k : usize) = usize(1);
-  while((k < into.at.len()) && (k < table.positions.len()), k = (k + usize(1)), {
-    if((table.positions(k).kind != PositionKind.Held) || !is_static_origin(&table.positions(k).origin), {
+  while((k < into.at.len()) && (k < filled.len()), k = (k + usize(1)), {
+    p := table.positions(k).clone();
+    if((p.kind != PositionKind.Held) || !is_static_origin(&p.origin), {
       _pair_all(d, &hidden, &into.at(k), false, stmt);
-      // Also what is stored there later.
-      if(is_mut, _pair_all(d, &into.at(k), &ends, true, stmt));
+      // Also what is stored there later. No write goes through a `&` to a `&mut` of `V`.
+      only_read := (!is_mut && !p.shared && (p.kind != PositionKind.Opaque));
+      if(is_mut || (filled(k) && !only_read), _pair_all(d, &into.at(k), &ends, true, stmt));
     });
   });
   .Ok(())
