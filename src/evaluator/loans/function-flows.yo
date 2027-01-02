@@ -11,7 +11,7 @@
 //!
 //! An open type is not judged: each instance of its function is.
 { ArrayList } :: import("std/collections/array-list");
-{ Body, StmtId, Operand, OperandList, AggregateKind, CastKind } :: import("../../yir/body.yo");
+{ Body, StmtId, DataId, Operand, AggregateKind, CastKind } :: import("../../yir/body.yo");
 { operand_type, place_type, callee_sig, step_base, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { TypeValue, TypeValueNode, SharedList } :: import("../../types/definitions.yo");
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
@@ -143,43 +143,98 @@ _statement :: (fn(w : &mut TypeWalk, body : &Body, stmt : StmtId, found : &mut A
     _ => .Ok(())
   )
 });
+/// The known value `row` of the body has the function of row `func` in it.
+_has_row :: (fn(body : &Body, row : DataId, func : DataId, depth : u32, ensures(!has || (depth <= _MAX_DEPTH))) -> (has : bool))({
+  if((depth > _MAX_DEPTH) || (row == func), {
+    return(depth <= _MAX_DEPTH);
+  });
+  match(
+    &body.data(usize(row)).kind,
+    .Parts(_, parts) => {
+      (mut(i) : u32) = u32(0);
+      while(i < parts.*.count, i = (i + u32(1)), {
+        if(recur(body, body.data_items(usize(parts.*.first + i)), func, depth + u32(1)), {
+          return(true);
+        });
+      });
+      false
+    },
+    .Address(s, _) => match(body.statics(usize(s.*)).value, .Some(of_) => recur(body, of_, func, depth + u32(1)), .None => false),
+    _ => false
+  )
+});
+/// The first statement that reads a constant or a static with the function of row `func` in it.
+_reader_of :: (fn(body : &Body, func : DataId, ensures(match(stmt, .Some(s) => (usize(s) < body.stmts.len()), .None => true))) -> (stmt : Option(StmtId)))({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    operands := _moved(body, u32(s));
+    for(&operands, operand => {
+      value := match(operand.*, .Const(c) => body.consts(usize(c)).value, .Static(x) => body.statics(usize(x)).value, _ => Option(DataId).None);
+      if(match(value, .Some(row) => _has_row(body, row, func, u32(0)), .None => false), {
+        return(.Some(u32(s)));
+      });
+    });
+  });
+  .None
+});
+/// The functions in the constants of `body`: a row of a known value has the type of its
+/// place (`Data.ty`), and the function its own.
+_in_constants :: (fn(w : &mut TypeWalk, body : &Body, found : &mut ArrayList(FunctionFlow), ensures(found.len() >= old(found.len()))) -> Result(unit, ShapeError))({
+  (mut(d) : usize) = usize(0);
+  while(d < body.data.len(), d = (d + usize(1)), {
+    match(
+      &body.data(d).kind,
+      .Func(f) => match(_reader_of(body, u32(d)), .Some(stmt) => try(_compare(w, &body.fns(usize(f.*)).sig, &body.data(d).ty, false, u32(0), stmt, found)), .None => ()),
+      _ => ()
+    );
+  });
+  .Ok(())
+});
+/// The operands that statement `stmt` moves to a place, or gives to a call.
+_moved :: (fn(body : &Body, stmt : StmtId, requires(usize(stmt) < body.stmts.len()), ensures(match(&body.stmts(usize(stmt)), .Assign(..) => true, _ => operands.is_empty()))) -> (operands : ArrayList(Operand)))({
+  mut(operands) := ArrayList(Operand).new();
+  list := match(
+    &body.stmts(usize(stmt)),
+    .Assign(_, rv) => match(
+      rv,
+      .Use(operand) => {
+        operands.push(operand.*);
+        return(operands);
+      },
+      .Cast(_, operand, _) => {
+        operands.push(operand.*);
+        return(operands);
+      },
+      .Aggregate(_, _, all) => all.*,
+      .Call(_, all) => all.*,
+      _ => return(operands)
+    ),
+    _ => return(operands)
+  );
+  (mut(i) : u32) = u32(0);
+  while(i < list.count, i = (i + u32(1)), operands.push(body.operands(usize(list.first + i))));
+  operands
+});
 /// Every place of `body` where a function goes to a place of a type that it does not fit, in
-/// the order of its statements.
+/// the order of its statements, and then those in its constants.
 function_flows :: (fn(w : &mut TypeWalk, body : &Body, ensures(match(&r, .Ok(found) => (found.is_empty() || !body.stmts.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(FunctionFlow), ShapeError)))({
   mut(found) := ArrayList(FunctionFlow).new();
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), try(_statement(w, body, u32(s), &mut found)));
+  try(_in_constants(w, body, &mut found));
   .Ok(found)
 });
 /// Whether a statement of `body` moves a value that holds a function.
 moves_a_function :: (fn(body : &Body, ensures(!moves || !body.stmts.is_empty())) -> (moves : bool))({
-  any := (fn(of_ : &Body, operands : OperandList) -> bool)({
-    (mut(i) : u32) = u32(0);
-    while(
-      i < operands.count,
-      i = (i + u32(1)),
-      if(_function_moved(of_, of_.operands(usize(operands.first + i))).is_some(), {
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    operands := _moved(body, u32(s));
+    for(
+      &operands,
+      operand => if(_function_moved(body, operand.*).is_some(), {
         return(true);
       })
     );
-    false
-  });
-  for(&body.stmts, s => {
-    moves := match(
-      s,
-      .Assign(_, rv) => match(
-        rv,
-        .Use(operand) => _function_moved(body, operand.*).is_some(),
-        .Cast(_, operand, _) => _function_moved(body, operand.*).is_some(),
-        .Aggregate(_, _, operands) => any(body, operands.*),
-        .Call(_, args) => any(body, args.*),
-        _ => false
-      ),
-      _ => false
-    );
-    if(moves, {
-      return(true);
-    });
   });
   false
 });
