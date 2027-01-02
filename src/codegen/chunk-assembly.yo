@@ -1211,4 +1211,41 @@ library_names :: (fn(declarations : &String, code : &String, globals : &String, 
   });
   names
 });
-export(ChunkAssembly, assemble_chunks, library_names);
+/// Those of `names` that `units`, the C files of a program, name in code
+/// position. `own` is what `library_names` gave: its `#define` of a name is no
+/// use of it.
+names_in_units :: (fn(units : &ArrayList(String), names : &ArrayList(String), own : &HashMap(String, String), ensures(used.len() <= names.len())) -> (used : HashSet(String)))({
+  mut(homes) := HashMap(String, usize).new();
+  for(names, name => {
+    homes.insert(name.clone(), usize(0));
+    ()
+  });
+  for(
+    units,
+    text => if(own.is_empty(), _ca_mark_uses(text, usize(1), usize(1), &mut homes), {
+      renames := (fn(line : &str, own : &HashMap(String, String)) -> bool)({
+        words := line.split(" ").collect(ArrayList(&str));
+        (words.len() == usize(3)) && (words(usize(0)) == "#define") && match(own.get(&String.from(words(usize(1)))), .Some(new) => (new.as_str() == words(usize(2))), .None => false)
+      });
+      mut(rest) := String.with_capacity(text.len());
+      for(
+        text.lines(),
+        line => if(!renames(line, own), {
+          rest.push_str(line);
+          rest.push_str("\n");
+        })
+      );
+      _ca_mark_uses(&rest, usize(1), usize(1), &mut homes);
+    })
+  );
+  mut(used) := HashSet(String).new();
+  for(
+    &homes,
+    (name, home) => if(home.* == usize(1), {
+      used.insert(name.clone());
+      ()
+    })
+  );
+  used
+});
+export(ChunkAssembly, assemble_chunks, library_names, names_in_units);

@@ -29,7 +29,8 @@
 //! **Linkage.** Every function, defined or declared, and every `extern_data`
 //! object has external linkage and default visibility, as the prototypes of
 //! the C chunks have, so an IR chunk and a C chunk call each other by name;
-//! what a library has for itself is hidden (`hide_symbols`). A
+//! what a library has for itself is hidden (`hide_symbols`), and a function
+//! that only its own file names is internal (`keep_own`, `units.yo`). A
 //! declaration also links against a helper that chunk 0 defines with hidden
 //! visibility. Only the objects of `bytes_data` and
 //! `object_data` are private to their file.
@@ -113,6 +114,10 @@ derive(Slot, Copy, Clone, Eq(Slot), Hash);
 /// defined: the body of a variadic function stays C.
 Signature :: struct(params : ArrayList(Slot), result : Slot, variadic : bool);
 derive(Signature, Clone, Eq(Signature), Hash);
+/// The functions that keep a frame pointer, by which a stack is walked where no
+/// unwind table is read: none of them, those that call another, or all.
+FramePointers :: enum(None, NonLeaf, All);
+derive(FramePointers, Copy, Clone, Eq(FramePointers));
 /// What a printer states of a function. `nounwind` is on every function and is
 /// not listed. The unwind tables and the sanitizer are the module's
 /// (`Writer.unwind_tables`, `Writer.sanitizer`). A serializer matches this
@@ -272,8 +277,9 @@ derive(BlockRow, Copy, Clone);
 BodyRow :: struct(first_param : u32, allocas : Rows, variables : Rows, blocks : Rows);
 derive(BodyRow, Copy, Clone);
 /// A function: a declaration until `end_fn` gives it a body. `described` is its
-/// `MetaRow.Function`. The source of the body is in the Yo module `module`.
-FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String, hidden : bool);
+/// `MetaRow.Function`. The source of the body is in the Yo module `module`. An
+/// `own` one is named in no file but the one that defines it.
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String, hidden : bool, own : bool);
 derive(FnRow, Clone);
 // ---------------------------------------------------------------------------
 // Helpers of the checks
@@ -350,6 +356,9 @@ Writer :: struct(
   /// of a frame through it: a function with none is taken for one that has no
   /// frame, and a debugger or a crash report stops there.
   unwind_tables : bool,
+  /// Which definitions keep a frame pointer. The flag of the C compiler gives
+  /// none to a function of IR that does not ask for it.
+  frame_pointers : FramePointers,
   /// Each definition asks for this sanitizer. The flag of the C compiler
   /// instruments no function of IR that does not: a use after free or a data
   /// race in it is then missed without a word.
@@ -406,6 +415,7 @@ impl(
       current : NO_FN,
       module : String.new(),
       unwind_tables : false,
+      frame_pointers : FramePointers.None,
       sanitizer : Sanitizer.None,
       self_check : false,
       codeview : false,
@@ -649,7 +659,7 @@ impl(
       .None => {
         f := IrFn(id : u32(self.fns.len()));
         address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
-        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new(), hidden : false));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new(), hidden : false, own : false));
         self.symbols.insert(String.from(name), Symbol.Fn(f));
         f
       }
@@ -735,6 +745,14 @@ impl(
         self.fns(i).hidden = true;
       })
     )
+  ),
+  /// The files beside the module name those of its functions that `outside`
+  /// has, and no other: LLVM may inline the last call of such a function away,
+  /// and a constant argument into it.
+  keep_own : (fn(self : &mut Self, outside : &HashSet(String), ensures(self.fns.len() == old(self.fns.len()))) -> unit)(
+    for(self.fns.indices(), i => {
+      self.fns(i).own = (self.fns(i).body.is_some() && !outside.contains(&self.fns(i).name));
+    })
   ),
   /// Give each symbol the name that `names` has for it, and leave one it does
   /// not have as it is.
@@ -1477,7 +1495,7 @@ impl(
 export(IrType, I1, I8, I16, I32, I64, I128, AggregateType);
 export(IrValue, IrBlock, IrFn, IrSig, MetaId, NO_FN);
 export(Encoding, MetaMember, MetaRow, VariableRow);
-export(AbiAttr, Slot, Signature, FnAttr);
+export(AbiAttr, Slot, Signature, FnAttr, FramePointers);
 export(ValueDef, ValueRow, DataPart, DataRow, Symbol);
 export(BinaryOp, IntCompare, FloatCompare, CastOp, OverflowOp, Overflow, CallTarget, Rows, AsmRow, SwitchCase, Inst);
 export(InstRow, AllocaRow, BlockState, BlockRow, BodyRow, FnRow);

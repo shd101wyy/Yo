@@ -4,6 +4,7 @@ main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { assert } :: import("std/assert");
 { I32, IrFn, IrValue, AbiAttr, Slot, FnAttr, DataPart, MetaRow, Writer } :: import("../../src/codegen/llvm/writer.yo");
 { IrUnits, split_module, unit_count, unit_text } :: import("../../src/codegen/llvm/units.yo");
@@ -94,6 +95,48 @@ test("llvm units: each function and each static is defined once, a constant in e
       assert(t.contains("!llvm.dbg.cu = "), "a file with places has no unit for them");
     })
   );
+});
+// The functions `back`, `table`, `c_names` and `alone`: `table` stores the address
+// of `back` in a static and calls `alone`, and C names `c_names`.
+_linked :: (fn(n : usize) -> IrUnits)({
+  mut(w) := Writer.new();
+  names := ArrayList(String).from([`back`, `table`, `c_names`, `alone`]);
+  mut(fns) := ArrayList(IrFn).new();
+  for(&names, name => fns.push(_declare(&mut w, name.as_str())));
+  held := w.object_data(&ArrayList(DataPart).from([DataPart.Bytes(ArrayList(u8).from([u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)])),]), usize(8), true);
+  mut(ids) := HashMap(u32, String).new();
+  ids.insert(u32(0), String.from("held"));
+  for(fns.indices(), i => {
+    w.module = names(i).clone();
+    w.begin_fn(fns(i));
+    if(i == usize(1), {
+      at := w.fn_address(fns(usize(0)));
+      w.emit_store(at, held, usize(8));
+      w.emit_call(fns(usize(3)), &ArrayList(IrValue).new());
+    });
+    one := w.const_int(I32, i64(1));
+    w.emit_ret(one);
+    w.end_fn();
+  });
+  w.keep_own(&HashSet(String).from([`c_names`, `somewhere_else`]));
+  split_module(w, &ids, n, true)
+});
+test("llvm units: a function that only its own file names is internal", {
+  one := _texts(&_linked(usize(1)));
+  for(&ArrayList(String).from([`back`, `table`, `alone`]), name => assert(_count(&one, `define internal i32 @${name.*}(`.as_str()) == usize(1), `${name.*} is the file's own`));
+  assert(_count(&one, "define i32 @c_names(") == usize(1), "C names one");
+  // In several files each function is internal or what every other file can
+  // name, and no file declares an internal one.
+  for(usize(2) .. usize(9), n => {
+    texts := _texts(&_linked(n));
+    for(&ArrayList(String).from([`back`, `table`, `c_names`, `alone`]), name => {
+      internal := _count(&texts, `define internal i32 @${name.*}(`.as_str());
+      external := _count(&texts, `define i32 @${name.*}(`.as_str());
+      assert((internal + external) == usize(1), `${name.*} is defined once of ${n}`);
+      declared := _count(&texts, `declare i32 @${name.*}(`.as_str());
+      assert((declared > usize(0)) == ((external == usize(1)) && (name.* != "c_names")), `${name.*} of ${n}: ${declared} declarations`);
+    });
+  });
 });
 test("llvm units: an edit changes the file it is in, and a new function no other one", {
   before := _texts(&_module(usize(12), usize(99), usize(4)));
