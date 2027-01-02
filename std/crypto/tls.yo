@@ -152,11 +152,13 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       if(!self._closed, {
         self._closed = true;
-        // __yo_tls_free releases both BIOs (owned by the SSL object) and
-        // the context.
-        unsafe(__yo_tls_free(self._ssl, self._ctx));
         self._tcp.close_sync();
       });
+      // The session ends here and nowhere else: every future that uses it
+      // borrows the stream, and `close` may run while one of them waits.
+      // __yo_tls_free releases both BIOs (owned by the SSL object) and the
+      // context.
+      unsafe(__yo_tls_free(self._ssl, self._ctx));
     })
   )
 );
@@ -358,8 +360,10 @@ impl(
   _io : (fn(self : &Self) -> _TlsIo)(
     _TlsIo(_fd : self._cell.*._tcp.fd(), _ssl : self._cell.*._ssl, _rbio : self._cell.*._rbio, _wbio : self._cell.*._wbio)
   ),
-  /// Close: best-effort close_notify, then the socket. Frees the OpenSSL
-  /// objects — the stream must not be used afterwards.
+  /// Close: best-effort close_notify, then the socket. A read or a write
+  /// after it is `.BadFileDescriptor`, as on a closed `File`. The OpenSSL
+  /// objects stay until the stream is dropped: a read that another task has
+  /// waiting still uses them.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError))))(
     io.async({ self : &self.* }(e : Io) => {
       cond(
@@ -370,9 +374,6 @@ impl(
           unsafe(consume(st.*._closed = true));
           _sd := unsafe(__yo_tls_shutdown(t._ssl));
           try(e.await(_flush_wbio(t, e)));
-          // __yo_tls_free releases both BIOs (owned by the SSL object) and
-          // the context.
-          unsafe(__yo_tls_free(t._ssl, self._cell.*._ctx));
           // The socket's state sits inside this stream's box: close it
           // through its address (this future borrows the TLS stream).
           try(e.await(_close_stream_in_place(&self._cell.*._tcp, e)));
@@ -381,11 +382,11 @@ impl(
       return(.Ok(()));
     })
   ),
-  /// Close without the event loop: free the OpenSSL objects and close the
-  /// socket now (`TcpStream.close_sync`), even while a pending read or write
-  /// future still holds the socket. What `Drop` runs, and what a caller in
-  /// plain code (a connection pool's eviction) uses, since the destructor is
-  /// never called by hand (E0915).
+  /// Close without the event loop: close the socket now
+  /// (`TcpStream.close_sync`), even while a pending read or write future still
+  /// holds it. For a caller in plain code (a connection pool's eviction),
+  /// since the destructor is never called by hand (E0915). The OpenSSL objects
+  /// stay until the stream is dropped, as after `close`.
   ///
   /// It does NOT send a `close_notify`: flushing the write BIO needs the
   /// event loop. `close(io)` is the graceful form and makes `close_sync` a
@@ -396,22 +397,24 @@ impl(
       !self._cell.*._closed => {
         st := unsafe(addr_of(self._cell.*));
         unsafe(consume(st.*._closed = true));
-        // __yo_tls_free releases both BIOs (owned by the SSL object) and
-        // the context.
-        unsafe(__yo_tls_free(self._cell.*._ssl, self._cell.*._ctx));
         self._cell.*._tcp.close_sync();
       },
       true => ()
     );
   })
 );
-/// Read decrypted bytes into `buf` through the session `t`.
-_tls_read :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError))))({
+/// Read decrypted bytes into `buf` through the session `t`. `closed` is the
+/// stream's own mark, read again after every wait: another task may have
+/// closed the stream, and its descriptor may name another socket by then.
+_tls_read :: (fn(t : _TlsIo, closed : *bool, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError))))({
   ssl := t._ssl;
   io.async(e => {
     (mut(out) : usize) = usize(0);
     (mut(settled) : bool) = false;
     while(!settled, {
+      if(unsafe(closed.*), {
+        return(.Err(_TlsIoError.Socket(err : .BadFileDescriptor)));
+      });
       ret := unsafe(__yo_tls_read(ssl, (*void)(buf), int(size)));
       (mut(act) : int) = int(0);
       cond(
@@ -461,12 +464,16 @@ _tls_read :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Re
   })
 });
 /// Write plaintext through the session `t`; returns the byte count accepted.
-_tls_write :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError))))({
+/// `closed` is as in `_tls_read`.
+_tls_write :: (fn(t : _TlsIo, closed : *bool, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError))))({
   ssl := t._ssl;
   io.async(e => {
     (mut(out) : usize) = usize(0);
     (mut(settled) : bool) = false;
     while(!settled, {
+      if(unsafe(closed.*), {
+        return(.Err(_TlsIoError.Socket(err : .BadFileDescriptor)));
+      });
       ret := unsafe(__yo_tls_write(ssl, (*void)(buf), int(size)));
       try(e.await(_flush_wbio(t, e)));
       (mut(need_read) : bool) = false;
@@ -515,7 +522,7 @@ impl(
     /// session. A socket failure is its `IoError`; a record OpenSSL rejects
     /// is `.InvalidData` (the OpenSSL text is not carried).
     read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => match(io.await(unsafe(_tls_read(self._io(), unsafe(__yo_slice_ptr(buf)), buf.len(), io))), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
+      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => match(io.await(unsafe(_tls_read(self._io(), addr_of(self._cell.*._closed), unsafe(__yo_slice_ptr(buf)), buf.len(), io))), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
     )
   )
 );
@@ -527,11 +534,16 @@ impl(
     /// A failure classifies as `read`'s does; a transport that ends while
     /// the session needs bytes is `.UnexpectedEof`.
     write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf }(io : Io) => match(io.await(unsafe(_tls_write(self._io(), unsafe(__yo_slice_ptr(buf)), buf.len(), io))), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
+      io.async({ self : &self.*, buf }(io : Io) => match(io.await(unsafe(_tls_write(self._io(), addr_of(self._cell.*._closed), unsafe(__yo_slice_ptr(buf)), buf.len(), io))), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
     ),
     /// Push the ciphertext OpenSSL has produced to the socket.
     flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
-      io.async({ self : &self.* }(io : Io) => io.await(_flush_wbio(self._io(), io)))
+      io.async({ self : &self.* }(io : Io) => {
+        if(self._cell.*._closed, {
+          return(.Err(.BadFileDescriptor));
+        });
+        io.await(_flush_wbio(self._io(), io))
+      })
     )
   )
 );

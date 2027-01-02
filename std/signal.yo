@@ -66,6 +66,16 @@ _signal_num :: (fn(sig : &Signal) -> i32)(
 // on_signal / off_signal
 // ============================================================================
 /// Register a handler for the given signal.
+///
+/// On POSIX the handler runs in a signal context: it interrupts the program at
+/// any point, in the middle of an allocation or of a write to a variable.
+/// Nothing checks what it does, so keep it to this:
+///
+/// - it may set an atomic (`AtomicBool`, `AtomicI32`) that the program reads in
+///   its own loop, as the example at the top of this module does;
+/// - it may not allocate or free (no `String`, no list, no `Rc` or `Arc`
+///   handle made or dropped), take a lock, print or log, panic, or use a
+///   module variable that is not an atomic.
 on_signal :: (fn(sig : &Signal, handler : SignalHandler) -> Result(unit, IoError))({
   num := _signal_num(sig);
   r := _on_signal(num, handler);

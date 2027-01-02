@@ -472,3 +472,18 @@ test("BufReader: two reads that both refill deliver every byte once, in order", 
   n := io.await(br.*.read(&mut one.*, io)).expect("unexpected error");
   assert((n == usize(1)) && (one(usize(0)) == u8(4)), "no byte the inner reader produced is dropped or skipped");
 });
+
+// A capacity of zero left a writer waiting for room for ever, and a reader
+// reporting the end of a stream it had not read.
+test("a wrapper made with capacity 0 works, one byte at a time", {
+  count := Rc.new(Cell(usize).new(usize(0)));
+  bw := BufWriter(_SlowSink).with_capacity(_SlowSink(_count : Rc.clone(count)), usize(0));
+  io.await(bw.write_all("abc".as_bytes(), io)).expect("unexpected error");
+  io.await(bw.flush(io)).expect("unexpected error");
+  assert(count.*.get() == usize(3), "every byte arrives");
+  next := Rc.new(Cell(usize).new(usize(1)));
+  br := BufReader(_SlowSource).with_capacity(_SlowSource(_next : next, _chunk : usize(4)), usize(0));
+  mut(b) := _zeroed(usize(3));
+  io.await(br.read_exact(&mut b.*, io)).expect("unexpected error");
+  assert((b(usize(0)) == u8(1)) && (b(usize(2)) == u8(3)), "the stream's bytes");
+});

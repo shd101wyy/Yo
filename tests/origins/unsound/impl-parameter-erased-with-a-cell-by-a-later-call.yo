@@ -1,0 +1,23 @@
+// expect: E0923
+// The first call hides a type without a cell and is right. The second hides one with a cell: each call is judged.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+Src :: trait(give : (fn(self : &Self) -> unit));
+Holder :: struct(c : Cell(Option(&str)));
+impl(Holder, Src(give : (fn(self : &Self) -> unit)(match(self.c.get(), .Some(s) => println(s), .None => ()))));
+Plain :: struct(text : String);
+impl(Plain, Src(give : (fn(self : &Self) -> unit)(println(&self.text))));
+erased :: (fn(k : &Impl(Src)) -> &Dyn(Src))(dyn(&k.*));
+main :: (fn() -> unit)({
+  k := Holder(c : Cell(Option(&str)).new(.None));
+  p := Plain(text : String.from("first"));
+  erased(&p).give();
+  d := erased(&k);
+  {
+    b := String.from("OUT: what the cell borrows, long enough to be on the heap");
+    k.c.set(.Some(b.as_str()));
+  };
+  d.give();
+});
+export(main);

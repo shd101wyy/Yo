@@ -160,7 +160,7 @@ export(main);
 | --- | --- |
 | `Mutex(T)` | `with_lock(f)`；`try_with_lock(f)`，已上锁时为 `.None` |
 | `RwLock(T)` | `with_read(f)` 可供多个线程同时使用，`with_write(f)` 只供一个；`try_with_read`、`try_with_write` |
-| `Condvar` | `wait_with(&mutex)`、`wait_timeout_with(&mutex, limit)`、`notify_one()`、`notify_all()` |
+| `Condvar` | `wait_with(&mutex, v)`、`wait_timeout_with(&mutex, v, limit)`、`notify_one()`、`notify_all()` |
 | `OnceLock(T)` | `get_or_init(f)`、`get()` |
 | `Once` | `call_once(f)`、`is_done()` |
 | `Semaphore` | `with_permit(f)`、`acquire()`、`try_acquire()`、`release()`：同时最多 `n` 个线程 |
@@ -207,7 +207,7 @@ main :: (fn() -> unit)({
   });
   s.*.ready.with_lock({ s : Arc.clone(&s) }(r) => {
     while(!r.*, {
-      s.*.changed.wait_with(&s.*.ready); // 睡眠期间释放锁
+      s.*.changed.wait_with(&s.*.ready, r); // 睡眠期间释放锁
     });
   });
   println("ready");
@@ -215,6 +215,9 @@ main :: (fn() -> unit)({
 });
 export(main);
 ```
+
+等待要接收 `r`，即 `with_lock` 给出的 `&mut T`，因为在此期间其他线程可能修改或替换这个值。因此，在等待之前取得、在等待之后
+使用的、指向该值内部的引用是 E0911：请重新取得它。等待返回后，`r` 本身可以继续使用。如果 `v` 不是该互斥锁的值，则会 panic。
 
 ## 原子类型
 

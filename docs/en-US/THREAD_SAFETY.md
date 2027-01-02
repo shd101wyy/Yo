@@ -173,7 +173,7 @@ All of them but `Channel` are move-only values, and all their methods take `&sel
 | --- | --- |
 | `Mutex(T)` | `with_lock(f)`; `try_with_lock(f)`, `.None` when it is locked |
 | `RwLock(T)` | `with_read(f)` for many threads at once, `with_write(f)` for one; `try_with_read`, `try_with_write` |
-| `Condvar` | `wait_with(&mutex)`, `wait_timeout_with(&mutex, limit)`, `notify_one()`, `notify_all()` |
+| `Condvar` | `wait_with(&mutex, v)`, `wait_timeout_with(&mutex, v, limit)`, `notify_one()`, `notify_all()` |
 | `OnceLock(T)` | `get_or_init(f)`, `get()` |
 | `Once` | `call_once(f)`, `is_done()` |
 | `Semaphore` | `with_permit(f)`, `acquire()`, `try_acquire()`, `release()`: at most `n` threads at a time |
@@ -227,7 +227,7 @@ main :: (fn() -> unit)({
   });
   s.*.ready.with_lock({ s : Arc.clone(&s) }(r) => {
     while(!r.*, {
-      s.*.changed.wait_with(&s.*.ready); // releases the lock while it sleeps
+      s.*.changed.wait_with(&s.*.ready, r); // releases the lock while it sleeps
     });
   });
   println("ready");
@@ -235,6 +235,10 @@ main :: (fn() -> unit)({
 });
 export(main);
 ```
+
+The wait takes `r`, the `&mut T` that `with_lock` gave, because another thread may change or replace the
+value in the meantime. So a reference into the value that is taken before the wait and used after it is E0911:
+take it again. `r` itself is good when the wait returns. A `v` that is not the value of the mutex panics.
 
 ## Atomics
 

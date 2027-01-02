@@ -323,9 +323,9 @@ TypeWalk :: struct(
   origin_params : Option(OriginParamsFn),
   associated : Option(AssociatedTypeFn),
   over_variables : Option(OverVariablesFn),
-  /// The body is judged where a function with an `Impl(...)` parameter is defined, and
-  /// again in the instance of each call, where what the parameter hides is known.
-  judged_per_call : bool
+  /// The ids of the `Impl(...)` that each call of the function binds, where its definition
+  /// is judged: what one hides is told in the instance of the call, a body of its own.
+  hidden_by_call : ArrayList(String)
 );
 /// Each part only grows, so the sum is the same only when each part is.
 _facts_epoch :: (fn(ensures(e >= type_facts_epoch())) -> (e : u64))(type_facts_epoch() + type_walk_epoch());
@@ -360,7 +360,7 @@ type_walk_new :: (fn(origin_params : Option(OriginParamsFn), associated : Option
     origin_params : origin_params,
     associated : associated,
     over_variables : over_variables,
-    judged_per_call : false
+    hidden_by_call : ArrayList(String).new()
   )
 );
 _forget :: (fn(w : &mut TypeWalk, ensures(w.instances.is_empty() && (w.settled == usize(0)))) -> unit)({
@@ -2109,19 +2109,27 @@ _steps_of :: (fn(ty : &TypeValue, ensures(steps.is_empty() || !is_some_type(ty))
   steps
 });
 /// Whether a value of type `ty` holds nothing that ends: no position of it is an
-/// origin other than `static`. One bound at each call of a function type is no
+/// origin other than `static`, and what an `Impl(...)` in it hides holds nothing that ends
+/// either (a closure over a closure). One bound at each call of a function type is no
 /// place the value holds. False for a type that is still open, and for one whose
 /// positions are not known.
-holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
+holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))(_holds_only_static(w, ty, usize(0)));
+/// `holds_only_static` of what stands `depth` hidden types deep.
+_holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, depth : usize, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
   known := resolution_chain_end(ty);
-  if(is_some_type(&known), {
+  if(is_some_type(&known) || (depth > usize(8)), {
     return(false);
   });
-  match(
-    positions(w, &type_view(&known)),
-    .Ok(t) => t.positions.iter().all(p => (p.per_call || is_static_origin(&p.origin))),
-    .Err(_) => false
-  )
+  table := match(positions(w, &type_view(&known)), .Ok(t) => t, .Err(_) => return(false));
+  (i : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    p := table.positions(i).clone();
+    hidden_static := ((p.kind == PositionKind.Opaque) && is_some_type(&p.of) && recur(w, &p.of, depth + usize(1)));
+    if(!p.per_call && !is_static_origin(&p.origin) && !hidden_static, {
+      return(false);
+    });
+  });
+  true
 });
 /// The positions of a type that stand inside a reference, `a`, each with that
 /// reference's own, `b`: what the place of a `&(X, p)` holds outlives `p`, so
@@ -2387,7 +2395,7 @@ is_exclusive_capture :: (
 });
 /// Whether nothing `p` stands for is in a cell: `p` is in none, and an opaque one
 /// is an `Impl(...)` whose hidden type is known and has none. One whose hidden type is
-/// not known has none where each call's instance is judged with it (`judged_per_call`), as
+/// not known has none where each call's instance is judged with it (`hidden_by_call`), as
 /// a type variable of the definition has none.
 _has_no_cell :: (
   fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (!yes.* || !p.shared), .Err(_) => true))) -> (r : Result(bool, ShapeError))
@@ -2398,7 +2406,7 @@ _has_no_cell :: (
   if(p.kind != PositionKind.Opaque, {
     return(.Ok(true));
   });
-  hidden := match(&p.of, Rc(.SomeT({ resolution })) => match(resolution, .Some(t) => Rc.clone(t), .None => return(.Ok(w.judged_per_call))), _ => return(.Ok(false)));
+  hidden := match(&p.of, Rc(.SomeT({ id, resolution })) => match(resolution, .Some(t) => Rc.clone(t), .None => return(.Ok(w.hidden_by_call.contains(id)))), _ => return(.Ok(false)));
   inner := try(positions(w, &TypeView(ty : hidden, bindings : bindings.clone())));
   (i : usize) = usize(0);
   while(i < inner.positions.len(), i = (i + usize(1)), {

@@ -38,6 +38,7 @@
 { getenv } :: import("./libc/stdlib");
 { DateTime } :: import("./time/datetime");
 { RefCell } :: import("./sync/refcell");
+{ __yo_env_lock, __yo_env_unlock } :: import("./sys/env-lock.yo");
 // Reuse the parallelism runtime's mutex type + primitives (the same C
 // __YO_THREAD_SYNC_TYPE std/sync/mutex uses). Declaring our own extern type
 // alias emitted an undefined C typedef and clashed with std/sync/mutex when
@@ -136,7 +137,7 @@ mut(_global_timestamps) := false;
 /// A `RefCell` rather than a `mut` global: a `mut` global holding a `Dyn` can
 /// be neither lent nor copied (decisions 7 and 18). `_log_mutex` serialises
 /// every access, so the cell's borrow flag is never contended.
-(_global_sink : RefCell(?Box(Dyn(Sink)))) = RefCell(?Box(Dyn(Sink))).new(Option(Box(Dyn(Sink))).None);
+(_global_sink : RefCell(?Box(Dyn(Sink, Send)))) = RefCell(?Box(Dyn(Sink, Send))).new(Option(Box(Dyn(Sink, Send))).None);
 _log_mutex := __yo_mutex_create();
 // ============================================================================
 // Configuration
@@ -176,15 +177,18 @@ set_timestamps :: (fn(on : bool) -> unit)({
 /// `set_output` and `set_timestamps` stop having any effect while a sink is
 /// installed — rendering is the sink's job. The LEVEL filter still applies, so
 /// a sink never sees a record the configuration suppressed.
-set_sink :: (fn(sink : Box(Dyn(Sink))) -> unit)({
+///
+/// Every thread that logs runs the sink, one at a time, so the sink is `Send`:
+/// what it shares with its installer it holds in an `Arc`, not an `Rc`.
+set_sink :: (fn(sink : Box(Dyn(Sink, Send))) -> unit)({
   unsafe(__yo_mutex_lock(addr_of(_log_mutex)));
-  _global_sink.replace(Option(Box(Dyn(Sink))).Some(sink));
+  _global_sink.replace(Option(Box(Dyn(Sink, Send))).Some(sink));
   unsafe(__yo_mutex_unlock(addr_of(_log_mutex)));
 });
 /// Go back to writing to stdout/stderr.
 clear_sink :: (fn() -> unit)({
   unsafe(__yo_mutex_lock(addr_of(_log_mutex)));
-  _global_sink.replace(Option(Box(Dyn(Sink))).None);
+  _global_sink.replace(Option(Box(Dyn(Sink, Send))).None);
   unsafe(__yo_mutex_unlock(addr_of(_log_mutex)));
 });
 export(set_sink, clear_sink);
@@ -200,21 +204,25 @@ export(set_sink, clear_sink);
 init_from_env :: (fn() -> Level)({
   name_c := String.from("YO_LOG").to_cstr();
   name_cstr := name_c.ptr().unwrap();
-  raw := unsafe(getenv((*char)(name_cstr)));
+  // Copied under the lock of the environment: a `set_var` in another thread
+  // frees what `getenv` points at.
+  __yo_env_lock();
+  text := match(
+    unsafe(getenv((*char)(name_cstr))),
+    .None => Option(String).None,
+    .Some(ptr) => unsafe(String.from_cstr((*u8)(ptr))).ok()
+  );
+  __yo_env_unlock();
   match(
-    raw,
+    text,
     .None => get_level(),
-    .Some(ptr) => match(
-      unsafe(String.from_cstr((*u8)(ptr))),
-      .Err(_) => get_level(),
-      .Ok(text) => match(
-        level_from_string(text.as_str()),
-        .None => get_level(),
-        .Some(level) => {
-          set_level(level);
-          level
-        }
-      )
+    .Some(name) => match(
+      level_from_string(name.as_str()),
+      .None => get_level(),
+      .Some(level) => {
+        set_level(level);
+        level
+      }
     )
   )
 });

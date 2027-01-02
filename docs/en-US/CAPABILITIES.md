@@ -39,7 +39,7 @@ open `File`.
 | Read random bytes from the operating system | `random_bytes`, `random_u32`, `random_u64`, `random_f64`, `random_range`, `uuid_v4` (`std/crypto/random`) | One call for bytes the OS always has. They are for keys and tokens |
 | Log, and set the logger's level, output and sink | `std/log`: `trace` to `error` and their `_target` and `_lazy` forms, `set_level`, `get_level`, `set_output`, `set_timestamps`, `set_sink`, `clear_sink`, `init_from_env` | One process-wide logger, which `main` configures once |
 | Query and set the terminal | `std/term`: `is_terminal`, `size`, `term_size`, `supports_color`, `enter_raw_mode`, `restore_mode` | A control call on a standard descriptor |
-| Install a signal handler | `on_signal`, `off_signal` (`std/signal`) | A process-wide disposition, set by one call |
+| Install a signal handler | `on_signal`, `off_signal` (`std/signal`) | A process-wide disposition, set by one call. The handler interrupts the program at any point: it may set an atomic flag that the program reads, and nothing else. It may not allocate, take a lock or print |
 | Read a fact about the process or the machine | `id`, `platform`, `arch` (`std/process`); `available_parallelism`, `thread_id`, `cpu_id` (`std/thread`) | Read-only |
 | End the process | `exit` (`std/process`); `panic` and a failed `assert` (`std/assert`) | An end, not a result: nothing after it runs |
 | Start a thread | `Thread(T).spawn`, `ThreadPool.new`, `spawn`, `spawn_on` (`std/thread`) | A thread's body is handed an `Io` for the new thread's own event loop, so a function that holds no `Io` can do I/O on another thread. It never reaches its caller's loop. A program that uses threads for CPU work has no `Io` to hand them |
