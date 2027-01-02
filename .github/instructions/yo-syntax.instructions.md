@@ -415,7 +415,9 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   that only reads it takes `self : &Self`, as in Rust: `Clone.clone`, `Display.fmt`, `Hash.hash`,
   `Hasher.finish`, `Debug.debug_fmt`, `ToJson.to_json`, `Error.source`, `Read`,
   `Write`, `BufRead`.
-- `YO_AUDIT_INOUT_BORROW=1 yo check <path>` lists writes through a borrowed copy.
+- A `&mut` argument and a `self : &mut Self` receiver need a place that may be written, whatever the callee does
+  with it (E0908 behind a `&`, E0919 in an `Rc` or `Arc` payload, E0917 in a binding without `mut`). A method that
+  only reads takes `self : &Self`.
 
 ### Two-phase argument rules (decision 28, E0910)
 

@@ -273,24 +273,21 @@ test("&xs(i) lends an element from a body evaluated per specialization", {
   assert(_pm_first_is_one(&xs, i32(3)), "comptime-specialized body");
   assert(_pm_first_by(&xs, v => (v.* == i32(1))), "closure-taking body");
 });
-// A callee whose body lends through markers (`&key`, `&mut h`) still reads
-// as not writing its `&mut T` parameter, so a `&T` binding may be handed to it
-// as before (the mutation summary saw a marker as an unknown call;
-// issues/fixed/the-mutation-summary-reads-a-call-site-marker-as-an-unknown-call.md).
-_PmTable :: struct(n : u64);
-impl(
-  _PmTable,
-  _digest : (fn(self : &Self, key : &mut String) -> u64)({
-    mut(h) := DefaultHasher.new();
-    key.hash(&mut h);
-    h.finish() % self.n
-  }),
-  lookup : (fn(self : &Self, key : &String) -> u64)(self._digest(key))
-);
-test("a callee lending through markers does not write its &mut T parameter", {
-  t := _PmTable(n : u64(7));
-  s := String.from("abc");
-  assert(t.lookup(&s) < u64(7), "a &T binding handed to a &mut T parameter nothing writes");
+// The signature says what a caller must have, and not what the body happens to do.
+_pm_digest :: (fn(key : &mut String) -> u64)({
+  mut(h) := DefaultHasher.new();
+  key.hash(&mut h);
+  h.finish()
+});
+test("a &T binding does not fit a &mut T parameter, which the callee only reads too", {
+  comptime_expect_error({
+    _pm_lookup :: (fn(key : &String) -> u64)(_pm_digest(key));
+    s := String.from("abc");
+    _pm_lookup(&s)
+  }, "Cannot pass `key` as the `&mut` parameter `key`");
+  mut(s) := String.from("abc");
+  t := String.from("abc");
+  assert(_pm_digest(&mut s) == _pm_digest(&mut t.clone()), "the caller's own value fits");
 });
 test("a marker that does not fit the parameter is an error", {
   mut(s) := String.from("x");

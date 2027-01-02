@@ -3821,10 +3821,7 @@ reject_second_class_escape :: (fn(ty : &TypeValue, how : &String, tok : &Token, 
 /// `Rc` is E0919 (decision 46, `reject_write_through_rc`), in every file, so
 /// its payload changes only through a `RefCell` inside it. For an `Arc`, D3 rejects every write
 /// through an atomic object outside `unsafe(...)`, and
-/// every call whose callee may write through one, judged by the callee's
-/// mutation mask wherever it is defined (`Option.take` included:
-/// issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md),
-/// so its payload changes only through a `Mutex` or an atomic inside it, as in
+/// every call that lends it with `&mut`, wherever the callee is defined, so its payload changes only through a `Mutex` or an atomic inside it, as in
 /// Rust. The `Arc` is identified as `Box` is (`unique_box_payload_type`): the
 /// comptime-fn call stamps its name `Arc(V)` (`evaluator/calls/comptime-fn.yo`)
 /// and a prelude name cannot be shadowed, so the stamped name plus the
@@ -5085,8 +5082,8 @@ reject_write_in_clause :: (fn(place : &AstExpr, tok : &Token, how : &String, env
 /// storage through a `ref` handle (a `ref` object, a cell handle, a
 /// reference), or is such a handle itself and `handle_ok` (a `&mut self`
 /// call or `&mut` lend of the handle writes what it points to, not the
-/// binding). A module-level run-time root is judged by the globals step at its
-/// own sites. A `::` constant or a `comptime` parameter is an immutable
+/// binding). A module-level run-time root that a written `&mut` lends is E0917 here
+/// unless it is `mut`; the globals step judges its other writes at their own sites. A `::` constant or a `comptime` parameter is an immutable
 /// binding like any other: a lend of it is one static object (VERDICTS-74),
 /// which a write would change for every reader.
 /// `lent_by_marker`: the place is lent by a written `&mut`
@@ -5096,6 +5093,11 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
   try(reject_write_through_shared_reference_field(place, tok, lent_by_marker, ctx));
   root := place_root_binding(place, env, ctx);
   try(place_root_require_writable(&root, tok, how, env, ctx));
+  match(
+    &root,
+    .Some(g) => if(lent_by_marker && g.*.*.is_module_level() && !g.*.*.is_compile_time_only() && !global_place_path(place, ctx).through_handle, try(global_require_mut(g, tok, how, ctx))),
+    .None => ()
+  );
   if(!g_audit_mut_bindings && !global_mut_rule_applies(tok, ctx), {
     return(.Ok(()));
   });

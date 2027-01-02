@@ -8,7 +8,7 @@
 { is_array_type, is_struct_type, is_tuple_type, is_union_type, is_reference_struct_type } :: import("../../types/guards.yo");
 { fn_param_is_ptr_borrow, type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ E_INCOMPATIBLE_TYPES, E_ADDR_OF_BORROW_PARAM } :: import("../../diagnostics.yo");
+{ E_INCOMPATIBLE_TYPES, E_ADDR_OF_BORROW_PARAM, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_ESCAPES } :: import("../../diagnostics.yo");
 {
   new_expr_info,
   expr_info_table_set,
@@ -166,14 +166,19 @@ _place_root_is_closure_capture :: (fn(name : &String, v : &Variable, env : &Envi
 _shared_borrow_error :: (fn(name : &String, ensures(!text.is_empty())) -> (text : String))(
   `A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name.*}\` is a shared borrow (\`&T\`).`
 );
+/// The binding `v` is a shared reference (`v : &T`), a `&T` parameter included.
+_is_shared_reference :: (fn(v : &Variable, ensures(v.*.*.is_ref() || !v.*.*.is_imm_borrow() || is_shared)) -> (is_shared : bool))(
+  v.*.*.is_imm_borrow() || match(variable_slot_type(v), Rc(.Reference(_, is_mut, _)) => !is_mut, _ => false)
+);
 /// `_projection_mode_error` of the place the binding `name` names.
 _projection_name_mode_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))(
   match(
     find_variable_in_env(env, name.clone()),
     .Some(v) => cond(
-      // A closure's capture is a place that its own result cannot name: the
-      // loan-facts pass says so.
-      _place_root_is_closure_capture(name, &v, env, ctx) => Option(String).None,
+      // A closure's capture is a place that its own result cannot name, which the
+      // loan-facts pass says. What a `&` reference that is captured refers to outlives
+      // the closure, and a `&mut` result cannot yield it.
+      _place_root_is_closure_capture(name, &v, env, ctx) => if(is_mut && _is_shared_reference(&v), Option(String).Some(_shared_borrow_error(name)), Option(String).None),
       // The run-time `ensures` check's binding of this projection's result
       // (`_bind_contract_exit_reference`): its value is the result spine,
       // each of whose places this rule judged where it was written.
@@ -827,7 +832,15 @@ evaluate_address_call :: (
   // be one the projection may write.
   match(
     _tail_mode(expr),
-    .Some(pt_mut) => match(_projection_mode_error(&eval_arg, pt_mut, env, ctx), .Some(why) => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), &why))))), .None => ()),
+    .Some(pt_mut) => match(
+      _projection_mode_error(&eval_arg, pt_mut, env, ctx),
+      .Some(why) => {
+        // A place that a `&` result may yield is refused for the `&mut` alone.
+        code := if(pt_mut && _projection_mode_error(&eval_arg, false, env, ctx).is_none(), E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_ESCAPES);
+        return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(&arg_expr), &why), code)))));
+      },
+      .None => ()
+    ),
     .None => ()
   );
   // A `&mut` result is a place the caller writes.
