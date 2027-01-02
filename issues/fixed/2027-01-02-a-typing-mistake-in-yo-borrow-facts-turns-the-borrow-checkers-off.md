@@ -23,4 +23,4 @@ export(main);
 
 ## Fix
 
-`src/evaluator/loans/verdicts.yo`: `1` is the report, `pass` the pass alone, and any other value is as if the variable were not set. A command that runs with the report says so on stderr. Test: `tests/cli-cases/a-typing-mistake-in-a-knob-turns-no-check-off`. The 4 values `''`, `0`, `1` and `off` of every other variable that the compiler reads were tried on three wrong programs (a dead reference, a value used after its move, a raw read without `unsafe`): @@SWEEP@@
+`src/evaluator/loans/verdicts.yo`: `1` is the report, `pass` the pass alone, and any other value is as if the variable were not set. A command that runs with the report says so on stderr. Test: `tests/cli-cases/a-typing-mistake-in-a-knob-turns-no-check-off`. The 4 values `''`, `0`, `1` and `off` of every other variable that the compiler reads were tried on three wrong programs (a dead reference, a value used after its move, a raw read without `unsafe`): 110 variables, and `YO_BORROW_FACTS` is the only one with which a wrong program was accepted.
