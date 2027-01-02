@@ -20,6 +20,10 @@ new one (`_restart` in `src/cli.yo`, `execve` of the C library). On Windows that
 the first is the one that ended with the violation. Whether the second one watches on is not known: the case prints no line that
 tells. Not a fault of a backend: both compilers do it.
 
+The crash does not come every time. In run 53237296198 it came with `YO_BACKEND=c`, and in run 53260687607 (both 2027-01-02) with
+LLVM and not with C, on one commit each. `scripts/cli-backends-agree.sh` therefore names this one case on Windows arm64 and goes
+on, when the crash is all that differs. Take that out with the repair.
+
 The test runner restarts itself in the same way (`YO_TEST_MAX_RSS_MB`). `test-in-process-rss-valve` ended with 139 on Windows arm64
 after "exec-restarting the runner at file 1 of 2", once, and with 0 the next time in the same job (run 53223112099, 2027-01-02, with
 `YO_BACKEND=c`). Whether it is the same fault is not shown.
