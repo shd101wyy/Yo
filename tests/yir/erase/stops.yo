@@ -1,6 +1,7 @@
 { panic } :: import("std/assert");
 // Each `ensures` is proved. `goes_` and `stays_` say whether it may be left out:
-// not when the clause itself can end a run that reaches it, or writes what is read later.
+// not when the clause itself can end a run that reaches it, or writes what is read later. A clause
+// may not write a name from outside (E0959); a raw pointer that it binds, or a function, still does.
 _small :: (fn(n : u32) -> bool)((n % u32(16)) < u32(16));
 _picky :: (fn(n : u32) -> bool)({
   if(n > u32(100), {
@@ -31,7 +32,8 @@ stays_for_a_write :: (
     p : *u32,
     ensures(
       unsafe({
-        p.* = u32(1);
+        at := p;
+        at.* = u32(1);
         true
       })
     )
@@ -40,10 +42,13 @@ stays_for_a_write :: (
 stays_for_a_global :: (
   fn(
     n : u32,
-    ensures({
-      _written = n;
-      true
-    })
+    ensures(
+      unsafe({
+        at := addr_of(_written);
+        at.* = n;
+        true
+      })
+    )
   ) -> (r : u32)
 )(_written);
 stays_for_a_global_in_a_call :: (fn(n : u32, ensures(_writes_a_global(r) || (r == n))) -> (r : u32))(n);
