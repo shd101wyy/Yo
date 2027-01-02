@@ -15,9 +15,9 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh
 irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
-脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）。在 Linux 和 Windows 上它还会下载
-[Yo 自己的 C 工具链](#yo-自己的-c-工具链)，并在缺少 git 时安装它（Linux 上还有 pkg-config）；在 macOS 上，
-缺少 clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
+脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）。它还会下载
+[Yo 自己的 C 工具链](#yo-自己的-c-工具链)，并在缺少 git 时安装它（Linux 上还有 pkg-config；在 macOS 上，它会说明如何安装
+带有 git 的 Apple 命令行工具）。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
 与它并列，`<prefix>/bin/yo` 链接到它。
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` 列出全部选项：
 
@@ -86,8 +86,7 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- 它在 Linux 和 Windows 上运行。在那里，不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。在 macOS 上，
-  `yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个。
+- 不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。
 - 机器上没有工具链时，第一次构建会下载它。`YO_OFFLINE=1` 时这是一个错误，错误信息会给出需要带来的文件。
 - `yo version install` 和 `yo upgrade` 安装的版本需要另一个工具链时会一并下载；`yo cache gc` 删除
   没有任何已安装版本使用的工具链。
@@ -117,7 +116,7 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
 ```
 
 - `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
-  `--cc` 时，`yo` 在 Linux 和 Windows 上使用自带的工具链，在其他系统上使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
+  `--cc` 时，`yo` 使用自带的工具链。用 `--cc gcc` 时构建会报错（E1507）。
 - 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
 - `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
   可以编译同一个程序。
@@ -128,7 +127,7 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
 
 ### macOS
 
-Clang 和 Apple 的 SDK 包含在 Xcode 命令行工具中：
+macOS 程序需要 Apple 的 SDK，它随命令行工具安装：
 
 ```bash
 $ xcode-select --install
@@ -137,7 +136,8 @@ $ xcode-select --install
 $ brew install pkgconf
 ```
 
-或者通过 Homebrew 安装 LLVM：
+`yo` 用[自己的工具链](#yo-自己的-c-工具链)和这个 SDK 编译。`--cc clang` 使用同一个安装里的 Apple clang；
+Homebrew 的 LLVM 在 `PATH` 上排在前面时，则使用它：
 
 ```bash
 $ brew install llvm pkgconf

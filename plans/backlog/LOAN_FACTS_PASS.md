@@ -115,10 +115,12 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   generic bindings). `#<node>` is a number of one process, so a row of a ledger names the position and the
   instance and not the node. `body_key` is a function of `src/yir/body.yo`, and the knob's lines, the drop trace
   and both ledgers print what it returns. The join over a corpus has not been run yet.
-- **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
+- **Skipped, and counted in the report:** the body of a function that a compile-time call executes
+  (`FuncOrAsyncBlockCtx.executed`; not the method that a type constructor's call defines, nor an instance that such a
+  call was the first to ask for: each is a body of the program); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
-  later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no `ref` step and no parameter or
+  later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no write to a read-only place, no `ref` step and no parameter or
   local whose type has an origin position ("no facts for a body that holds no loan"; `YO_YIR=all` lowers it, for
   the drop comparison and YIR's coverage); a body whose evaluation failed with an error the pass does not own
   (a test that expects a type error, or a body that fails after a muted rejection), and a body inside the argument
@@ -127,6 +129,11 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass judges it (since
   2026-12-26; no rule of it reads a hidden type), and before the C is printed from YIR, each such body is lowered
   once its hidden type is known.
+- **A drop is a call that nothing in the program writes**, so nothing asks for the instance of a generic `Drop`. The
+  lowering notes the types of each judged body's locals (`owe_drop_of`, `loans/owed-drops.yo`), and the end of the program's
+  evaluation evaluates the destructor of each (`judge_owed_drops`, `values/drop-glue.yo`), whose bodies hold values again. Codegen asks the same
+  question of the types it meets (`type_has_own_drop_glue`). A process that evaluates a module a second time (`yo fix`, `--watch`, the
+  editor) judges no such destructor from then on (`owed_drops_stop`): a part of the first evaluation's instances is gone.
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
@@ -736,9 +743,15 @@ flow of the same placeholder is not".)
 
 - **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live after a `call` step,
   whatever its callee, or after a `drop` step, whose glue may run a user `Drop` that names the global. E0911.
+  Nor may such a step be handed one: by an operand of the `call` (its callee's captures are one), or by the value
+  that a `drop` with a user `Drop` ends, also where nothing reads the loan after the step. The code that gets the
+  reference can write the global by its name while it holds it. The one exception is the lend that the call makes for
+  its own operand (`f(&G)`, `G.clone()`, a closure door): the evaluator decides that one (E0916). (Added 2027-01-02,
+  `issues/fixed/2027-01-02-a-reference-into-a-mut-global-is-handed-to-a-call-that-writes-the-global.md`.)
   (Ruling of 2026-12-24; it read "live across a `call` step (live after it)". Today's checker accepts the `drop`
   form, an expected `hole` row. Test: "rule 3, no loan of a mutable global is live after a call or a drop".)
-- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local. E0911. An await that blocks
+- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local, and the awaited task may hold
+  none. E0911. An await that blocks
   (`io.await` outside an `io.async` body, a join handle's `await`) is a call of the run time, so rule 3 judges it. What
   only the `suspend`'s destination holds is not live while it waits. A call of a function that awaits inside is not
   judged. A loan through an `Rc` or an `Arc` may wait (ruling of 2026-12-26; decision 18 banned it for a payload that

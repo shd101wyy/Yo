@@ -6232,6 +6232,8 @@ _snapshot_state_of :: (fn(snap : &LoopFlowSnapshot, id : usize, pre : &Option(To
 /// - Every way out (the condition turning false, when it is not
 ///   compile-time `true`, and each `break`) must agree on whether the value is
 ///   moved: its drop after the loop is decided statically (E0907).
+/// - A value moved before the loop is moved again by every iteration that gives
+///   it a new value, or what the iteration finds differs (E0907).
 ///
 /// The condition is part of every iteration: `lc.log_start` is taken before
 /// it is evaluated, so a move it makes is judged as the body's are (a move
@@ -6322,6 +6324,24 @@ check_loop_flow :: (
           entries2.push(TokenAndError(token : match(exit_live.get(usize(0)).cloned(), .Some(t) => t, .None => Rc.clone(v.*.token)), error_message : String.from("Not moved on the way out here:")));
           return(.Err(dyn(Box.new(with_code(format_error_messages(&entries2), E_MOVED_ON_SOME_PATHS)))));
         });
+        // Moved before the loop and given a new value that an iteration leaves:
+        // the first iteration finds no value, the others one to drop where it
+        // is assigned again or the loop is left.
+        match(
+          (pre.clone(), back_live.get(usize(0)).cloned()),
+          (.Some(moved), .Some(left)) => if(type_needs_drop(&variable_value_type(&v)), {
+            entries3 := ArrayList(TokenAndError).new();
+            entries3.push(
+              TokenAndError(
+                token : moved,
+                error_message : `Variable "${v.*.name}" is moved before the loop, and an iteration leaves it with a new value: the first iteration finds no value to drop and the others do. Give it a value before the loop, or declare a variable inside. Moved here:`
+              )
+            );
+            entries3.push(TokenAndError(token : left, error_message : String.from("An iteration leaves it with a value:")));
+            return(.Err(dyn(Box.new(with_code(format_error_messages(&entries3), E_MOVED_ON_SOME_PATHS)))));
+          }),
+          _ => ()
+        );
         final := match(exit_moved.get(usize(0)).cloned(), .Some(t) => Option(Token).Some(t), .None => Option(Token).None);
         if((exit_moved.len() > usize(0)) || (exit_live.len() > usize(0)), {
           v.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
@@ -10920,6 +10940,22 @@ _is_subscript_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
     Rc(.Atom(..)) => false
   )
 );
+/// `e` is a constant that a type has (`E.V`, `i32.MAX`), or a field of one. What
+/// is behind a raw pointer or a reference of it is elsewhere.
+is_member_of_a_type :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(!is_member || ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))))) -> (is_member : bool))({
+  (mut(cur) : AstExpr) = e.clone();
+  while(ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))), {
+    (base, member) := match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(parts), _, _)) => (parts(usize(0)).clone(), parts(usize(1)).clone()), Rc(.Atom(..)) => return(false));
+    if(ast_expr_is_atom_of(&member, "*"), {
+      return(false);
+    });
+    if(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&base)), .Some(bi) => (is_type_value(&bi.value()) || is_type_kind(&bi.ty()) || is_type_parameter_type(&bi.ty())), .None => false), {
+      return(true);
+    });
+    cur = base;
+  });
+  false
+});
 /// The type of a LEND `&place` / `&mut place` into a reference slot of a
 /// composite (decision 43 step 3, T9: a struct constructor's reference
 /// field, a tuple literal's element): `&T` / `&mut T` over the place's type
@@ -10935,6 +10971,12 @@ _is_subscript_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
 lend_place_reference_type :: (fn(place : &AstExpr, place_info : &ExprInfo, is_mut : bool, ctx : &EvalContext) -> Option(TypeValue))({
   (cur : AstExpr) = place.clone();
   (is_raw : bool) = false;
+  // `&mut E.V` and `&mut i32.MAX`: a constant of a type is a value, as
+  // `Option(T).None` is. A `&` of one may be the program's one object of it; a
+  // `&mut` may not, for it would be the same object in every holder.
+  if(is_mut && is_member_of_a_type(place, ctx), {
+    return(Option(TypeValue).None);
+  });
   // A SUBSCRIPT place (`xs(i)`, a call whose dispatch recorded the `Index`
   // method) is lent like the place it indexes: its root is the callee's.
   // The `&` marker's operand reaches the slot as the place's own type
@@ -15479,7 +15521,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
+export(lend_place_reference_type, is_member_of_a_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside.

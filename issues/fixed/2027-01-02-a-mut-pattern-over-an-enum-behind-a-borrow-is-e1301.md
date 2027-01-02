@@ -1,6 +1,6 @@
 # A `mut(x)` pattern over an enum behind a borrow is an internal compiler error
 
-**Severity:** S2 — a right program is refused, with an internal error.
+**Severity:** S2 — a program is refused with an internal error.
 
 **Status:** fixed (v0.2.100). v0.2.99 accepts the program, so it is in no release. Found 2027-01-02 beside `issues/fixed/2027-01-02-a-mut-borrow-of-a-read-only-place-in-a-form-no-rule-asks.md`.
 
@@ -41,6 +41,6 @@ Through a borrow, `mut(x)` binds a copy of a part that has nothing to drop. The 
 
 ## Fix
 
-The bits of such a part are read through its address, as `__yo_ptr_read` reads them (`bits_of`, `src/evaluator/yir-build/places.yo`), and the part stays. It is a copy whether or not the arm assigns `x`.
+Only a part that is `Copy` is copied, as at `x := r.*`: this `E` is E0901 now, and with `derive(E, Copy, Clone)` the program runs. The copy by fields is deleted (`issues/fixed/2027-01-02-a-mut-pattern-copies-a-mut-reference-out-of-a-borrow.md`).
 
-Test: `tests/borrowed-match-binding-place.test.yo`, "a mut binding copies an enum and an array that are not Copy out of a borrow".
+Test: `tests/borrowed-match-binding-place.test.yo`, "a mut binding copies an enum and an array out of a borrow".

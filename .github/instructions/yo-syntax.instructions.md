@@ -495,7 +495,8 @@ main :: (fn() -> unit)({
   the text (a use in one arm freezes nothing in another), and a whole assignment ends the borrows the binding
   held (`r = &b`, `h = .Some(&b)`); a loop that uses the borrow before assigning it again keeps it live for the
   whole loop; a borrow of a borrow keeps its source live; a borrow of a `mut` module-level place may not be live
-  across a call or an `await`; one through an `Rc` or `Arc` may.
+  across a call or an `await`, nor be handed to one (argument, receiver, holder, capture); one through a local
+  `Rc` or `Arc` handle may.
 - **Accepted places:** a whole variable, a field path rooted at a value struct, a field path through an
   `Rc`/`Arc` handle (`h.n`; the innermost object is pinned for the binding's scope). **Rejected:** element
   places (`xs(i)`, `p.*` — iterate with `for(&coll, …)` or read in place with `match(&xs(i), …)`), rvalues,
@@ -1287,7 +1288,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   parameter is passed as a copy (`fn_param_is_ptr_borrow`), so the pointer would dangle. Take `x : *T` (the
   caller passes `addr_of(place)`) or `x : &mut T`. A capture of the parameter
   (`x`, `{ y : x }`, `{ y : &x.f }`) refers to the same copy and is E0921 too. A `&T` parameter of a function
-  whose result may hold it (`&T`, `Option(&T)`, any `Impl(...)`) is a pointer and keeps `addr_of`; so do places behind a raw pointer or a `Box` (`addr_of(self.*)`; `addr_of(self._slot.*)` on std's `Atomic*` types, `addr_of(self._state.*…)` on its locks). `&x` anywhere that is
+  whose result may hold it (`&T`, `Option(&T)`, any `Impl(...)`), and one whose slot spells its origin
+  (`x : &(T, q)`), is a pointer and keeps `addr_of`; so do places behind a raw pointer or a `Box` (`addr_of(self.*)`; `addr_of(self._slot.*)` on std's `Atomic*` types, `addr_of(self._state.*…)` on its locks). `&x` anywhere that is
   not a lending argument, scrutinee, local borrow or capture entry (a field store, `(&x).m()`, a variadic C
   argument) is an error naming `addr_of(x)`.
 - **`addr_of(K)` of a compile-time constant** (`K :: P(...)`, `addr_of(A(i))`, `addr_of(K.f)`) points at
