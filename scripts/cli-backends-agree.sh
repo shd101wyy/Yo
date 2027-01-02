@@ -4,7 +4,7 @@
 # The CLI cases on a system whose goldens nobody recorded, as Windows (plans/backlog/LLVM_BACKEND.md §7.2, item 1): what
 # a case says there through C is recorded, in the checkout, and <backend> (llvm) has to say the same. A case that does
 # not is run through C again: one that then differs from its own record says something else each time, and is only
-# named, and so are the two about the choice of a backend, which say another thing through each. YO_SELF_BIN is the compiler, as for cli-diff-test.sh.
+# named, and so are the three about the choice of a backend, which say another thing through each. YO_SELF_BIN is the compiler, as for cli-diff-test.sh.
 # EXIT: 0 when no case differs for the backend.
 set -uo pipefail
 shard=${1:?usage: cli-backends-agree.sh <I/N> [backend]}
@@ -26,7 +26,7 @@ mapfile -t differ < <(sed -nE 's/^  (GOLDEN-DIFF|NO-GOLDEN|FRAMING) +([^ ]+) .*/
 "$here/cli-diff-test.sh" "${differ[@]}" > "$dir/again.txt" 2>&1
 r=0
 for name in "${differ[@]}"; do
-  if [[ $name == backend-of-a-build-step || $name == backend-llvm-refuses-what-it-cannot-do ]]; then
+  if [[ $name == backend-of-a-build-step || $name == backend-llvm-refuses-what-it-cannot-do || $name == backend-llvm-needs-a-compiler-that-reads-ir ]]; then
     echo "::warning::$name is about the choice of a backend: read how it differs"
   elif grep -qE "^  (GOLDEN-DIFF|NO-GOLDEN|FRAMING) +$name " "$dir/again.txt"; then
     echo "::warning::$name differs through C too"

@@ -235,8 +235,7 @@ run_with_timeout() {
 # (found 2026-10-06 scoring lsp-member-definition after the develop merge:
 # `tr -d '\r'` on the golden made it byte-identical to the normalized run).
 # GNU sed's --binary flag opens files in binary mode. Bash says which system this
-# is, and no program is asked: one that did not start under load would leave the
-# plain sed, and every lsp-* case of that run differs.
+# is, and no program is asked.
 case "$OSTYPE" in
   msys* | cygwin*) SED=(sed --binary) ;;
   *) SED=(sed) ;;
@@ -662,7 +661,9 @@ for cdir in "${CASES[@]}"; do
     extra_ignores+=$'\n*_ir.ll\n*_ir[0-9][0-9][0-9].ll\n*_chunk[0-9][0-9][0-9].c\n*_chunk_headers.c'
     said='^\[emit\] llvm: printed [0-9]+ of '
     grep -q '^chunks: ' "$cdir/expected_stdout" 2>/dev/null || said+='|^chunks: [0-9]+ unit'
-    grep -vE "$said" "$work/run.out" > "$work/run.kept" || true
+    # MSYS's grep, as its sed, drops the \r of a line end, and with it those of
+    # the LSP frames.
+    SAID="$said" perl -Mbytes -ne 'print unless /$ENV{SAID}/' "$work/run.out" > "$work/run.kept"
     mv "$work/run.kept" "$work/run.out"
   fi
   apply_stdout_filters "$work/run.out"
