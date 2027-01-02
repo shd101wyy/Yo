@@ -1,0 +1,40 @@
+// expect: accept
+// A wrapper that has the trait by a bound, and takes what holds no borrow: over a value without one and over one that borrows.
+{ println } :: import("std/fmt");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+Sum :: struct(n : i32);
+impl(
+  Sum,
+  Sink(i32)(
+    take : (
+      (self, v) -> {
+        self.n = v;
+      }
+    )
+  )
+);
+Hold :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(n : i32, at : &(i32, q)));
+impl(
+  generic(q : Origin),
+  Hold(q),
+  Sink(i32)(
+    take : (
+      (self, v) -> {
+        self.n = (v + self.at.*);
+      }
+    )
+  )
+);
+W :: (fn(comptime(C) : Type) -> comptime(Type))(struct(c : C));
+impl(generic(C : Type, R : Type), where(C <: Sink(R)), W(C), Sink(R)(take : (fn(self : &mut Self, v : R) -> unit)(self.c.take(v))));
+fi :: (fn(s : &mut Dyn(Sink(i32))) -> unit)(s.take(i32(4)));
+main :: (fn() -> unit)({
+  mut(t) := W(Sum)(c : Sum(i32(1)));
+  fi(dyn(&mut t));
+  println(`${t.c.n}`);
+  x := i32(9);
+  mut(u) := W(Hold(x))(c : Hold(x)(i32(1), &x));
+  fi(dyn(&mut u));
+  println(`${u.c.n}`);
+});
+export(main);

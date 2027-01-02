@@ -1,0 +1,29 @@
+// expect: E0923
+// As dyn-names-sink-of-a-wrapper, and a bound asks for the trait, with a reference of any origin.
+{ println } :: import("std/fmt");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Sink(Option(&(i32, q)))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+W :: (fn(comptime(C) : Type) -> comptime(Type))(struct(c : C));
+impl(generic(C : Type, R : Type), where(C <: Sink(R)), W(C), Sink(R)(take : (fn(self : &mut Self, v : R) -> unit)(self.c.take(v))));
+feed :: (fn(generic(S : Type), s : &mut S, v : Option(&i32), where(S <: Sink(Option(&i32)))) -> unit)(s.take(v));
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(s) := W(Last(x))(c : Last(x)(.None));
+  {
+    y := Box.new(i32(7));
+    feed(&mut s, .Some(&y.*));
+  };
+  match(s.c.o, .Some(p) => println(`${p.*}`), .None => println("none"));
+});
+export(main);

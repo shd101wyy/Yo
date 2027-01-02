@@ -2,7 +2,7 @@
 
 **Severity:** S1: a right program reads the stack memory of a call that has returned, and nothing is said.
 
-**Fixed:** v0.2.100, with `tests/kept-reference-by-pointer.test.yo` and `tests/kept-reference-by-pointer-loan-facts.test.yo`.
+**Fixed:** v0.2.100, with `tests/kept-reference-by-pointer.test.yo` and `tests/cli-cases/test-what-only-the-loans-pass-accepts-runs-right/`.
 
 ```yo
 { println } :: import("std/fmt");
