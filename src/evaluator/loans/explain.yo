@@ -49,6 +49,7 @@
 { Facts, VarId, LoanId, Atom, Fixed, Trail, STATIC_VAR } :: import("./facts.yo");
 { Rule, Code, Entry } :: import("./solve.yo");
 { ReadOnlyWrite } :: import("./modes.yo");
+{ FunctionFlow } :: import("./function-flows.yo");
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
@@ -1823,4 +1824,14 @@ explain_read_only_write :: (fn(body : &Body, w : &ReadOnlyWrite, requires((usize
   err := format_error_messages_with_help(&d.entries, &d.help);
   match(w.why, .Reference => with_code(&err, E_WRITE_THROUGH_BORROW), .Counted => with_code(&err, E_RC_PAYLOAD_WRITE), .Unmarked => with_code(&err, E_IMMUTABLE_BINDING_WRITE))
 });
-export(explain, explain_read_only_write, place_of);
+/// The error of a function that goes to a place of a type that it does not fit
+/// (`function-flows.yo`).
+explain_function_flow :: (fn(body : &Body, f : &FunctionFlow, requires(usize(f.stmt) < body.stmts.len()), ensures(!found.diagnostics.is_empty())) -> (found : YoError))({
+  mut(d) := _Draft.new(
+    &_at(body, f.stmt),
+    `A function of type \`${type_to_string_for_message(&f.given)}\` cannot be where one of type \`${type_to_string_for_message(&f.asked)}\` is wanted: it gives two of its places one origin, or takes or gives a \`static\`, where the wanted type says otherwise. A call frees what it lends by the wanted type, so the function could keep a reference past the end of its place.`
+  );
+  d.repair(String.from("write the origins of the wanted type as the function has them, or give a function that keeps to the wanted type"));
+  with_code(&format_error_messages_with_help(&d.entries, &d.help), E_ORIGIN_MISMATCH)
+});
+export(explain, explain_read_only_write, explain_function_flow, place_of);
