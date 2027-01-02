@@ -1337,6 +1337,8 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    program of the second one (a local that borrows a module-level `mut(G)`, passed to a function that writes `G`) is one
    that v0.2.99 refuses. So the checker is back. The price is that what only the pass accepts waits:
    `tests/origins/BOTH-REFUSE.tsv` lists these programs, the right ones, and the holes of the pass if it has any.
+   `tests/cli-cases/test-what-only-the-loans-pass-accepts-runs-right/` runs five more with the pass alone, for codegen; its
+   file goes back to `tests/` when the pass decides alone.
    `scripts/origins-unsound.sh` checks each program both ways and fails where a row is not true any more. A language test may
    hold no such program. Three things are the pass's alone, and the checker does not repeat them: what the checker read from a
    callee's body (the mutation mask) is the rule about writable places (`loans/modes.yo`), a body the pass has no verdict
