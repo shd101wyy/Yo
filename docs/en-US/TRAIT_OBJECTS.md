@@ -325,6 +325,18 @@ A `Dyn` has no ownership of its own; its pointer's applies:
   borrow in a cell (`Cell`, `RefCell`, `Mutex`), which a `&` can write too, or in what may hide a cell. Every other
   borrow of `V` can be read through it.
 
+**An origin in the trait's arguments.** `Dyn(Sink(&(i32, q)))` may be called with a borrow of any origin, for the `Dyn`
+type does not say which value is behind it. It says only which places have one origin, and which are `static`. So
+`dyn(...)` is refused (E0923) where the value
+
+- keeps what comes in at such a place;
+- takes only what is `static` where the `Dyn` takes any borrow;
+- has one origin for two places that the `Dyn` leaves independent, and could put the one into the other.
+
+A function or a closure behind a `Dyn(Fn(...))` keeps to the same rules. What a method gives out under such an origin has to be `static` in the value (E0912).
+A `Dyn` goes where another one is wanted only when both say the same of their places; the names do not count, so a
+`Dyn` over `q` goes where one over `r` is wanted. Where you need more than that, take a `&Impl(T)` or `&mut Impl(T)` parameter.
+
 ```yo
 { println } :: import("std/fmt");
 Speak :: trait(speak : (fn(self : &Self) -> i32));

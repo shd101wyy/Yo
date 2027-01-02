@@ -1,0 +1,49 @@
+# A `Dyn` forgets the origins that its trait names
+
+**Severity:** S1: a read of freed memory in a program without `unsafe`. v0.2.99 accepts several of the programs too.
+
+**Status: FIXED** in v0.2.100 (2027-01-02). Found 2027-01-02 by a second reading of the loan-facts pass.
+
+```yo ignore
+impl(generic(q : Origin), Last(q), Sink(Option(&(i32, q)))(take : ((self, v) -> { self.o = v; })));
+feed :: (fn(generic(q : Origin), s : &mut Dyn(Sink(Option(&(i32, q)))), v : Option(&(i32, q))) -> unit)(s.take(v));
+// main
+mut(s) := Last(x)(o : .None);
+{
+  y := Box.new(i32(7));
+  feed(dyn(&mut s), .Some(&y.*));
+};
+// s.o points to the freed `y.*`
+```
+
+## The question, asked once for the family
+
+Which places of a trait's arguments and of the hidden type may a call through a `Dyn` write, and is each tied to the value
+behind it?
+
+| Where | Before | Now |
+| --- | --- | --- |
+| `dyn(...)`, a place with a type variable of the impl | tied | tied |
+| `dyn(...)`, a place with an origin parameter of the impl | not tied: `_kept_by` and `_any_between` asked for a variable alone | tied |
+| `dyn(...)`, through a `&mut` parameter, a callback, an associated type, a supertrait's member | not asked | tied, or refused |
+| `dyn(...)`, two places with one origin in the impl (a parameter and the result, or two parameters) | the evaluator asked it of two parameters | refused where the `Dyn` leaves them independent |
+| `dyn(...)` of a function or a closure | not asked | the check of every function slot, and the same rule |
+| `dyn(...)` of an `Impl(...)` or a type variable | not asked | by its bounds, and refused where they name an origin |
+| one `Dyn` to another: argument, result, binding, field, element, `Box`, `upcast` | not asked | the two say the same of their places, or it is refused |
+| `downcast` | `static` through a `&mut` alone | `static` in a cell too (`2027-01-02-a-downcast-through-a-shared-dyn-forgets-the-origin-in-a-cell.md`) |
+| what a member gives out under a name | `static` in the value | the same |
+
+## Root cause
+
+`Dyn(Tr(args))` has one position, the reference's own, so the facts of the pass follow none of the origins in `args`. That
+is sound only if the members do for every origin, and `dyn(...)` did not prove that.
+
+## Fix
+
+`plans/backlog/LOAN_FACTS_PASS.md` §6.3b has the rule. `_Mark` (`loans/ties.yo`) is what a member says of one place;
+`_any_by_member`, `hidden_fits` and `function_fits` compare at `dyn(...)`, `dyns_fit` from one `Dyn` to another.
+
+Not done: loans do not flow out through a `Dyn`, so `&mut Dyn(Iterator(Item :: &T))` over an iterator that borrows a list is
+refused, as it was. That needs positions of their own for the arguments of the trait.
+
+Tests: `tests/origins/unsound/dyn-names-*.yo`.
