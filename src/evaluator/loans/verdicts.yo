@@ -19,13 +19,16 @@
 { YoError, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_INTERNAL_COMPILER_ERROR } :: import("../../diagnostics.yo");
 // Read once, at module init: every body asks.
-(g_alone : bool) = env.var("YO_BORROW_FACTS").is_ok();
-(g_reports : bool) = match(env.var("YO_BORROW_FACTS"), .Ok(v) => (v != "pass"), .Err(_) => false);
-/// `YO_BORROW_FACTS` is set to another value than `pass`: the pass prints what it
-/// says of each body (`report.yo`) and refuses nothing.
+// Any value but these two is as if it were not set: a typing mistake refuses what
+// both checkers refuse.
+(g_reports : bool) = match(env.var("YO_BORROW_FACTS"), .Ok(v) => (v == "1"), .Err(_) => false);
+(g_alone : bool) = match(env.var("YO_BORROW_FACTS"), .Ok(v) => ((v == "1") || (v == "pass")), .Err(_) => false);
+/// `YO_BORROW_FACTS=1`, for the scripts that measure the pass: it prints what it
+/// says of each body (`report.yo`), and NO borrow error is raised. The command
+/// says so on stderr (`cli_main`).
 pass_reports :: (fn(ensures(on == g_reports)) -> (on : bool))(g_reports);
-/// `YO_BORROW_FACTS` is set: the tree checker refuses nothing (`rejections.yo`), so
-/// what is said is the pass's alone. With the value `pass` the pass refuses, and
+/// `YO_BORROW_FACTS` is `pass` or `1`: the tree checker refuses nothing
+/// (`rejections.yo`), so what is said is the pass's alone. With `pass` the pass refuses, and
 /// scripts/origins-unsound.sh reads with it what the pass misses.
 pass_is_alone :: (fn(ensures(alone == g_alone)) -> (alone : bool))(g_alone);
 // The errors the pass gave the body whose hook runs now.
