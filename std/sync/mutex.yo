@@ -377,11 +377,12 @@ impl(
   _held_by_current_thread : (fn(self : &Self) -> bool)(
     unsafe(_lock_core_held(self._core_ptr()))
   ),
-  /// Panic with `what` unless `v` is the value this mutex protects: a condvar
-  /// wait ends the borrow it is given, so it must be given this mutex's. A
-  /// zero-sized value has no place to compare, and nothing to change either.
-  _check_lent : (fn(self : &Self, v : &mut T, what : &str) -> unit)(
-    if((size_of(T) != usize(0)) && (self._value_ptr() != unsafe(addr_of(v.*))), {
+  /// Panic with `what` unless `v` is where this mutex keeps its value: a
+  /// condvar wait ends the borrow it is given, so it must be given this
+  /// mutex's. A zero-sized value has no place to compare, and nothing to change
+  /// either. An address, since a `&T` parameter may be a copy.
+  _check_lent : (fn(self : &Self, v : *T, what : &str) -> unit)(
+    if((size_of(T) != usize(0)) && (self._value_ptr() != v), {
       __yo_panic(what);
     })
   ),

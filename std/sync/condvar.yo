@@ -124,10 +124,20 @@ impl(
   /// do not hold is undefined behaviour in the OS primitive), and unless `v` is
   /// the value that `m` protects.
   wait_with : (
-    fn(generic(T : Type), self : &Self, m : &Mutex(T), v : &mut T, where(T <: Send)) -> unit
+    fn(
+      generic(T : Type),
+      self : &Self,
+      m : &Mutex(T),
+      v : &mut T,
+      where(T <: Send),
+      // Another thread may have changed the value, so nothing is said of it:
+      // the mutex is this thread's again, and `v` is still its value.
+      ensures(m._held_by_current_thread()),
+      ensures((size_of(T) == usize(0)) || (m._value_ptr() == unsafe(addr_of(v.*))))
+    ) -> unit
   )({
     m._park_begin();
-    m._check_lent(v, "Condvar.wait_with: the value is not the one that this mutex protects");
+    unsafe(m._check_lent(addr_of(v.*), "Condvar.wait_with: the value is not the one that this mutex protects"));
     unsafe(self._wait_raw(m._raw_handle_ptr()));
     m._park_end();
   }),
@@ -171,7 +181,7 @@ impl(
     fn(generic(T : Type), self : &Self, m : &Mutex(T), v : &mut T, timeout : Duration, where(T <: Send)) -> bool
   )({
     m._park_begin();
-    m._check_lent(v, "Condvar.wait_timeout_with: the value is not the one that this mutex protects");
+    unsafe(m._check_lent(addr_of(v.*), "Condvar.wait_timeout_with: the value is not the one that this mutex protects"));
     woke := unsafe(self._wait_timeout_raw(m._raw_handle_ptr(), timeout));
     m._park_end();
     woke
