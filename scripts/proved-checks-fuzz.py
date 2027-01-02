@@ -1313,6 +1313,8 @@ TURNS = '''// A struct with a reference, which a turn of a loop gives another on
 Tied :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(u32, p)));
 tied :: (fn(generic(p : Origin), r : &mut(u32, p)) -> Tied(p))(Tied(p)(r : &mut r.*));
 set_by :: (fn(p : &mut u32, v : u32) -> unit)({ p.* = v; });
+// A box is about to be replaced: an address of its value that something kept is none to write by after that.
+let_go :: (fn(p : &u32) -> unit)(match(kept_at, .Some(at) => if(unsafe(usize(at)) == unsafe(usize(addr_of(p.*))), { kept_at = .None; }), .None => ()));
 '''
 
 
@@ -1322,7 +1324,7 @@ class Turns:
     anew, loops in loops, and turns that end in `break`, `continue` or `return`."""
 
     def __init__(self, rnd, n):
-        self.rnd, self.n, self.kind, self.fresh, self.saved = rnd, n, 'plain', 0, []
+        self.rnd, self.n, self.kind, self.fresh, self.saved, self.keeps = rnd, n, 'plain', 0, [], False
         shapes = {'a': ('(mut(a) : u32) = {}', 'a'), 'b': ('(mut(b) : u32) = {}', 'b'), 'c': ('(mut(c) : u32) = {}', 'c'), 't': ('mut(t) := Two(a : {}, b : {})', 't.a', 't.b'),
                   'x': ('x.* = {}', 'x.*'), 'g': ('total = {}', 'total'), 'e': ('mut(e) := [{}, {}, {}]', 'e(usize(0))', 'e(usize(2))'), 'h': ('(mut(h) : Box(u32)) = Box(u32).new({})', 'h.*')}
         have = ['a', 'b'] + rnd.sample(['c', 't', 'x', 'g', 'e', 'h'], rnd.randint(1, 6))
@@ -1342,8 +1344,11 @@ class Turns:
             body.append(self.save(at))
         keeps = rnd.random() < 0.3
         if keeps:
-            # The address is kept before the loop, or in one of its turns (see `step`).
+            # The address is kept before the loop, or in one of its turns (see `step`). One that the last call kept, and left
+            # by a `return`, is of a place that is gone.
             self.has.add('keep')
+            self.keeps = True
+            body.insert(0, 'kept_at = .None')
             if rnd.random() < 0.5:
                 body.append(self.lend('keep(&mut {})'))
         for _ in range(rnd.randint(1, 2)):
@@ -1419,8 +1424,8 @@ class Turns:
         if 't' in self.has and 't.a' in self.places:
             ways.append(self.picked)
         if 'h' in self.has and 'h.*' in self.places:
-            v = self.new('v')
-            ways += [lambda: f'{v} := h; h = Box(u32).new({v}.*.wrapping_add({self.lit()}))', lambda: f'h = Box(u32).new({self.value()})']
+            v, go = self.new('v'), 'let_go(&h.*); ' if self.keeps else ''
+            ways += [lambda: f'{go}{v} := h; h = Box(u32).new({v}.*.wrapping_add({self.lit()}))', lambda: f'{go}h = Box(u32).new({self.value()})']
         if 'e' in self.has and depth and 'e(usize(0))' in self.places:
             ways.append(lambda: f'e(usize({r.choice([x for x in self.names if x.startswith("turn")])} % u32(3))) = {self.value()}')
         if 'o' in self.has:
