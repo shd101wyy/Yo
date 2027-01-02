@@ -8235,8 +8235,9 @@ associated_type_written :: (
 /// The impls of the trait `trait_ty` that may be the one `ty` has it by, as they are
 /// written (`ImplsFn`, `loans/ties.yo`): one for a binder alone, for the type
 /// constructor of `ty`, or for a type of its kind (`&T`, a tuple). An impl without a
-/// binder has nothing for its `where` to tie: it is one of them only where some impl of
-/// the trait spells an origin. With `spelled` there are none but where one does.
+/// type binder has nothing for its `where` to tie: it is one of them only where some impl of
+/// the trait spells an origin, its own origin parameter or another. With `spelled` there
+/// are none but where one does.
 impls_written :: (
   fn(
     ty : &TypeValue,
@@ -8270,18 +8271,22 @@ impls_written :: (
   count := g_impl_registry_entry_lists.with({ bucket }(xs) => match(xs.get(bucket), .Some(entries) => entries.len(), .None => usize(0)));
   i = usize(0);
   while(i < count, i = (i + usize(1)), {
-    found := g_impl_registry_entry_lists.with({ bucket, i, ty }(xs) => _impl_as_written(&xs(bucket)(i).*, ty));
+    found := g_impl_registry_entry_lists.with({ bucket, i, ty, relevant }(xs) => _impl_as_written(&xs(bucket)(i).*, ty, relevant));
     match(found, .Some(written) => impls.push(written), .None => ());
   });
   impls
 });
-_impl_as_written :: (fn(entry : &GenericImplEntry, ty : &TypeValue, ensures(written.is_none() || !entry.forall_names.is_empty())) -> (written : Option(ImplWritten)))({
+/// The one impl `entry`, where it may be for `ty`. One with no type binder, whose origin
+/// parameters are no names of the entry, is for that type alone, and with `spelled` only.
+_impl_as_written :: (fn(entry : &GenericImplEntry, ty : &TypeValue, spelled : bool, ensures(written.is_none() || spelled || !entry.forall_names.is_empty())) -> (written : Option(ImplWritten)))({
   pattern := Rc.clone(entry.receiver_type_pattern);
-  if(entry.forall_names.is_empty(), {
-    return(.None);
-  });
   nominal := !struct_effective_ctor_fid(ty).is_empty();
-  may := (is_some_type(&pattern) || if(nominal, _is_over_constructor_of(&pattern, ty), type_value_tag(&pattern) == type_value_tag(ty)));
+  may := cond(
+    entry.forall_names.is_empty() => (spelled && are_types_compatible_exact(&pattern, ty)),
+    is_some_type(&pattern) => true,
+    nominal => _is_over_constructor_of(&pattern, ty),
+    true => (type_value_tag(&pattern) == type_value_tag(ty))
+  );
   if(may, Option(ImplWritten).Some(ImplWritten(self_ : pattern, trait_ : Rc.clone(entry.trait_type), bounded : entry.where_constraint_some_types.clone(), traits : entry.where_constraint_traits.clone())), .None)
 });
 /// `associated_type_written` of the one impl `entry`.

@@ -3063,6 +3063,29 @@ capture_struct_typed_fnmut :: (fn(ty : &TypeValue) -> bool)(
     true => match(resolution_chain_end(ty), Rc(.Struct({ id : cf_sid })) => g_fnmut_capture_struct_ids.with({ &cf_sid }(m) => m.contains_key(cf_sid)), _ => false)
   )
 );
+/// The function type of each closure literal, by the type id of its capture record: the
+/// record alone, which is what a `Box(...)` of the closure holds, says no parameter.
+(g_capture_struct_signatures : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+note_capture_struct_signature :: (
+  fn(
+    record : &TypeValue,
+    fn_ty : &TypeValue,
+    requires(is_function_type(fn_ty)),
+    ensures(match(record, Rc(.Struct({ id : _ })) => capture_struct_signature(record).is_some(), _ => true))
+  ) -> unit
+)(
+  match(
+    record,
+    Rc(.Struct({ id })) => {
+      (key, sig) := (id.clone(), Rc.clone(fn_ty));
+      _old := g_capture_struct_signatures.with_mut({ key, sig }(m) => m.insert(key.clone(), Rc.clone(sig)));
+    },
+    _ => ()
+  )
+);
+capture_struct_signature :: (fn(ty : &TypeValue, ensures(match(&sig, .Some(f) => is_function_type(f), .None => true))) -> (sig : Option(TypeValue)))(
+  match(resolution_chain_end(ty), Rc(.Struct({ id })) => g_capture_struct_signatures.with({ &id }(m) => m.get(id).cloned()), _ => .None)
+);
 /// `ty` is an `FnMut` closure (decision 37, decision 43 N1f): its capture
 /// record holds a `&mut` capture-list borrow, written or not — decision 37's
 /// "writes a `&mut` capture" read structurally as "holds one" (VERDICTS-15
@@ -6398,7 +6421,7 @@ export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
 export(type_has_no_open_some, none_is_open, kept_some_types, kept_free_some_types, note_constructor_stand_in, kept_mentions_some_type);
 export(is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, opaque_types_text);
-export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
+export(is_closure_capture_struct, note_capture_struct_signature, capture_struct_signature, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);
 export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
