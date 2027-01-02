@@ -1,0 +1,139 @@
+// The ways to keep a `&(T, q)` argument that the loan-facts pass alone accepts:
+// the tree borrow checker takes the origin of a closure's argument for one of
+// the call (E0923). `kept-reference-by-pointer.test.yo` has what both accept
+// (issues/fixed/2027-01-02-a-reference-that-a-closure-or-a-dyn-keeps-points-into-the-callees-dead-frame.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+P :: struct(a : i64, b : i64, c : i64);
+Keep :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(P, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Keep(&(P, q))(
+    take : (
+      (self, v) -> {
+        self.o = .Some(v);
+      }
+    )
+  )
+);
+_digits :: (fn(o : Option(&P)) -> i64)(match(o, .Some(v) => ((v.a * i64(100)) + (v.b * i64(10)) + v.c), .None => i64(0)));
+/// A call that writes over a frame that is gone.
+_clobber :: (fn(n : i64) -> i64)({
+  mut(xs) := Array(i64, usize(64)).fill(i64(-1));
+  for(usize(0) .. usize(64), i => {
+    xs(i) = (n + i64(i));
+  });
+  xs(usize(3)) - xs(usize(3))
+});
+_x :: (fn() -> P)(P(a : i64(1), b : i64(2), c : i64(3)));
+_y :: (fn() -> P)(P(a : i64(4), b : i64(5), c : i64(6)));
+_in_state :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
+  (mut(f) : Impl(FnMut(a : &(P, q)) -> i64)) = ({ last : Option(&(P, q)).None }(a) => {
+    seen := (_digits(last) + _clobber(a.a));
+    last = .Some(a);
+    seen
+  });
+  f(v) + ((f(w) * i64(1000)) + (f(v) * i64(1000000)))
+});
+test("a closure keeps its argument in its state", {
+  x := _x();
+  y := _y();
+  assert(_in_state(&x, &y) == i64(456123000), "each call reads the one before");
+});
+_put :: (fn(generic(q : Origin, T : Type), v : &(T, q), f : &mut Impl(FnMut(a : &(T, q)) -> unit)) -> unit)(f.*(v));
+_in_capture :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
+  mut(out) := ArrayList(&(P, q)).new();
+  (mut(f) : Impl(FnMut(a : &(P, q)) -> unit)) = ({ &mut out }(a) => out.push(a));
+  f(v);
+  _put(w, &mut f);
+  noise := _clobber(v.a);
+  _digits(.Some(out(usize(0)))) + ((_digits(.Some(out(usize(1)))) * i64(1000)) + noise)
+});
+test("a closure keeps its argument in a captured list, at a call of its own and of a generic function", {
+  x := _x();
+  y := _y();
+  assert(_in_capture(&x, &y) == i64(456123), "both");
+});
+_text :: (fn(generic(q : Origin), v : &(String, q), w : &(String, q)) -> usize)({
+  mut(out) := Option(&(String, q)).None;
+  (mut(f) : Impl(FnMut(a : &(String, q)) -> unit)) = ({ &mut out }(a) => {
+    out.* = .Some(a);
+  });
+  f(v);
+  f(w);
+  noise := _clobber(i64(1));
+  match(out, .Some(s) => (s.len() + usize(noise)), .None => usize(0))
+});
+test("a kept reference to a text", {
+  a := String.from("one");
+  b := String.from("three");
+  assert(_text(&a, &b) == usize(5), "the second");
+});
+_feed :: (fn(generic(q : Origin), s : &mut Dyn(Keep(&(P, q))), v : &(P, q)) -> unit)(s.take(v));
+_in_dyn :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
+  mut(s) := Last(q)(o : .None);
+  _feed(dyn(&mut s), v);
+  first := (_digits(s.o) + _clobber(v.a));
+  _feed(dyn(&mut s), w);
+  first + ((_digits(s.o) + _clobber(w.a)) * i64(1000))
+});
+test("what a Dyn hides keeps the argument", {
+  x := _x();
+  y := _y();
+  assert(_in_dyn(&x, &y) == i64(456123), "both");
+});
+_walk :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q), n : i32, f : &mut Dyn(FnMut(a : &(P, q)) -> unit)) -> unit)({
+  f(v);
+  if(n > i32(0), recur(w, v, n - i32(1), f));
+});
+_through_recur :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
+  mut(seen) := i64(0);
+  (mut(f) : Impl(FnMut(a : &(P, q)) -> unit)) = ({ last : Option(&(P, q)).None, n : i64(0) }(a) => {
+    assert((n == i64(0)) || (_digits(last) != _digits(.Some(a))), "the other one is kept");
+    assert((n == i64(0)) || ((_digits(last) + _digits(.Some(a))) == i64(579)), "as it is");
+    last = .Some(a);
+    n = (n + i64(1));
+  });
+  _walk(v, w, i32(3), dyn(&mut f));
+  seen = _digits(.Some(w));
+  seen
+});
+test("a Dyn of a closure is called at each level of a recursion", {
+  x := _x();
+  y := _y();
+  assert(_through_recur(&x, &y) == i64(456), "it ends");
+});
+Look :: trait(see : (fn(generic(q : Origin), self : &Self, v : &(P, q), f : &mut Impl(FnMut(a : &(P, q)) -> unit)) -> i64));
+Names :: struct(n : i64);
+Elides :: struct(n : i64);
+impl(
+  Names,
+  Look(
+    see : (fn(generic(q : Origin), self : &Self, v : &(P, q), f : &mut Impl(FnMut(a : &(P, q)) -> unit)) -> i64)({
+      f.*(v);
+      self.n
+    })
+  )
+);
+impl(Elides, Look(see : (fn(generic(q : Origin), self : &Self, v : &P, f : &mut Impl(FnMut(a : &(P, q)) -> unit)) -> i64)(v.a + self.n)));
+_go :: (fn(generic(q : Origin, S : Type), s : &S, v : &(P, q), f : &mut Impl(FnMut(a : &(P, q)) -> unit), where(S <: Look)) -> i64)(s.see(v, f));
+_through_trait :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
+  mut(out) := Option(&(P, q)).None;
+  (mut(f) : Impl(FnMut(a : &(P, q)) -> unit)) = ({ &mut out }(a) => {
+    out.* = .Some(a);
+  });
+  names := Names(n : i64(1));
+  elides := Elides(n : i64(1));
+  one := (_go(&names, v, &mut f) + _go(&elides, v, &mut f));
+  two := (names.see(w, &mut f) + elides.see(v, &mut f));
+  noise := _clobber(v.a);
+  (one * i64(10000)) + ((two * i64(1000)) + (_digits(out) + noise))
+});
+test("a trait's method names the origin and an impl of it elides it", {
+  x := _x();
+  y := _y();
+  assert(_through_trait(&x, &y) == i64(33456), "each by its own convention");
+});

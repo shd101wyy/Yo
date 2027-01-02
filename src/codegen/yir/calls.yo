@@ -16,7 +16,7 @@
 { step_base, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames, CSymbol } :: import("./names.yo");
-{ Carries, CParam, c_params, c_slot_params } :: import("../shared/prototype.yo");
+{ Carries, CParam, c_params, c_value_params, c_slot_params } :: import("../shared/prototype.yo");
 { CValue, Printer, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
 { place, is_whole_local, address_of } :: import("./places.yo");
 { pointee_of } :: import("./constants.yo");
@@ -78,17 +78,16 @@ _arguments :: (
   code.push_str(")");
   .Ok(code)
 });
-/// The arguments of a call of the C signature `sig`: those of its parameters,
-/// and past a `...` the values themselves.
+/// The arguments of a call of the C signature `sig`: those of its parameters
+/// `params`, and past a `...` the values themselves.
 _c_arguments :: (
-  fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, args : OperandList, name : &String, ensures(match(&r, .Ok(text) => text.starts_with("("), .Err(_) => true))) -> (r : Result(String, Unprinted))
+  fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, params : &ArrayList(CParam), args : OperandList, name : &String, ensures(match(&r, .Ok(text) => text.starts_with("("), .Err(_) => true))) -> (r : Result(String, Unprinted))
 )({
-  params := c_params(sig, false);
   if((usize(args.count) <= params.len()) || !sig_is_variadic(sig), {
-    return(_arguments(p, n, body, &params, .None, args, name));
+    return(_arguments(p, n, body, params, .None, args, name));
   });
   fixed := OperandList(first : args.first, count : u32(params.len()));
-  mut(code) := try(_arguments(p, n, body, &params, .None, fixed, name));
+  mut(code) := try(_arguments(p, n, body, params, .None, fixed, name));
   _paren := code.pop();
   for(fixed.count .. args.count, i => {
     arg := body.operands(usize(args.first + i));
@@ -198,7 +197,7 @@ _thread_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &
 /// The call of `f`, which `symbol` names in C. `declared`: a header declares
 /// it.
 _extern :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, symbol : &String, declared : bool, args : OperandList, ensures(r.is_err() || (symbol.len() > usize(0)))) -> (r : Result(CValue, Unprinted)))({
-  mut(code) := `${symbol.*}${try(_c_arguments(p, n, body, &f.sig, args, &f.name))}`;
+  mut(code) := `${symbol.*}${try(_c_arguments(p, n, body, &f.sig, &c_params(&f.sig, false), args, &f.name))}`;
   result := match(sig_result(&f.sig), .Some(slot) => step_base(&slot), .None => return(.Err(_form(`${f.name} is no function`))));
   // A macro may be any expression: its value is the whole of it.
   if(declared && !has_no_bytes(&result), {
@@ -226,7 +225,7 @@ _through_pointer :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : 
   pointer := n.fn_pointer_type(sig);
   result := match(sig_result(sig), .Some(slot) => slot, .None => return(.Err(_form(String.from("a call of what is no function")))));
   c_type := try(c_type_of(n, &result)).unwrap_or(String.from("void"));
-  called := `((${pointer})${code})${try(_c_arguments(p, n, body, sig, args, &name))}`;
+  called := `((${pointer})${code})${try(_c_arguments(p, n, body, sig, &c_value_params(sig, false), args, &name))}`;
   // A future is returned as its interface, whatever the slot's type says, and
   // its local has that type (`_settle_futures`, switch.yo).
   if(_is_future_slot(&result), {
@@ -267,9 +266,9 @@ _dyn :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, m : &DynMember, re
     return(.Ok(CValue.Effect(code : `${code}.vtable->__yo_clone_into(${code}.data, ${into}.data)`)));
   });
   // The call of a closure trait is `call` in every vtable that has it, and its
-  // slot takes what a closure takes, not what a method's slot does.
+  // slot takes what a function value takes, not what a method's slot does.
   if((m.label == "call") && closure_fn_trait_of(&to).is_some(), {
-    return(_through_vtable(p, n, body, &m.sig, &m.label, &code, args, &c_params(&m.sig, false)));
+    return(_through_vtable(p, n, body, &m.sig, &m.label, &code, args, &c_value_params(&m.sig, false)));
   });
   label := n.member(&to, &MemberName.Yo(label : m.label.clone()));
   _through_vtable(p, n, body, &m.sig, &label, &code, args, &c_slot_params(&m.sig))
@@ -289,7 +288,7 @@ _closure :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, recv : Operand
   });
   if(is_dyn_type(&callee) && lent.is_some(), {
     code := try(operand_code(p, n, body, recv));
-    return(_through_vtable(p, n, body, sig, &String.from("call"), &code, args, &c_params(sig, true)));
+    return(_through_vtable(p, n, body, sig, &String.from("call"), &code, args, &c_value_params(sig, true)));
   });
   if(unique_box_payload_type(&callee).is_some(), {
     return(.Err(unprinted(Why.Closure, name)));
