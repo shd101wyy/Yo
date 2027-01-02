@@ -112,6 +112,24 @@ test("llvm body: every definition of a module for Windows has an unwind table", 
     assert(with_a_table == if(triple.contains("windows"), defined, usize(0)), `the tables of ${triple.*}: ${with_a_table}`);
   });
 });
+// What clang gives the C of these targets: Apple's ABI has a frame pointer in
+// every function that calls another.
+test("llvm body: every definition of a module for macOS keeps a frame pointer", {
+  for(&ArrayList(Tuple(String, String)).from([(`aarch64-apple-darwin`, ` "frame-pointer"="non-leaf"`), (`x86_64-apple-darwin`, ` "frame-pointer"="all"`), (`x86_64-unknown-linux-gnu`, ``), (`aarch64-unknown-linux-gnu`, ``)]), row => {
+    _target(row.0.as_str());
+    mut(p) := new_printer();
+    body := checked_add();
+    assert(print_as(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
+    heads := write_text(&p.w, CLANG_FLOOR);
+    for(
+      heads.lines(),
+      line => if(line.starts_with("define "), {
+        assert(line.contains("frame-pointer") == !row.1.is_empty(), `${row.0}: ${line}`);
+        assert(line.contains(row.1.as_str()), `${row.0}: ${line}`);
+      })
+    );
+  });
+});
 // Microsoft's C gives a struct of a zero-length array four bytes: x64 passes
 // them, and arm64 passes nothing.
 test("llvm body: a zero-length array is taken and returned by value on every target", {

@@ -68,6 +68,8 @@ Construct :: enum(
   Cold,
   SanitizeAddress,
   SanitizeThread,
+  FramePointerAll,
+  FramePointerNonLeaf,
   DebugDeclare
 );
 derive(Construct, Copy, Clone, Eq(Construct));
@@ -80,7 +82,7 @@ derive(Spelling, Copy, Clone);
 /// first or to read it as something else, and for no other reason. There is
 /// none: clang 17, 18, 19, 20, 21 and 22 read one text and its programs gave the
 /// same answers (`tests/internal/llvm-text-clang.test.yo`).
-SPELLINGS :: Array(Spelling, usize(24))(
+SPELLINGS :: Array(Spelling, usize(26))(
   Spelling(what : Construct.SAddOverflow, since : CLANG_FLOOR, text : "llvm.sadd.with.overflow"),
   Spelling(what : Construct.UAddOverflow, since : CLANG_FLOOR, text : "llvm.uadd.with.overflow"),
   Spelling(what : Construct.SSubOverflow, since : CLANG_FLOOR, text : "llvm.ssub.with.overflow"),
@@ -104,6 +106,8 @@ SPELLINGS :: Array(Spelling, usize(24))(
   Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold"),
   Spelling(what : Construct.SanitizeAddress, since : CLANG_FLOOR, text : "sanitize_address"),
   Spelling(what : Construct.SanitizeThread, since : CLANG_FLOOR, text : "sanitize_thread"),
+  Spelling(what : Construct.FramePointerAll, since : CLANG_FLOOR, text : "\"frame-pointer\"=\"all\""),
+  Spelling(what : Construct.FramePointerNonLeaf, since : CLANG_FLOOR, text : "\"frame-pointer\"=\"non-leaf\""),
   // Clang 19 and later have a record of their own for it, and read this.
   Spelling(what : Construct.DebugDeclare, since : CLANG_FLOOR, text : "llvm.dbg.declare")
 );
@@ -561,6 +565,12 @@ _fn_head :: (fn(w : &Writer, f : &FnRow, clang : u32, ensures(text.len() > usize
       .Address => text.push_str(` ${spelling(Construct.SanitizeAddress, clang)}`.as_str()),
       .Thread => text.push_str(` ${spelling(Construct.SanitizeThread, clang)}`.as_str()),
       (.None | .Leak | .Undefined) => ()
+    );
+    match(
+      w.frame_pointers,
+      .All => text.push_str(` ${spelling(Construct.FramePointerAll, clang)}`.as_str()),
+      .NonLeaf => text.push_str(` ${spelling(Construct.FramePointerNonLeaf, clang)}`.as_str()),
+      .None => ()
     );
   });
   text

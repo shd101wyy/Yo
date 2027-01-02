@@ -21,6 +21,7 @@ run() { # <name of the log> <command ...>
   [ $rc = 0 ] || { failed=1; tail -40 "$log"; }
   return $rc
 }
+# macOS has bash 3.2, where "${cc[@]}" of an empty list is an unbound variable.
 cc=(${PROJECT_CC:+--cc "$PROJECT_CC"})
 for p in ${EXAMPLES:-http-server-demo-yo markdown-it-yo markdown-yo raylib-yo tetris-yo}; do
   [ -d "$dir/$p" ] || git clone -q --depth 1 "https://github.com/shd101wyy/$p" "$dir/$p" || { failed=1; continue; }
@@ -30,8 +31,8 @@ for p in ${EXAMPLES:-http-server-demo-yo markdown-it-yo markdown-yo raylib-yo te
   step=; [ "$p" = tetris-yo ] && step=install_native
   for b in "$@"; do
     rm -rf yo-out
-    run "$p-build-$b" "$yo" build $step --std-path "$std" --backend "$b" "${cc[@]}" || continue
-    [ ! -d tests ] || run "$p-test-$b" "$yo" test ./tests --std-path "$std" --backend "$b" "${cc[@]}" --parallel 1 ${TEST_OPTIONS:-}
+    run "$p-build-$b" "$yo" build $step --std-path "$std" --backend "$b" ${cc[@]+"${cc[@]}"} || continue
+    [ ! -d tests ] || run "$p-test-$b" "$yo" test ./tests --std-path "$std" --backend "$b" ${cc[@]+"${cc[@]}"} --parallel 1 ${TEST_OPTIONS:-}
   done
 done
 exit $failed
