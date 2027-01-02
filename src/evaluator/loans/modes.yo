@@ -9,11 +9,15 @@
 //! through (`decide.yo`).
 //!
 //! A raw pointer on the way ends the question: what it points at is the programmer's
-//! word (`unsafe(...)`). `decide.yo` takes that word for a counted payload too. A body
-//! that the compiler wrote is not asked either (the drop function of a counted cell
+//! word (`unsafe(...)`), and so does a bare cell (`__yo_cell(T)`), which no safe code can
+//! name. `decide.yo` takes that word for a counted payload too. A body that the compiler
+//! wrote is not asked either (the drop function of a counted cell
 //! takes the payload out of its `self : &Self`).
 { ArrayList } :: import("std/collections/array-list");
 { Body, BodyKind, StmtId, PlaceId, Access, AccessKind, stmt_accesses } :: import("../../yir/body.yo");
+{ step_base, step_type } :: import("../../yir/place-type.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ is_cell_primitive_type } :: import("../../types/guards.yo");
 /// Why a place is read-only.
 ReadOnly :: enum(Reference, Counted, Unmarked);
 derive(ReadOnly, Copy, Clone, Eq(ReadOnly));
@@ -35,6 +39,17 @@ _writes :: (fn(kind : AccessKind, ensures(!writes || ((kind != AccessKind.Copy) 
     .StorageDead => false
   )
 );
+/// Step `n` of `place` starts at the cell primitive itself (`__yo_cell(T)`), which only
+/// `unsafe(...)` can name: no handle of std's, whose payload is shared.
+_is_a_bare_cell :: (fn(body : &Body, place : PlaceId, n : u32, requires((usize(place) < body.places.len()) && (n <= body.places(usize(place)).step_count)), ensures(!bare || (n > u32(0)) || (usize(body.places(usize(place)).local) < body.locals.len()))) -> (bare : bool))({
+  at := body.places(usize(place));
+  (mut(ty) : TypeValue) = Rc.clone(&body.locals(usize(at.local)).ty);
+  (mut(i) : u32) = u32(0);
+  while(i < n, i = (i + u32(1)), {
+    ty = match(step_type(body, &ty, body.steps(usize(at.first_step + i))), .Ok(next) => next, .Err(_) => return(false));
+  });
+  is_cell_primitive_type(&step_base(&ty))
+});
 /// Why `place` may not be written, by the last step of its path that says so.
 read_only :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(match(why, .Some(w) => ((w == ReadOnly.Unmarked) || (body.places(usize(place)).step_count > u32(0))), .None => true))) -> (why : Option(ReadOnly)))({
   at := body.places(usize(place));
@@ -50,7 +65,7 @@ read_only :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.pla
         handle,
         .Box => (),
         _ => {
-          why = .Some(ReadOnly.Counted);
+          why = if(_is_a_bare_cell(body, place, i), .None, .Some(ReadOnly.Counted));
         }
       ),
       .DerefRaw => {
