@@ -54,6 +54,7 @@ that returns a function that ties less than the wanted one says.
 The type of an instance's member bound without a type (`f := _Slot(a).put`) names `a` in `self` and leaves the binder
 of its `impl` in the other parameters. Such a name, which neither the signature nor the body declares, is taken for the
 same origin as the others of its kind, so a copy of `f` fits and a type that leaves the two independent does not.
+v0.2.99 accepts the wrong programs of this form (`function-value-slot-member-*.yo`); the other forms its tree checker refuses (E0911).
 
 Found beside it: a `yield` of a function value was E1301 in a body that is judged (`_suspend`, `loans/derive.yo`): what a
 function takes at each call was asked for a named origin.
