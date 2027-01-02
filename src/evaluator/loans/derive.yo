@@ -1010,6 +1010,20 @@ _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result 
   c.foreign_vars.push(v);
   v
 });
+/// The parameter before this one that the name `name` in a parameter's type is
+/// (`l : &mut ArrayList(&(String, a))` after `a : &String`). `.None` for a name that the
+/// own type of the parameter with this label has too: no parameter names itself, so a type
+/// argument brought it in from the place the instance was made in.
+_earlier_param :: (fn(c : &_Call, name : &String, ensures(match(param, .Some(k) => (k < c.params.len()), .None => true))) -> (param : Option(usize)))(
+  match(
+    _label_at(&c.labels, name),
+    .Some(k) => {
+      own := ((k < c.params.len()) && (k < c.tables.len()) && !c.tables(k).positions.iter().any(p => match(t_origin_spelled_names(&p.*.origin), .Some(ns) => ns.*.*.items.contains(name), .None => false)));
+      if(own, .Some(k), .None)
+    },
+    .None => .None
+  )
+);
 /// What the names `names` are, in a parameter or in the result.
 _named :: (
   fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> _Vars
@@ -1026,6 +1040,19 @@ _named :: (
     declared := if(of_bound.is_some(), Option(usize).None, _label_at(&c.declared, &name));
     param := cond(of_bound.is_some() => of_bound, (is_result || in_bound) => _label_at(&c.labels, &name), true => Option(usize).None);
     outer := if(in_scope, _body_origin(body, &name), Option(usize).None);
+    earlier := if(is_result || in_bound || declared.is_some(), Option(usize).None, _earlier_param(c, &name));
+    match(
+      earlier,
+      .Some(k) => {
+        // One origin in every slot, and what the parameter holds is in it: the callee
+        // may put that, or a borrow of what it points at, in any place of the origin.
+        v := _foreign_var(d, c, &name, false);
+        held := c.params(k).clone();
+        for(&held, vs => _flows_into(d, vs, v, c.stmt));
+        _add_var(&mut vars, v);
+      },
+      .None => ()
+    );
     match(
       declared,
       .Some(k) => _add_var(&mut vars, c.declared_vars(k)),

@@ -1,0 +1,30 @@
+// expect: E0911
+// A reference into a `mut` module-level place is given to a method of a trait object made of it: the code that
+// gets it replaces the place by its name and then reads freed memory.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Held :: struct(number : i32, text : String);
+(mut(Shared) : Held) = Held(number : i32(1), text : String.from("the text of a module-level place, on the heap"));
+replace_it :: (fn() -> unit)({
+  Shared = Held(number : i32(2), text : String.from("x"));
+});
+show :: (fn(text : &String) -> unit)({
+  replace_it();
+  println(text);
+});
+Say :: trait(say : (fn(self : &Self) -> unit));
+impl(
+  String,
+  Say(
+    say : (fn(self : &Self) -> unit)({
+      replace_it();
+      println(self);
+    })
+  )
+);
+say_it :: (fn(d : &Dyn(Say)) -> unit)(d.say());
+main :: (fn() -> unit)({
+  r := &Shared.text;
+  say_it(dyn(&r.*));
+});
+export(main);
