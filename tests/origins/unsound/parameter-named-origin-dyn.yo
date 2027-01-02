@@ -1,0 +1,20 @@
+// expect: reject
+// A trait object's method names the origin of what it keeps after the parameter that it
+// keeps (`kept : &mut ArrayList(&(String, text))`): the text ends before `kept` is read.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Keep :: trait(keep : (fn(self : &Self, text : &String, kept : &mut ArrayList(&(String, text))) -> unit));
+Plain :: struct(n : i32);
+impl(Plain, Keep(keep : (fn(self : &Self, text : &String, kept : &mut ArrayList(&(String, text))) -> unit)(kept.push(text))));
+main :: (fn() -> unit)({
+  mut(kept) := ArrayList(&String).new();
+  {
+    text := String.from("a text that is long enough to be on the heap");
+    plain := Plain(n : i32(1));
+    (by : &Dyn(Keep)) = dyn(&plain);
+    by.keep(&text, &mut kept);
+  };
+  for(&kept, x => println(x.*));
+});
+export(main);

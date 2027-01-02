@@ -1014,16 +1014,20 @@ _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result 
 /// (`l : &mut ArrayList(&(String, a))` after `a : &String`). `.None` for a name that the
 /// own type of the parameter with this label has too: no parameter names itself, so a type
 /// argument brought it in from the place the instance was made in.
-_earlier_param :: (fn(c : &_Call, name : &String, ensures(match(param, .Some(k) => (k < c.params.len()), .None => true))) -> (param : Option(usize)))(
-  match(
-    _label_at(&c.labels, name),
-    .Some(k) => {
-      own := ((k < c.params.len()) && (k < c.tables.len()) && !c.tables(k).positions.iter().any(p => match(t_origin_spelled_names(&p.*.origin), .Some(ns) => ns.*.*.items.contains(name), .None => false)));
-      if(own, .Some(k), .None)
-    },
-    .None => .None
-  )
-);
+_earlier_param :: (fn(c : &_Call, name : &String, ensures(match(param, .Some(k) => (k < c.params.len()), .None => true))) -> (param : Option(usize)))({
+  k := match(_label_at(&c.labels, name), .Some(at) => at, .None => return(.None));
+  if((k >= c.params.len()) || (k >= c.tables.len()), {
+    return(.None);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < c.tables(k).positions.len(), i = (i + usize(1)), {
+    brought_in := match(t_origin_spelled_names(&c.tables(k).positions(i).origin), .Some(own) => _label_at(&own, name).is_some(), .None => false);
+    if(brought_in, {
+      return(.None);
+    });
+  });
+  .Some(k)
+});
 /// What the names `names` are, in a parameter or in the result.
 _named :: (
   fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> _Vars

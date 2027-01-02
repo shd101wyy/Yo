@@ -495,7 +495,8 @@ main :: (fn() -> unit)({
   the text (a use in one arm freezes nothing in another), and a whole assignment ends the borrows the binding
   held (`r = &b`, `h = .Some(&b)`); a loop that uses the borrow before assigning it again keeps it live for the
   whole loop; a borrow of a borrow keeps its source live; a borrow of a `mut` module-level place may not be live
-  across a call or an `await`; one through an `Rc` or `Arc` may.
+  across a call or an `await`, nor be handed to one (argument, receiver, holder, capture); one through a local
+  `Rc` or `Arc` handle may.
 - **Accepted places:** a whole variable, a field path rooted at a value struct, a field path through an
   `Rc`/`Arc` handle (`h.n`; the innermost object is pinned for the binding's scope). **Rejected:** element
   places (`xs(i)`, `p.*` — iterate with `for(&coll, …)` or read in place with `match(&xs(i), …)`), rvalues,
