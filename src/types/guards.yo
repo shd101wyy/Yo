@@ -3,7 +3,7 @@
 { String } :: import("std/string");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
-{ TypeValue, no_types } :: import("./definitions.yo");
+{ TypeValue, no_types, SharedList } :: import("./definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, t_str } :: import("./creators.yo");
 { bump_type_key_epoch, note_type_fact_missing, type_fact_added } :: import("./string.yo");
 { t_refine_inner, t_unrefined, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
@@ -156,6 +156,11 @@ is_prelude_io_struct :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// Whether the first of a struct's field labels is `label`, read in place: every walk of
+/// a type asks what its structs are by this.
+_first_label_is :: (fn(labels : &SharedList(String), label : &str, ensures(!r || !labels.is_empty())) -> (r : bool))(
+  match(labels.*.*.items.get(usize(0)), .Some(l) => (l.* == label.*), .None => false)
+);
 /// The field of the prelude's `BoxFuture(T)`, a name no other struct
 /// declares (`__yo_` is reserved).
 BOX_FUTURE_FIELD :: "__yo_box_future";
@@ -168,7 +173,7 @@ is_box_future_type :: (fn(t : &TypeValue) -> bool)(
     t,
     Rc(.Struct({ id : sid, field_labels : fls })) => (
       (fls.len() == usize(1))
-      && match(fls.get(usize(0)), .Some(l0) => (l0 == BOX_FUTURE_FIELD), .None => false)
+      && _first_label_is(fls, BOX_FUTURE_FIELD)
       && match(type_decl_module(sid.clone()), .Some(m) => is_prelude_module(&m), .None => false)
     ),
     _ => false
@@ -637,7 +642,7 @@ is_counted_cell_type :: (fn(t : &TypeValue) -> bool)(
     is_atomic_reference_struct_type(t)
     && match(
       t,
-      Rc(.Struct({ name, field_labels })) => (name.starts_with("Arc(") && ((field_labels.len() == usize(1)) && match(field_labels.get(usize(0)), .Some(l) => (l == "*"), .None => false))),
+      Rc(.Struct({ name, field_labels })) => (name.starts_with("Arc(") && ((field_labels.len() == usize(1)) && _first_label_is(field_labels, "*"))),
       _ => false
     )
   )
@@ -650,7 +655,7 @@ is_source_location_type :: (fn(t : &TypeValue) -> bool)(
     resolve_struct_shell(t),
     Rc(.Struct({ name, field_labels, is_reference_semantics : is_ref })) => (
       !is_ref && (name == "SourceLocation") && (field_labels.len() == usize(3)) &&
-        match(field_labels.get(usize(0)), .Some(l) => (l == "file"), .None => false) &&
+        _first_label_is(&field_labels, "file") &&
           match(field_labels.get(usize(1)), .Some(l) => (l == "line"), .None => false) &&
             match(field_labels.get(usize(2)), .Some(l) => (l == "column"), .None => false)
     ),
@@ -697,7 +702,7 @@ unique_box_payload_type :: (fn(t : &TypeValue) -> Option(TypeValue))(
       (is_ref || !is_nt) => .None,
       (field_labels.len() != usize(1)) => .None,
       !name.starts_with("Box(") => .None,
-      !match(field_labels.get(usize(0)), .Some(l) => (l == "_cell"), .None => false) => .None,
+      !_first_label_is(&field_labels, "_cell") => .None,
       true => match(field_types.get(usize(0)), .Some(Rc(.Pointer(p))) => .Some(Rc.clone(p)), _ => .None)
     ),
     _ => .None
@@ -722,7 +727,7 @@ unsafe_cell_payload_type :: (
           (is_ref || !is_nt) => r.is_none(),
           (field_labels.len() != usize(1)) => r.is_none(),
           !name.starts_with("UnsafeCell(") => r.is_none(),
-          !match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) => r.is_none(),
+          !_first_label_is(&field_labels, "_value") => r.is_none(),
           true => match(&r, .Some(p) => match(field_types.get(usize(0)), .Some(q) => unsafe(__yo_ptr_eq(p, &q)), .None => false), .None => false)
         ),
         _ => r.is_none()
@@ -736,7 +741,7 @@ unsafe_cell_payload_type :: (
       (is_ref || !is_nt) => .None,
       (field_labels.len() != usize(1)) => .None,
       !name.starts_with("UnsafeCell(") => .None,
-      !match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) => .None,
+      !_first_label_is(&field_labels, "_value") => .None,
       true => field_types.get(usize(0))
     ),
     _ => .None
@@ -753,7 +758,7 @@ is_unsafe_cell_type :: (
           (is_ref || !is_nt) => false,
           (field_labels.len() != usize(1)) => false,
           !name.starts_with("UnsafeCell(") => false,
-          !match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) => false,
+          !_first_label_is(&field_labels, "_value") => false,
           true => field_types.get(usize(0)).is_some()
         ),
         _ => false
@@ -777,7 +782,7 @@ maybe_uninit_payload_type :: (
       (is_ref || !is_nt) => .None,
       (field_labels.len() != usize(1)) => .None,
       !name.starts_with("MaybeUninit(") => .None,
-      !match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) => .None,
+      !_first_label_is(&field_labels, "_value") => .None,
       true => field_types.get(usize(0))
     ),
     _ => .None
@@ -800,7 +805,7 @@ is_weak_handle_type :: (fn(t : &TypeValue) -> bool)(
   match(
     t_refine_inner(t),
     Rc(.Struct({ name, field_labels, is_reference_semantics : is_ref, is_newtype : is_nt })) =>
-      (!is_ref && is_nt && (field_labels.len() == usize(1)) && (name.starts_with("Weak(") || name.starts_with("ArcWeak(")) && match(field_labels.get(usize(0)), .Some(l) => (l == "_cell"), .None => false)),
+      (!is_ref && is_nt && (field_labels.len() == usize(1)) && (name.starts_with("Weak(") || name.starts_with("ArcWeak(")) && _first_label_is(&field_labels, "_cell")),
     _ => false
   )
 );
@@ -843,7 +848,7 @@ cell_handle_view :: (fn(t : &TypeValue) -> Option(CellHandleView))(
     Rc(.Struct({ field_labels, field_types, is_reference_semantics : is_ref, is_newtype : is_nt })) => cond(
       (is_ref || !is_nt) => .None,
       (field_labels.len() != usize(1)) => .None,
-      !match(field_labels.get(usize(0)), .Some(l) => (l == "_cell"), .None => false) => .None,
+      !_first_label_is(&field_labels, "_cell") => .None,
       true => match(
         field_types.get(usize(0)),
         .Some(cell) => cond(
@@ -1283,7 +1288,7 @@ _is_boxed_cell_object_type :: (fn(t : &TypeValue) -> bool)(
       t,
       Rc(.Struct({ name, field_labels, field_types })) =>
         (
-          (field_labels.len() == usize(1)) && match(field_labels.get(usize(0)), .Some(l) => (l == "*"), .None => false) && (
+          (field_labels.len() == usize(1)) && _first_label_is(field_labels, "*") && (
             _is_shared_cell_instance_name(&name.*)
             // A value boxed ATOMICALLY for a `Dyn(..., Send)` (`dyn(...)` boxes
             // with `arc` there; issues/fixed/a-send-dyn-shares-a-non-atomic-box-across-threads.md).

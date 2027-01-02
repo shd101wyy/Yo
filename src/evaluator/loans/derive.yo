@@ -2340,16 +2340,18 @@ VouchedFn :: (fn(tok : &Token) -> bool);
 /// trait (`own_ties`; with none a call ties nothing), `literals` what the
 /// bodies of the literals in this one ask of them (`literal_stores`), and
 /// `std_path` is where std is, whose containers' destructors read nothing. With
-/// `judged_per_call` the body is a definition's whose calls are judged by themselves
+/// `hidden_by_call` the body is a definition's whose calls are judged by themselves
 /// (`TypeWalk`). `vouched` says whether the code at a token stands in an `unsafe(...)`.
-Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (judged_per_call : bool) ?= false, (vouched : Option(VouchedFn)) ?= .None);
+Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (hidden_by_call : Option(ArrayList(String))) ?= .None, (vouched : Option(VouchedFn)) ?= .None);
 /// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
   mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated, given.over_variables), impls : given.impls, facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone(), shared : ArrayList(Equality).new(), handed : ArrayList(Flow).new(), writes : ArrayList(Flow).new(), writing : false);
-  d.walk.judged_per_call = given.judged_per_call;
+  d.walk.hidden_by_call = given.hidden_by_call.clone().unwrap_or(ArrayList(String).new());
   derived := _derive_all(&mut d, body, given);
+  // They are this body's alone.
+  d.walk.hidden_by_call = ArrayList(String).new();
   { walk, facts } := d;
   // What the body's types taught the walk serves the next body.
   type_walk_give(walk);
