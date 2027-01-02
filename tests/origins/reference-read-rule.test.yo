@@ -161,17 +161,9 @@ test("a mut holder of a named origin struct is reassignable", {
   h = RrCounted(x)(r : g.r, n : g.n);
   assert(h.n == i32(2), "reassigned from another holder's parts");
 });
-// Nothing reads `h.r` after the write of `x`: the lend is over, and `h.n` is `h`'s own.
-rr_holder_whose_lend_is_over :: (fn() -> unit)({
-  mut(x) := i32(1);
-  mut(h) := RrCounted(x)(r : &x, n : i32(0));
-  rr_bump(&mut h);
-  x = i32(2);
-  h.n = i32(3);
-});
-test("a holder's own field may be written after its lent place", {
-  rr_holder_whose_lend_is_over();
-});
+// A holder's own field written after its lent place is
+// tests/origins/unsound/holder-field-written-after-its-lend-is-over-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
 // `.*` on a projection CALL's result is the reference's deref: the call
 // itself, a place of the referent's type (decision 24), read, compared and
 // written in place. A referent that `.*` reads through (`Box`, `Rc`, a
@@ -503,20 +495,9 @@ test("a moved user-Drop holder frees its root at the move", {
   s.b = i32(7);
   assert(s.b == i32(7), "the root is writable again");
 });
-// A holder that one arm moves is dropped at the end of the other arm, so its
-// borrow is over after the `if` on both paths.
-rr_drop_holder_maybe_moved :: (fn(c : bool) -> i32)({
-  mut(s) := RrSlots(a : i32(0), b : i32(0));
-  e := RrEntry(s)(m : &mut s);
-  if(c, {
-    e.rr_finish();
-  });
-  s.a
-});
-test("a user-Drop holder moved in one arm frees its root after the `if`", {
-  assert(rr_drop_holder_maybe_moved(true) == i32(-1), "dropped inside the call");
-  assert(rr_drop_holder_maybe_moved(false) == i32(-1), "dropped at the end of the other arm");
-});
+// A holder that one arm moves and the other drops, so that its borrow is over after the `if`, is
+// tests/origins/unsound/drop-holder-moved-in-one-arm-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
 
 // A scalar field read through a local borrow is a copy of the field, not the
 // borrow: `{ v := r.as_ref(); v.m }` returns the `i32`

@@ -79,6 +79,7 @@
   set_find_methods_from_generic_impls_fn,
   set_force_in_flight_field_fn,
   set_in_flight_instance_members_fn,
+  set_trait_ids_fns,
   methods_of_traits,
   single_trait_id,
   capture_env_for,
@@ -112,7 +113,7 @@
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided, fn_result_pointee } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind, is_open_value_argument } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, is_struct_type, is_enum_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact, are_member_types_identical } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, unsafe_claim_is_written, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
@@ -184,7 +185,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_specialized_result, origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance, runtime_constant_error } :: import("../utils.yo");
 { reads_impl_parameter, is_constant_type, type_of_constant_over_numbers, constant_by_instance } :: import("./impl-constant.yo");
-{ registered_associated_type } :: import("../types/trait-in-env.yo");
+{ registered_associated_type, same_trait, is_other_instance } :: import("../types/trait-in-env.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { loan_errors_swallowed } :: import("../loans/verdicts.yo");
 { ImplWritten } :: import("../loans/ties.yo");
@@ -4666,21 +4667,23 @@ _entry_instance_key :: (fn(entry : &GenericImplEntry, concrete : &TypeValue, bin
 candidate_trait_id :: (fn(c : &MethodCandidate, ensures(!c.instance_key.is_empty() || (r == c.source_trait_id))) -> (r : String))(
   lookup_trait_instance(&c.instance_key).unwrap_or(c.source_trait_id.clone())
 );
-/// The candidate that implements the trait `wanted`. A trait whose arguments are
+/// The candidate that implements the trait `wanted`, the first of `candidates_of_trait`.
+candidate_of_trait :: (fn(cands : &ArrayList(MethodCandidate), wanted : &TypeValue, ensures(!cands.is_empty() || r.is_none())) -> (r : Option(MethodCandidate)))(candidates_of_trait(cands, wanted).first().cloned());
+/// The candidates that implement the trait `wanted`. A trait whose arguments are
 /// open has no instance to compare, and any instance of its constructor answers;
-/// so does an impl whose own are open.
-candidate_of_trait :: (fn(cands : &ArrayList(MethodCandidate), wanted : &TypeValue, ensures(!cands.is_empty() || r.is_none())) -> (r : Option(MethodCandidate)))({
+/// so does an impl whose own are open, where none names the instance.
+candidates_of_trait :: (fn(cands : &ArrayList(MethodCandidate), wanted : &TypeValue, ensures(found.len() <= cands.len())) -> (found : ArrayList(MethodCandidate)))({
   id := type_id_or_empty(wanted);
   key := get_base_trait_key(wanted);
-  open := match(lookup_trait_type_args(&id), .Some(a) => trait_instance_key(&key, &a, &lookup_trait_value_args(&id), &no_value_bindings()).is_empty(), .None => false);
-  (found : Option(MethodCandidate)) = Option(MethodCandidate).None;
+  instance := match(lookup_trait_type_args(&id), .Some(a) => trait_instance_key(&key, &a, &lookup_trait_value_args(&id), &no_value_bindings()), .None => String.new());
+  open := (instance.is_empty() && lookup_trait_type_args(&id).is_some());
+  found := ArrayList(MethodCandidate).new();
+  for(cands, c => if(same_trait(&candidate_trait_id(c), &id) || (!instance.is_empty() && (c.*.instance_key == instance)), found.push(c.*.clone())));
   (i : usize) = usize(0);
-  while((i < cands.len()) && found.is_none(), i = (i + usize(1)), {
+  while(found.is_empty() && (i < cands.len()), i = (i + usize(1)), {
     cid := candidate_trait_id(&cands(i));
     of_ctor := ((cid == key) || match(lookup_trait_ctor_fid(&cid), .Some(c) => (c == key), .None => false));
-    if((cid == id) || (of_ctor && (open || ((cid == key) && cands(i).instance_key.is_empty()))), {
-      found = Option(MethodCandidate).Some(cands(i).clone());
-    });
+    if(of_ctor && (open || ((cid == key) && cands(i).instance_key.is_empty())), found.push(cands(i).clone()));
   });
   found
 });
@@ -8235,8 +8238,9 @@ associated_type_written :: (
 /// The impls of the trait `trait_ty` that may be the one `ty` has it by, as they are
 /// written (`ImplsFn`, `loans/ties.yo`): one for a binder alone, for the type
 /// constructor of `ty`, or for a type of its kind (`&T`, a tuple). An impl without a
-/// binder has nothing for its `where` to tie: it is one of them only where some impl of
-/// the trait spells an origin. With `spelled` there are none but where one does.
+/// type binder has nothing for its `where` to tie: it is one of them only where some impl of
+/// the trait spells an origin, its own origin parameter or another. With `spelled` there
+/// are none but where one does.
 impls_written :: (
   fn(
     ty : &TypeValue,
@@ -8270,18 +8274,24 @@ impls_written :: (
   count := g_impl_registry_entry_lists.with({ bucket }(xs) => match(xs.get(bucket), .Some(entries) => entries.len(), .None => usize(0)));
   i = usize(0);
   while(i < count, i = (i + usize(1)), {
-    found := g_impl_registry_entry_lists.with({ bucket, i, ty }(xs) => _impl_as_written(&xs(bucket)(i).*, ty));
+    found := g_impl_registry_entry_lists.with({ bucket, i, ty, relevant }(xs) => _impl_as_written(&xs(bucket)(i).*, ty, relevant));
     match(found, .Some(written) => impls.push(written), .None => ());
   });
   impls
 });
-_impl_as_written :: (fn(entry : &GenericImplEntry, ty : &TypeValue, ensures(written.is_none() || !entry.forall_names.is_empty())) -> (written : Option(ImplWritten)))({
+/// The one impl `entry`, where it may be for `ty`. One with no type binder, whose origin
+/// parameters are no names of the entry, is for that type alone, and with `spelled` only.
+_impl_as_written :: (fn(entry : &GenericImplEntry, ty : &TypeValue, spelled : bool, ensures(written.is_none() || spelled || !entry.forall_names.is_empty())) -> (written : Option(ImplWritten)))({
   pattern := Rc.clone(entry.receiver_type_pattern);
-  if(entry.forall_names.is_empty(), {
-    return(.None);
-  });
   nominal := !struct_effective_ctor_fid(ty).is_empty();
-  may := (is_some_type(&pattern) || if(nominal, _is_over_constructor_of(&pattern, ty), type_value_tag(&pattern) == type_value_tag(ty)));
+  may := cond(
+    entry.forall_names.is_empty() => (spelled && are_types_compatible_exact(&pattern, ty)),
+    is_some_type(&pattern) => true,
+    nominal => _is_over_constructor_of(&pattern, ty),
+    // No constructor made it, so an impl for `Box(T)` is none for it.
+    (is_struct_type(ty) || is_enum_type(ty)) => are_types_compatible_exact(&pattern, ty),
+    true => (type_value_tag(&pattern) == type_value_tag(ty))
+  );
   if(may, Option(ImplWritten).Some(ImplWritten(self_ : pattern, trait_ : Rc.clone(entry.trait_type), bounded : entry.where_constraint_some_types.clone(), traits : entry.where_constraint_traits.clone())), .None)
 });
 /// `associated_type_written` of the one impl `entry`.
@@ -12441,6 +12451,7 @@ _impl_generic_impl_fallback_init := (fn() -> bool)({
   set_force_in_flight_field_fn(force_in_flight_field);
   set_after_impl_statement_fn(_judge_after_impl_statement);
   set_in_flight_instance_members_fn(in_flight_instance_members);
+  set_trait_ids_fns(same_trait, is_other_instance);
   true
 })();
 export(evaluate_module_value);
@@ -13170,7 +13181,7 @@ _generic_pattern_covered :: (fn(pattern : &TypeValue, trait_ty : &TypeValue, env
 });
 export(generic_pattern_implements_trait);
 export(type_has_user_clone_impl);
-export(GenericImplEntry, GenericImplSite, generic_impls_snapshot, MethodCandidate, candidate_trait_id, candidate_of_trait);
+export(GenericImplEntry, GenericImplSite, generic_impls_snapshot, MethodCandidate, candidate_trait_id, candidate_of_trait, candidates_of_trait);
 /// Entries in the injection memo (the B2 plateau test's probe).
 ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);

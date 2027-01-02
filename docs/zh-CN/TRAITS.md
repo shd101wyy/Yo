@@ -216,6 +216,8 @@ Pullable :: trait(
 - std 已经为该类型实现过的 trait，再写一个 impl，例如 `P` 有 `Debug` 时的 `impl(Box(P), Debug(...))`；
 - 一个泛型 impl 与同一 trait 的另一个 impl 有共同的类型，无论顺序：`impl(generic(T : Type), G(T), Summary(...))` 与 `impl(G(i32), Summary(...))` 或 `impl(generic(T : Type), G(Option(T)), Summary(...))` 并存；`H(T, i32)` 与 `H(i32, T)` 并存，两者都包含 `H(i32, i32)`。为 `Either(X, Y)` 实现的 `From(X)` 与 `From(Y)` 也是如此：对 `Either(i32, i32)` 来说它们是同一个 impl 写了两次。
 
+类型可以为泛型 trait 的每个实参各实现一次：`impl(P, Tag(i32)(...))` 与 `impl(P, Tag(bool)(...))` 可以并存。`Dyn(Tag(bool))`、约束 `S <: Tag(bool)` 和 `(P <: Tag(bool)).tag(&p)` 都调用第二个 impl 的成员。只在来源上不同的两个 impl 是同一个 impl 写了两次（E0612）。
+
 trait 的 impl 写在声明该 trait 的模块、声明该类型的模块，或声明二者之一的类型实参的模块中。写在其他地方是错误 E0643：
 
 ```yo ignore

@@ -1,0 +1,23 @@
+// expect: E0923
+// A function that ties its two parameters is an element of an array literal, whose function type leaves them
+// independent: the caller lends by that type, and the function keeps the second in the first.
+{ println } :: import("std/fmt");
+Slot :: Option(&i32);
+ties :: (fn(generic(q : Origin), into : &mut Option(&(i32, q)), from : Option(&(i32, q))) -> unit)({
+  into.* = from;
+});
+keeps_nothing :: (fn(into : &mut Slot, from : Slot) -> unit)(());
+Free :: (fn(into : &mut Slot, from : Slot) -> unit);
+call_it :: (fn(f : Free) -> unit)({
+  (mut(held) : Slot) = .None;
+  {
+    short := Box.new(i32(7));
+    f(&mut held, .Some(&short.*));
+  };
+  match(held, .Some(n) => println(n), .None => println("none"));
+});
+main :: (fn() -> unit)({
+  all := Array(Free, usize(2))(keeps_nothing, ties);
+  call_it(all(usize(1)));
+});
+export(main);

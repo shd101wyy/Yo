@@ -179,6 +179,7 @@ json :: import("std/encoding/json");
   E_OBJECTIVE_C,
   E_FRAMEWORK_TARGET,
   E_MODULE_LINKS_A_YO_LIBRARY,
+  E_ASM_TWO_DIALECTS,
   suggest_name
 } :: import("./diagnostics.yo");
 /// One registry entry: a code, its bilingual prose, and one bad→good
@@ -2663,6 +2664,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "lib :: build.static_library(.{ name : \"lib\", root : \"./src/lib.yo\" });\napp :: build.executable(.{ name : \"app\", root : \"./src/main.yo\" });\napp.link(lib);",
       "The program links the library, whatever modules it imports.",
       "无论导入哪些模块，都由程序链接该库。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ASM_TWO_DIALECTS,
+      "assembly in two syntaxes in one C file",
+      "一个 C 文件中有两种汇编语法",
+      "The C compiler reads all the x86 assembly of a program in one syntax, and this program has an `asm` in Intel syntax beside one in AT&T syntax.",
+      "C 编译器以一种语法读取程序的全部 x86 汇编，而这个程序既有 Intel 语法的 `asm`，又有 AT&T 语法的 `asm`。",
+      "An `asm` is in AT&T syntax unless it has `asm_options(intel_syntax)`, and a `global_asm` is always in AT&T syntax. The two write the operands in opposite orders, and `mov {1}, {0}` is an instruction in both: read in the wrong one it would compile and copy the wrong way. So through C every block that the program uses has to be in one syntax, those of the packages it imports too. With `--backend llvm` each `asm` is read in the syntax it is written in. An `asm` without an instruction, such as `asm(\"\")`, counts as neither, and so does one in a function that the program does not use.",
+      "`asm` 默认使用 AT&T 语法，带有 `asm_options(intel_syntax)` 时使用 Intel 语法；`global_asm` 始终使用 AT&T 语法。两种语法的操作数顺序相反，而 `mov {1}, {0}` 在两者中都是合法指令：以错误的语法读取时，它能通过编译，却朝错误的方向复制。因此通过 C 构建时，程序用到的每个汇编块都必须使用同一种语法，所导入的包中的块也不例外。使用 `--backend llvm` 时，每个 `asm` 都按它自己的语法读取。没有指令的 `asm`（例如 `asm(\"\")`）不属于任何一种，程序没有用到的函数中的 `asm` 也不计算在内。",
+      "copy :: (fn(x : i32) -> i32)(unsafe(asm(\"movl {1}, {0}\", out(reg, i32), in(reg, x))));\nnine :: (fn() -> i32)(unsafe(asm(\"mov {0}, 9\", out(reg, i32), asm_options(intel_syntax))));",
+      "copy :: (fn(x : i32) -> i32)(unsafe(asm(\"movl {1}, {0}\", out(reg, i32), in(reg, x))));\nnine :: (fn() -> i32)(unsafe(asm(\"movl $9, {0}\", out(reg, i32))));",
+      "Both blocks are in AT&T syntax.",
+      "两个汇编块都使用 AT&T 语法。"
     )
   );
   out

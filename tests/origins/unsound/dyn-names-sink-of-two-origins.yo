@@ -1,0 +1,41 @@
+// expect: E0923
+// As dyn-names-sink, where the impl spells two origins of its own at one place
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+SinkR :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &Self, v : T) -> unit)));
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Sink(Option(&(i32, q)))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+U :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, (p, q)))));
+impl(
+  generic(p : Origin, q : Origin),
+  U(p, q),
+  Sink(Option(&(i32, (p, q))))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+feed :: (fn(generic(q : Origin), s : &mut Dyn(Sink(Option(&(i32, q)))), v : Option(&(i32, q))) -> unit)(s.take(v));
+main :: (fn() -> unit)({
+  mut(s) := U(static, static)(o : .None);
+  {
+    y := Box.new(i32(7));
+    feed(dyn(&mut s), .Some(&y.*));
+  };
+  match(s.o, .Some(p) => println(`${p.*}`), .None => println("none"));
+});
+export(main);

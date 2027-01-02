@@ -1,0 +1,32 @@
+// expect: E0923
+// The member of an instance, which takes a function too, goes to a parameter whose type leaves its two places independent.
+{ println } :: import("std/fmt");
+_Slot :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(dst : &mut Option(&(i32, p))));
+impl(
+  generic(p : Origin),
+  _Slot(p),
+  each : (fn(self : &mut Self, v : &(i32, p), f : (fn(a : &i32, b : &i32) -> unit)) -> unit)({
+    f(v, v);
+    self.dst.* = .Some(v);
+  })
+);
+show :: (fn(a : &i32, b : &i32) -> unit)({
+  println(a);
+  println(b);
+});
+via :: (fn(g : (fn(generic(q : Origin), self : &mut _Slot(q), v : &i32, f : (fn(a : &i32, b : &i32) -> unit)) -> unit)) -> unit)({
+  a := i32(1);
+  mut(slot) := Option(&(i32, a)).Some(&a);
+  mut(s) := _Slot(a)(dst : &mut slot);
+  {
+    yb := Box.new(i32(2));
+    g(&mut s, &yb.*, show);
+  };
+  match(slot, .Some(r) => println(r), .None => println("none"));
+});
+main :: (fn() -> unit)({
+  b := i32(1);
+  f := _Slot(b).each;
+  via(f);
+});
+export(main);

@@ -53,7 +53,7 @@ Every other character is literal, `%` included. A template is an ordinary string
 
 On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). Any other modifier is handed to the compiler unchanged.
 
-**Syntax.** x86 templates are read as AT&T syntax (`movl $7, %eax`). `asm_options(intel_syntax)` selects Intel syntax, and it does so for the whole program: if one block uses it, every x86 block in the program must be written in Intel syntax.
+**Syntax.** x86 templates are read as AT&T syntax (`movl $7, %eax`). `asm_options(intel_syntax)` selects Intel syntax for the block. Through C the program has one syntax: if a function it uses has a block in Intel syntax, a block in AT&T syntax or a `global_asm` is an error (E1516), and with `--backend llvm` each block is read in its own syntax. A block without an instruction, `asm("")`, fits both.
 
 ## Operands
 
@@ -180,7 +180,7 @@ A block has at most one `asm_options(...)`, which lists all its flags: a second 
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `volatile`                                | The default: the block is always emitted, even if its outputs are unused                           |
 | `pure`                                    | Removes `volatile`: the compiler may drop or merge the block                                     |
-| `intel_syntax`                            | The program's x86 blocks are in Intel syntax                                                       |
+| `intel_syntax`                            | The x86 block is in Intel syntax (one syntax for the program through C, E1516)                     |
 | `noreturn`                                | Control does not leave the block: what follows is unreachable                                      |
 | `att_syntax`                              | Documents the default syntax; changes nothing                                                      |
 | `nomem`, `readonly`, `nostack`, `preserves_flags` | Document the block for a reader; the generated code is the same                            |
