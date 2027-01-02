@@ -3,6 +3,7 @@
 main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { assert } :: import("std/assert");
+{ env } :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { Backend, backend_of, backend_option_of, backend_for, backend_is_a_knob, backend_of_compile, choose_backend, default_backend, llvm_has_target } :: import("../../src/backend.yo");
 { compiler_says } :: import("../../src/backend-options.yo");
@@ -27,7 +28,9 @@ test("the default is the target's", {
 test("a compile takes the option, else the default, and wasm stays on C", {
   linux := parse_target(&`x86_64-unknown-linux-gnu`).unwrap();
   windows := parse_target(&`x86_64-pc-windows-msvc`).unwrap();
-  assert(backend_is_a_knob() && (backend_for(&linux) == Backend.C), "nobody chose yet");
+  // A run of the tests through LLVM sets it.
+  asked := match(env.var("YO_BACKEND"), .Ok(said) => backend_of(&said).unwrap(), .Err(_) => Backend.C);
+  assert(backend_is_a_knob() && (backend_for(&linux) == asked), "nobody chose yet");
   choose_backend(.Some(Backend.C), &linux);
   assert(!backend_is_a_knob() && (backend_for(&linux) == Backend.C), "--backend c");
   choose_backend(.Some(Backend.Llvm), &windows);
