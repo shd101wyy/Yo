@@ -144,6 +144,13 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
 
+**The old borrow checker is deleted** in any release whose gate holds; the target is v0.3.2, the first release after the
+one with fixes only. Until then a program has to pass both checkers, and the right programs that only the old one refuses
+wait (`tests/origins/BOTH-REFUSE.tsv` lists those of the test corpus). It goes when the loan-facts pass alone refuses every
+known wrong program, two reviews in a row by readers new to it find no S1 in it, and the program of each disagreement is
+explained ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). An S1 found in a review starts the count again; on
+2027-01-02 it was at none.
+
 **The LLVM backend after v0.3.0**, in any release whose gate holds: `wasm32-wasip1`
 (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).

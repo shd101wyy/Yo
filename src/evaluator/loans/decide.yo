@@ -17,11 +17,12 @@
 { Token } :: import("../../token.yo");
 { Body, Phase, stmt_token } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
-{ StoresAsked } :: import("./relate.yo");
+{ StoresAsked, type_walk_take, type_walk_give, shape_error_text } :: import("./relate.yo");
+{ function_flows } :: import("./function-flows.yo");
 { Given, derive_error_text, derive_facts } :: import("./derive.yo");
 { stores_asked } :: import("./report.yo");
 { Switches, solve } :: import("./solve.yo");
-{ explain, explain_read_only_write, place_of } :: import("./explain.yo");
+{ explain, explain_read_only_write, explain_function_flow, place_of } :: import("./explain.yo");
 { ReadOnly, read_only_writes } :: import("./modes.yo");
 /// What the pass decides on a body: its errors, and, for a literal's body, what
 /// it asks of its literal (`stores_asked`).
@@ -56,6 +57,14 @@ decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built),
       errors.push(explain_read_only_write(body, &w.*));
     });
   });
+  mut(walk) := type_walk_take(given.origin_params, given.associated, given.over_variables);
+  misfits := function_flows(&mut walk, body);
+  type_walk_give(walk);
+  match(
+    misfits,
+    .Ok(found) => for(&found, f => errors.push(explain_function_flow(body, f))),
+    .Err(e) => return(.Err(NoVerdict(why : shape_error_text(&e), at : place_of(body, .None))))
+  );
   (mut(i) : usize) = usize(0);
   while(i < verdict.entries.len(), i = (i + usize(1)), {
     if(!verdict.entries(i).follow_on, {

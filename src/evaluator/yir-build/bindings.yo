@@ -614,7 +614,9 @@ _lower_assignment :: (
   fn(lx : &mut Lower, node : &AstExpr, target : &AstExpr, rhs : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   info := try(lx.info(node));
-  old_name := info.variable_name();
+  // An assignment that is a whole body (`while(c, xs = grown(xs))`) shares its
+  // record with that body, whose own temporary holds the body's `()`.
+  old_name := if(is_unit_type(&info.ty()), Option(String).None, info.variable_name());
   if(old_name.is_none() && ast_expr_is_atom(target), {
     dest := try(_lower_target(lx, node, target));
     pl := lx.b.body.places(usize(dest));

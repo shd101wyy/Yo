@@ -7,14 +7,15 @@
 { ast_expr_token } :: import("../expr.yo");
 { profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key, program_names_c } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
-{ raise_codegen_error, clear_codegen_error, codegen_report_error, codegen_user_error } :: import("./constants.yo");
+{ raise_codegen_error, clear_codegen_error, codegen_coded_error, codegen_report_error, codegen_user_error } :: import("./constants.yo");
+{ E_ASM_TWO_DIALECTS } :: import("../diagnostics.yo");
 { generate_comptime_value } :: import("./exprs/comptime-value.yo");
 { c_string_literal } :: import("./shared/c-text.yo");
 { TypeValue } :: import("../types/definitions.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
 { TargetInfo, Os, is_target_wasm } :: import("../target.yo");
-{ scope_release_report, ExprInfoTable, ExprInfoPages, get_global_asm_texts, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
+{ scope_release_report, ExprInfoTable, ExprInfoPages, get_global_asm_texts, first_global_asm_at, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
@@ -23,7 +24,7 @@
 { AnyError } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
-{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string, c_symbol_name } :: import("./utils/index.yo");
+{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string, c_symbol_name, get_needs_intel_asm_syntax, set_needs_intel_asm_syntax } :: import("./utils/index.yo");
 { FunctionGenerationContext } :: import("./functions/context.yo");
 { collect_required_functions, collect_module_level_init_functions, collect_dispose_methods, register_find_function_calls_in_expr, collect_global_allocator_functions, register_all_ffi_decls } :: import("./functions/collection.yo");
 { collect_named_type, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type } :: import("./types/collection.yo");
@@ -36,7 +37,8 @@
 { emit_layout_assertions } :: import("./types/layout-check.yo");
 { dump_prototypes } :: import("./functions/abi-check.yo");
 { types_in_bodies } :: import("./yir/switch.yo");
-{ Backend, backend_for } :: import("../backend.yo");
+{ Backend, backend_for, llvm_has_target } :: import("../backend.yo");
+{ token_position } :: import("../yir/body.yo");
 { c_half, ir_module_symbols, ir_own_symbols, keep_ir_own, name_symbols_as_written, rename_ir_symbols } :: import("./llvm/driver.yo");
 { CProbe, HeaderCall, is_foreign, learn_from_headers } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
@@ -73,6 +75,26 @@ emit_global_asms :: (fn(context : &mut CodeGenContext, ensures(context.chunk_glo
     });
   })
 );
+/// A C file is read in one assembler syntax, which a flag chooses: every `asm`
+/// in it, and its `global_asm`, which is AT&T. Two are an error, since most
+/// instructions are valid in both with their operands the other way round. An
+/// `asm` in LLVM IR has a syntax of its own and is not in the C.
+check_asm_dialects :: (fn(context : &CodeGenContext, ensures(get_needs_intel_asm_syntax() == context.intel_asm_at.is_some())) -> unit)({
+  set_needs_intel_asm_syntax(context.intel_asm_at.is_some());
+  intel := match(&context.intel_asm_at, .Some(at) => at.*.clone(), .None => return(()));
+  (att, what) := match(
+    &context.att_asm_at,
+    .Some(at) => (at.*.clone(), "asm"),
+    .None => match(first_global_asm_at(), .Some(at) => (at, "global_asm"), .None => return(()))
+  );
+  by_llvm := if(llvm_has_target(&context.target_info), ", or build the program with `--backend llvm`, which reads each `asm` in its own syntax", "");
+  codegen_coded_error(
+    &intel,
+    E_ASM_TWO_DIALECTS,
+    &`this \`asm\` is in Intel syntax, and the \`${what}\` at ${token_position(&att)} is in AT&T syntax: a C file is read in one of them`,
+    `write both in one syntax${by_llvm}`.as_str()
+  );
+});
 /// True if any field of the struct contains a SomeType (generic).
 /// On-demand recovery for a type first seen DURING emission (a lazily-minted
 /// call-site specialization's param/local type — see the hook comment in
@@ -729,6 +751,8 @@ static Slice_uint8_t_u42_ __yo_args;
   dump_prototypes(&ctx.base);
   profile_memory_mark("emit: dispose dispatch");
   emit_global_asms(&mut ctx.base);
+  check_asm_dialects(&ctx.base);
+  try(raise_codegen_error());
   // Last: the runtimes above include some of the headers.
   emit_ffi_header_checkers(&mut ctx.base);
   // Chunked emission (plans/reference/CHUNKED_C_EMISSION.md step 2): assemble the

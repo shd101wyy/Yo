@@ -1,0 +1,396 @@
+//! Where a function value goes to a place of another function type.
+//!
+//! A function type says which of its places have one origin, and a caller frees what it
+//! lends by that. No origin of the body stands for it: the type of a function value has no
+//! position (`positions`), so no flow of the facts carries what it says. This file reads the
+//! finished body, where each move of a value is an operand that goes to a place of a known
+//! type, so nothing is left out: an element, a field and its default, a payload, a
+//! binding, an assignment, an argument, a result. The evaluator judges the forms of a
+//! store that it knows where they are written (`raise_function_value_origin_mismatch`),
+//! with a message that names the slot; the pass refuses what it let through (`decide.yo`).
+//!
+//! An open type is not judged: each instance of its function is.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, StmtId, DataId, Operand, AggregateKind, CastKind } :: import("../../yir/body.yo");
+{ operand_type, place_type, callee_sig, step_base, sig_params, sig_result } :: import("../../yir/place-type.yo");
+{ TypeValue, SharedList, no_labels, t_origin_spelled_names, origins_in_order } :: import("../../types/definitions.yo");
+{ type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ TypeWalk, TypeStep, ShapeError, part, type_view, function_of } :: import("./relate.yo");
+{ function_fits, function_fits_with } :: import("./ties.yo");
+/// Statement `stmt` puts a function of type `given` where one of type `asked` is wanted, and
+/// a call as `asked` says it is not safe for `given`.
+FunctionFlow :: struct(stmt : StmtId, given : TypeValue, asked : TypeValue);
+derive(FunctionFlow, Clone);
+// No type that a program writes is as deep.
+_MAX_DEPTH :: u32(64);
+_any_holds_function :: (fn(parts : &SharedList(TypeValue), depth : u32, ensures(!holds || (parts.len() > usize(0)))) -> (holds : bool))(parts.*.*.items.iter().any({ depth }(p) => _holds_function(p, depth + u32(1))));
+/// A value of type `ty` holds a function, at the parts that `_compare` goes through.
+_holds_function :: (fn(ty : &TypeValue, depth : u32, ensures(!holds || (depth <= _MAX_DEPTH))) -> (holds : bool))({
+  if(depth > _MAX_DEPTH, {
+    return(false);
+  });
+  own := step_base(ty);
+  match(
+    &own,
+    Rc(.Reference(to, _, _)) => recur(to, depth + u32(1)),
+    Rc(.SliceT(element)) => recur(element, depth + u32(1)),
+    Rc(.Array({ element })) => recur(element, depth + u32(1)),
+    Rc(.Tuple({ field_types })) => _any_holds_function(field_types, depth),
+    Rc(.Struct({ type_arguments })) => _any_holds_function(type_arguments, depth),
+    Rc(.EnumT({ type_arguments })) => _any_holds_function(type_arguments, depth),
+    _ => function_of(&own).is_some()
+  )
+});
+/// The origins of the slots of `sig`, in order.
+_origins_of :: (fn(sig : &TypeValue, ensures(sig_result(sig).is_some() || origins.is_empty() || !sig_params(sig).is_empty())) -> (origins : ArrayList(TypeValue)))({
+  mut(origins) := ArrayList(TypeValue).new();
+  params := sig_params(sig);
+  for(&params, t => origins_in_order(t, &mut origins, u32(0)));
+  match(sig_result(sig), .Some(t) => origins_in_order(&t, &mut origins, u32(0)), .None => ());
+  origins
+});
+/// `name` is an origin parameter of `body`.
+_is_of_body :: (fn(body : &Body, name : &String, ensures(!is_it || !body.signature.origins.is_empty())) -> (is_it : bool))({
+  for(
+    &body.signature.origins,
+    o => if(o.*.name == name.*, {
+      return(true);
+    })
+  );
+  false
+});
+/// `name` is a variable of `body`.
+_is_local :: (fn(body : &Body, name : &String, ensures(!is_it || !body.locals.is_empty())) -> (is_it : bool))({
+  for(
+    &body.locals,
+    l => if(match(&l.*.name, .Some(n) => (n.* == name.*), .None => false), {
+      return(true);
+    })
+  );
+  false
+});
+/// The names in the slots of `sig` that it declares nowhere and `body` neither, where one of them
+/// is no variable either. The member of an instance has them (`_Slot(a).put` over
+/// `generic(p : Origin), _Slot(p)`): its `Self` names the place `a` and its other slots the
+/// binder `p`, and the two are one origin. No type that a program writes has one.
+_loose_names :: (fn(body : &Body, sig : &TypeValue, ensures(names.is_empty() || !_origins_of(sig).is_empty())) -> (names : ArrayList(String)))({
+  (labels, own) := match(
+    sig,
+    Rc(.Func({ meta })) => (Rc.clone(meta.*.*.param_labels), match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels())),
+    Rc(.FnTraitT({ call_param_labels })) => (Rc.clone(call_param_labels), no_labels()),
+    _ => (no_labels(), no_labels())
+  );
+  mut(names) := ArrayList(String).new();
+  (mut(is_loose) : bool) = false;
+  origins := _origins_of(sig);
+  for(
+    &origins,
+    o => match(
+      t_origin_spelled_names(o),
+      .Some(spelled) => for(
+        &spelled.*.items,
+        n => if((n.* != "static") && !labels.*.items.contains(n) && !own.*.items.contains(n) && !_is_of_body(body, n) && !names.contains(n), {
+          is_loose = (is_loose || !_is_local(body, n));
+          names.push(n.clone());
+        })
+      ),
+      .None => ()
+    )
+  );
+  if(is_loose, names, ArrayList(String).new())
+});
+/// Whether `asked` is `given` with other names, one for each: the type that a binding takes
+/// from its value. A name of `given` may stay beside its new name only
+/// where both are loose in `asked` and the one that stays is no variable: then it is the binder of an instance.
+/// Function types in the slots are not compared (`_same_in_slots`).
+_same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, ensures(!same || (_origins_of(given).len() == _origins_of(asked).len()))) -> (same : bool))({
+  a := _origins_of(given);
+  b := _origins_of(asked);
+  if((a.len() != b.len()) || (sig_params(given).len() != sig_params(asked).len()), {
+    return(false);
+  });
+  mut(from) := ArrayList(String).new();
+  mut(into) := ArrayList(String).new();
+  mut(stays) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    (x, y) := match((t_origin_spelled_names(&a(i)), t_origin_spelled_names(&b(i))), (.Some(x), .Some(y)) => (x, y), (.None, .None) => continue, _ => return(false));
+    if((x.len() != usize(1)) || (y.len() != usize(1)), {
+      return(false);
+    });
+    (n, m) := (x.*.items(usize(0)).clone(), y.*.items(usize(0)).clone());
+    if(n == m, {
+      stays.push(n);
+      continue;
+    });
+    if((n == "static") || (m == "static"), {
+      return(false);
+    });
+    match(
+      from.index_of(&n),
+      .Some(k) => if(into(k) != m, {
+        return(false);
+      }),
+      .None => {
+        // Two names of `given` under one of `asked` would be two origins that became one.
+        if(into.contains(&m), {
+          return(false);
+        });
+        from.push(n);
+        into.push(m);
+      }
+    );
+  });
+  loose := _loose_names(body, asked);
+  (mut(k) : usize) = usize(0);
+  while(k < from.len(), k = (k + usize(1)), {
+    (old_name, new_name) := (from(k).clone(), into(k).clone());
+    if(stays.contains(&new_name) || (stays.contains(&old_name) && (_is_local(body, &old_name) || !loose.contains(&old_name) || !loose.contains(&new_name))), {
+      return(false);
+    });
+  });
+  true
+});
+/// The functions in the slots of `given` and `asked` fit each other both ways.
+_same_in_slots :: (fn(w : &mut TypeWalk, body : &Body, given : &TypeValue, asked : &TypeValue, depth : u32, ensures(match(&r, .Ok(same) => (!same.* || (sig_params(given).len() == sig_params(asked).len())), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  mut(from) := sig_params(given);
+  mut(into) := sig_params(asked);
+  if(from.len() != into.len(), {
+    return(.Ok(false));
+  });
+  match(
+    (sig_result(given), sig_result(asked)),
+    (.Some(x), .Some(y)) => {
+      from.push(x);
+      into.push(y);
+    },
+    (.None, .None) => (),
+    _ => return(.Ok(false))
+  );
+  mut(found) := ArrayList(FunctionFlow).new();
+  (mut(i) : usize) = usize(0);
+  while(i < from.len(), i = (i + usize(1)), {
+    if(_holds_function(&from(i), u32(0)) != _holds_function(&into(i), u32(0)), {
+      return(.Ok(false));
+    });
+    try(_compare(w, body, &from(i), &into(i), true, depth + u32(1), StmtId(0), &mut found));
+  });
+  .Ok(found.is_empty())
+});
+/// Whether the function type `given` may be called as `asked` says.
+_fits :: (fn(w : &mut TypeWalk, body : &Body, given : &TypeValue, asked : &TypeValue, depth : u32, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  loose := _loose_names(body, given);
+  plain := try(function_fits(w, given, asked));
+  if(loose.is_empty(), {
+    return(.Ok(plain));
+  });
+  if(_same_function(body, given, asked) && (plain || try(_same_in_slots(w, body, given, asked, depth))), {
+    return(.Ok(true));
+  });
+  function_fits_with(w, given, asked, &loose)
+});
+/// Statement `stmt` moves a value of type `given` to a place of type `asked`. `both`: the
+/// place may be written through what is stored, so the two types have to fit each other
+/// both ways.
+_compare :: (fn(w : &mut TypeWalk, body : &Body, given : &TypeValue, asked : &TypeValue, both : bool, depth : u32, stmt : StmtId, found : &mut ArrayList(FunctionFlow), ensures(found.len() >= old(found.len()))) -> Result(unit, ShapeError))({
+  if(depth > _MAX_DEPTH, {
+    return(.Ok(()));
+  });
+  a := step_base(given);
+  b := step_base(asked);
+  next := (depth + u32(1));
+  (from, into, ways) := match(
+    (Rc.clone(a), Rc.clone(b)),
+    (Rc(.Reference(x, _, _)), Rc(.Reference(y, is_mut, _))) => return(recur(w, body, &x, &y, both || is_mut || type_holds_unsafe_cell(&y, false), next, stmt, found)),
+    (Rc(.SliceT(x)), Rc(.SliceT(y))) => return(recur(w, body, &x, &y, both, next, stmt, found)),
+    (Rc(.Array({ element : x })), Rc(.SliceT(y))) => return(recur(w, body, &x, &y, both, next, stmt, found)),
+    (Rc(.Array({ element : x })), Rc(.Array({ element : y }))) => return(recur(w, body, &x, &y, both, next, stmt, found)),
+    (Rc(.Tuple({ field_types : x })), Rc(.Tuple({ field_types : y }))) => (Rc.clone(x), Rc.clone(y), both),
+    (Rc(.Struct({ type_arguments : x })), Rc(.Struct({ type_arguments : y }))) => (Rc.clone(x), Rc.clone(y), both || type_holds_unsafe_cell(&b, false)),
+    (Rc(.EnumT({ type_arguments : x })), Rc(.EnumT({ type_arguments : y }))) => (Rc.clone(x), Rc.clone(y), both || type_holds_unsafe_cell(&b, false)),
+    _ => {
+      (f, g) := match((function_of(&a), function_of(&b)), (.Some(x), .Some(y)) => (x, y), _ => return(.Ok(())));
+      if(!type_has_no_open_some(&f) || !type_has_no_open_some(&g), {
+        return(.Ok(()));
+      });
+      if(!try(_fits(w, body, &f, &g, depth)) || (both && !try(_fits(w, body, &g, &f, depth))), {
+        found.push(FunctionFlow(stmt : stmt, given : Rc.clone(f), asked : Rc.clone(g)));
+      });
+      return(.Ok(()));
+    }
+  );
+  (mut(i) : usize) = usize(0);
+  while((from.len() == into.len()) && (i < from.len()), i = (i + usize(1)), {
+    (x, y) := (Rc.clone(&from.*.items(i)), Rc.clone(&into.*.items(i)));
+    try(recur(w, body, &x, &y, ways, next, stmt, found));
+  });
+  .Ok(())
+});
+/// The type of part `i` of an aggregate; `.None` where a value of another type says it: a
+/// capture has the type of what is captured, and a future holds the function it was made of.
+_part_type :: (fn(w : &mut TypeWalk, kind : AggregateKind, ty : &TypeValue, i : usize, ensures(match(&r, .Ok(t) => ((kind != AggregateKind.Captures) || t.is_none()), .Err(_) => true))) -> (r : Result(Option(TypeValue), ShapeError)))({
+  step := match(
+    kind,
+    .Struct => TypeStep.Field(at : i),
+    .Tuple => TypeStep.Field(at : i),
+    .Union(f) => TypeStep.Field(at : usize(f)),
+    .Variant(v) => TypeStep.Payload(variant : usize(v), at : i),
+    .Array => TypeStep.Element,
+    .ArrayFill => TypeStep.Element,
+    .Captures => return(.Ok(.None)),
+    .FutureOf => return(.Ok(.None))
+  );
+  found := try(part(w, &type_view(ty), &step));
+  .Ok(.Some(Rc.clone(found.ty)))
+});
+/// The type of `operand` when it holds a function.
+_function_moved :: (fn(body : &Body, operand : Operand, ensures(match(&given, .Some(t) => _holds_function(t, u32(0)), .None => true))) -> (given : Option(TypeValue)))(
+  match(operand_type(body, operand), .Ok(t) => if(_holds_function(&t, u32(0)), .Some(t), .None), .Err(_) => .None)
+);
+/// A value of type `given` goes to a place of type `asked`.
+_goes_to :: (fn(w : &mut TypeWalk, body : &Body, given : &Option(TypeValue), asked : &Option(TypeValue), stmt : StmtId, found : &mut ArrayList(FunctionFlow), ensures(found.len() >= old(found.len()))) -> Result(unit, ShapeError))({
+  from := match(given, .Some(t) => Rc.clone(t), .None => return(.Ok(())));
+  into := match(asked, .Some(t) => Rc.clone(t), .None => return(.Ok(())));
+  if(_holds_function(&from, u32(0)), _compare(w, body, &from, &into, false, u32(0), stmt, found), .Ok(()))
+});
+_statement :: (fn(w : &mut TypeWalk, body : &Body, stmt : StmtId, found : &mut ArrayList(FunctionFlow), requires(usize(stmt) < body.stmts.len()), ensures(found.len() >= old(found.len()))) -> Result(unit, ShapeError))({
+  dest := match(&body.stmts(usize(stmt)), .Assign(d, _) => d.*, _ => return(.Ok(())));
+  into := match(dest, .Some(p) => match(place_type(body, p), .Ok(t) => Option(TypeValue).Some(t), .Err(_) => .None), .None => .None);
+  match(
+    &body.stmts(usize(stmt)),
+    .Assign(_, rv) => match(
+      rv,
+      .Use(operand) => _goes_to(w, body, &_function_moved(body, operand.*), &into, stmt, found),
+      .Cast(kind, operand, asked) => match(
+        _function_moved(body, operand.*),
+        .Some(given) => if((kind.* == CastKind.Unsize) || (kind.* == CastKind.DynUpcast), _compare(w, body, &given, asked, false, u32(0), stmt, found), .Ok(())),
+        .None => .Ok(())
+      ),
+      .Aggregate(kind, ty, operands) => {
+        (mut(i) : u32) = u32(0);
+        while(i < operands.*.count, i = (i + u32(1)), {
+          match(
+            _function_moved(body, body.operands(usize(operands.*.first + i))),
+            .Some(given) => match(try(_part_type(w, kind.*, ty, usize(i))), .Some(asked) => try(_compare(w, body, &given, &asked, false, u32(0), stmt, found)), .None => ()),
+            .None => ()
+          );
+        });
+        .Ok(())
+      },
+      .Call(callee, args) => {
+        sig := match(callee_sig(body, callee), .Ok(found_sig) => found_sig, .Err(_) => return(.Ok(())));
+        params := sig_params(&sig);
+        (mut(i) : usize) = usize(0);
+        while((i < params.len()) && (i < usize(args.*.count)), i = (i + usize(1)), {
+          match(_function_moved(body, body.operands(usize(args.*.first) + i)), .Some(given) => try(_compare(w, body, &given, &params(i), false, u32(0), stmt, found)), .None => ());
+        });
+        _goes_to(w, body, &sig_result(&sig), &into, stmt, found)
+      },
+      _ => .Ok(())
+    ),
+    _ => .Ok(())
+  )
+});
+/// The known value `row` of the body has the function of row `func` in it.
+_has_row :: (fn(body : &Body, row : DataId, func : DataId, depth : u32, ensures(!has || (depth <= _MAX_DEPTH))) -> (has : bool))({
+  if((depth > _MAX_DEPTH) || (row == func), {
+    return(depth <= _MAX_DEPTH);
+  });
+  match(
+    &body.data(usize(row)).kind,
+    .Parts(_, parts) => {
+      (mut(i) : u32) = u32(0);
+      while(i < parts.*.count, i = (i + u32(1)), {
+        if(recur(body, body.data_items(usize(parts.*.first + i)), func, depth + u32(1)), {
+          return(true);
+        });
+      });
+      false
+    },
+    .Address(s, _) => match(body.statics(usize(s.*)).value, .Some(of_) => recur(body, of_, func, depth + u32(1)), .None => false),
+    _ => false
+  )
+});
+/// The first statement that reads a constant or a static with the function of row `func` in it.
+_reader_of :: (fn(body : &Body, func : DataId, ensures(match(stmt, .Some(s) => (usize(s) < body.stmts.len()), .None => true))) -> (stmt : Option(StmtId)))({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    operands := _moved(body, u32(s));
+    for(&operands, operand => {
+      value := match(operand.*, .Const(c) => body.consts(usize(c)).value, .Static(x) => body.statics(usize(x)).value, _ => Option(DataId).None);
+      if(match(value, .Some(row) => _has_row(body, row, func, u32(0)), .None => false), {
+        return(.Some(u32(s)));
+      });
+    });
+  });
+  .None
+});
+/// The functions in the constants of `body`: a row of a known value has the type of its
+/// place (`Data.ty`), and the function its own.
+_in_constants :: (fn(w : &mut TypeWalk, body : &Body, found : &mut ArrayList(FunctionFlow), ensures(found.len() >= old(found.len()))) -> Result(unit, ShapeError))({
+  (mut(d) : usize) = usize(0);
+  while(d < body.data.len(), d = (d + usize(1)), {
+    match(
+      &body.data(d).kind,
+      .Func(f) => match(_reader_of(body, u32(d)), .Some(stmt) => try(_compare(w, body, &body.fns(usize(f.*)).sig, &body.data(d).ty, false, u32(0), stmt, found)), .None => ()),
+      _ => ()
+    );
+  });
+  .Ok(())
+});
+/// The operands that statement `stmt` moves to a place, or gives to a call.
+_moved :: (fn(body : &Body, stmt : StmtId, requires(usize(stmt) < body.stmts.len()), ensures(match(&body.stmts(usize(stmt)), .Assign(..) => true, _ => operands.is_empty()))) -> (operands : ArrayList(Operand)))({
+  mut(operands) := ArrayList(Operand).new();
+  list := match(
+    &body.stmts(usize(stmt)),
+    .Assign(_, rv) => match(
+      rv,
+      .Use(operand) => {
+        operands.push(operand.*);
+        return(operands);
+      },
+      .Cast(_, operand, _) => {
+        operands.push(operand.*);
+        return(operands);
+      },
+      .Aggregate(_, _, all) => all.*,
+      .Call(_, all) => all.*,
+      _ => return(operands)
+    ),
+    _ => return(operands)
+  );
+  (mut(i) : u32) = u32(0);
+  while(i < list.count, i = (i + u32(1)), operands.push(body.operands(usize(list.first + i))));
+  operands
+});
+/// Every place of `body` where a function goes to a place of a type that it does not fit, in
+/// the order of its statements, and then those in its constants.
+function_flows :: (fn(w : &mut TypeWalk, body : &Body, ensures(match(&r, .Ok(found) => (found.is_empty() || !body.stmts.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(FunctionFlow), ShapeError)))({
+  mut(found) := ArrayList(FunctionFlow).new();
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), try(_statement(w, body, u32(s), &mut found)));
+  try(_in_constants(w, body, &mut found));
+  .Ok(found)
+});
+/// Whether `body` has a function in a constant, or a statement that moves a value that holds one.
+moves_a_function :: (fn(body : &Body, ensures(!moves || !body.stmts.is_empty() || !body.data.is_empty())) -> (moves : bool))({
+  for(
+    &body.data,
+    d => if(match(&d.*.kind, .Func(_) => true, _ => false), {
+      return(true);
+    })
+  );
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    operands := _moved(body, u32(s));
+    for(
+      &operands,
+      operand => if(_function_moved(body, operand.*).is_some(), {
+        return(true);
+      })
+    );
+  });
+  false
+});
+export(FunctionFlow, function_flows, moves_a_function);
