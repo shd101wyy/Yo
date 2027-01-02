@@ -696,7 +696,7 @@ _note_use :: (fn(d : &mut _Draft, body : &Body, holder : &_Holder, s : StmtId, l
 _is_guard_lend :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!is || (body.locals(usize(l)).kind == LocalKind.Hidden))) -> (is : bool))(
   (body.locals(usize(l)).kind == LocalKind.Hidden) && match(
     _maker(body, l),
-    .Some(s) => match(body.provenance.get(usize(s)), .Some(p) => match(p.reason, .Some(r) => (r == Reason.GuardLend), .None => false), .None => false),
+    .Some(s) => match(body.provenance.get(usize(s)), .Some(p) => match(p.reason, .Some(r) => ((r == Reason.GuardLend) || (r == Reason.GuardPath)), .None => false), .None => false),
     .None => false
   )
 );
@@ -1025,10 +1025,10 @@ _conflict :: (
     }
   );
   if(_is_guard_lend(body, holder.local), {
-    why := if(
-      l.is_mut,
-      `the \`match\` looks through a \`&mut\` of ${held} to the end of each guard, and nothing else reaches ${held} while a \`&mut\` of it is in use`,
-      `the \`match\` lends ${held} to the end of each guard, because the arms after this one rely on what the patterns before it found, so a guard may read ${held} and not write it, move it or lend it with \`&mut\``
+    why := cond(
+      l.is_mut => `the \`match\` looks through a \`&mut\` of ${held} to the end of each guard, and nothing else reaches ${held} while a \`&mut\` of it is in use`,
+      l.shallow => `the \`match\` finds its value by way of ${held}, and the arms after this one look it up again and rely on what the patterns before it found, so a guard may read ${held} and not write it, move it or lend it with \`&mut\``,
+      true => `the \`match\` lends ${held} to the end of each guard, because the arms after this one rely on what the patterns before it found, so a guard may read ${held} and not write it, move it or lend it with \`&mut\``
     );
     mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} in the guard of a \`match\`: ${why}${handle_note}${taker}.`);
     d.note(&_at(body, l.stmt), if(l.is_mut, `${held} is borrowed with \`&mut\` here:`, `${held} is lent to the guards here:`));
