@@ -132,14 +132,18 @@ impl(
     )
   }),
   /// The entry among `positions` whose key is `key`, compared in place.
+  ///
+  /// A position is a hint, not a promise: `Hash` and `Eq` are the key
+  /// type's own code, and a key whose hash changes while it is in the map
+  /// leaves its old position behind when it is removed. So each position is
+  /// checked against the length before the entry is read.
   _find_among : (fn(self : &Self, positions : &ArrayList(usize), key : &K) -> Option(usize))({
     (mut(found) : Option(usize)) = Option(usize).None;
     mut(i) := usize(0);
     while((i < positions.len()) && found.is_none(), i = (i + usize(1)), {
       pos := positions(i);
-      ep := unsafe(self._entries_ptr().add(pos));
       cond(
-        (unsafe(ep.*.0) == key.*) => {
+        ((pos < self._entries.len()) && (self._entries(pos).0 == key.*)) => {
           found = Option(usize).Some(pos);
         },
         true => ()

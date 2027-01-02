@@ -31,7 +31,7 @@ std 在清单之外新增的操作，都要接收一个 `Io`、一个 `Allocator
 | 从线程的随机数生成器取随机数 | `rand_u32`、`rand_u64`、`rand_f64`、`rand_bool`、`rand_below`、`rand_range`、`rand_range_inclusive`（`std/rand`） | 由操作系统播种的线程局部状态。需要可复现的运行时，带种子的 `Rng` 是一个值，像其他值一样传递 |
 | 记录日志，设置日志的级别、输出和接收端 | `std/log`：`trace` 到 `error` 及其 `_target`、`_lazy` 形式，`set_level`、`get_level`、`set_output`、`set_timestamps`、`set_sink`、`clear_sink`、`init_from_env` | 进程级的唯一日志器，由 `main` 配置一次 |
 | 查询和设置终端 | `std/term`：`is_terminal`、`size`、`term_size`、`supports_color`、`enter_raw_mode`、`restore_mode` | 对标准描述符的一次控制调用 |
-| 安装信号处理器 | `on_signal`、`off_signal`（`std/signal`） | 进程级的信号处置，由一次调用设置 |
+| 安装信号处理器 | `on_signal`、`off_signal`（`std/signal`） | 进程级的信号处置，由一次调用设置。处理器会在任意位置打断程序：它只可以设置一个由程序读取的原子标志，不可以分配内存、加锁或打印 |
 | 读取关于进程或机器的事实 | `id`、`platform`、`arch`（`std/process`）；`available_parallelism`、`thread_id`、`cpu_id`（`std/thread`） | 只读 |
 | 结束进程 | `exit`（`std/process`）；`panic` 和失败的 `assert`（`std/assert`） | 这是结束，不是结果：之后的代码都不会运行 |
 | 启动线程 | `Thread(T).spawn`、`ThreadPool.new`、`spawn`、`spawn_on`（`std/thread`） | 线程体会拿到新线程自己的事件循环的 `Io`，所以一个不持有 `Io` 的函数可以在另一个线程上做 I/O，但它永远碰不到调用者的事件循环。用线程做 CPU 计算的程序没有 `Io` 可以交给它们 |

@@ -1,0 +1,29 @@
+// expect: accept
+// issues/fixed/2027-01-02-a-mut-borrow-of-a-read-only-place-in-a-form-no-rule-asks.md
+// The payload of an `Rc` or an `Arc` is read-only, and the two ways std gives to write
+// one take its address in an `unsafe(...)`: the sole handle writes in place, and a
+// shared one gets a cell of its own first.
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  mut(a) := Rc.new(i32(1));
+  b := Rc.clone(a);
+  Rc.make_mut(&mut a).* = i32(2);
+  match(
+    Rc.get_mut(&mut a),
+    .Some(v) => {
+      v.* = (v.* + i32(1));
+    },
+    .None => ()
+  );
+  mut(c) := Arc.new(i32(4));
+  Arc.make_mut(&mut c).* = i32(5);
+  match(
+    Arc.get_mut(&mut c),
+    .Some(v) => {
+      v.* = (v.* + i32(1));
+    },
+    .None => ()
+  );
+  println(`${a.*} ${b.*} ${c.*}`);
+});
+export(main);

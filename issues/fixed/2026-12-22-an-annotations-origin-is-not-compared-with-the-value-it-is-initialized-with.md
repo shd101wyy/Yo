@@ -37,6 +37,6 @@ The initialization compares the two types with origins ignored, as every assigna
 
 ## Fix
 
-The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker, which accepted it, is deleted in v0.2.100.
+The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker accepts it, and a program must pass both.
 
 Test: `tests/origins/unsound/an-annotation-over-another-place.yo` (E0923).

@@ -210,7 +210,7 @@ compare-exchange 循环。该循环是无锁的，产生相同的返回值和相
 
 ## Mutex(T) — 闭包作用域锁定
 
-`std/sync` 中的每把锁都记录持有者，因此误用在每个平台上都是带有 API 名称的 **panic**，而不是操作系统原语的未定义行为：持有线程再次加锁、其他线程解锁、未持有 `m` 时调用 `Condvar.wait_with(m)`、以及 `Once` 初始化器重入自己的 `Once`，都会触发陷阱。`try_with_lock` 对持有者在 Windows 上也返回 `.None`（底层 `CRITICAL_SECTION` 本会递归进入）。
+`std/sync` 中的每把锁都记录持有者，因此误用在每个平台上都是带有 API 名称的 **panic**，而不是操作系统原语的未定义行为：持有线程再次加锁、其他线程解锁、未持有 `m` 时调用 `Condvar.wait_with(m, v)`、以及 `Once` 初始化器重入自己的 `Once`，都会触发陷阱。`try_with_lock` 对持有者在 Windows 上也返回 `.None`（底层 `CRITICAL_SECTION` 本会递归进入）。
 
 `Mutex(T)` 将受保护的数据包装在锁内部。通过闭包进行访问：
 
@@ -256,6 +256,22 @@ t.join();
 解锁是自动的——私有解锁器对象在闭包返回时释放锁，保证结构化解锁配对。
 
 **可重入锁定会 panic。** 同一线程在同一个互斥锁的 `with_lock` 内部再次调用 `with_lock`，会在所有平台上以 `Mutex: locked again by the thread that already holds it` panic，而 Rust 的 `std::sync::Mutex` 可能死锁或 panic。Yo 不提供可重入互斥锁。
+
+**等待 `Condvar`** 会在线程停放期间释放互斥锁，所以等待要接收函数体借到的那个值：`cv.wait_with(m, v)`，带期限时用 `cv.wait_timeout_with(m, v, timeout)`。在此期间，其他线程可能修改或替换该值。因此，在等待之前取得、在等待之后使用的指向它内部的引用是 E0911；等待返回后，`v` 本身可以继续使用。如果 `v` 不是 `m` 的值，则会 panic。
+
+```yo
+{ Mutex } :: import("std/sync/mutex");
+{ Condvar } :: import("std/sync/condvar");
+
+wait_until_ready :: (fn(m : &Mutex(bool), cv : &Condvar) -> unit)(
+  m.with_lock({ &m, &cv }(ready) => {
+    // 唤醒可能是虚假的：再次检查条件。
+    while(!ready.*, {
+      cv.wait_with(m, ready);
+    });
+  })
+);
+```
 
 在单个线程上，对应的闭包作用域类型是 `RefCell(T)`（`std/sync/refcell`）：`with` 和 `with_mut` 在运行时检查独占性，冲突时 panic 而不是阻塞。`RefCell` 在 `T` 是 `Send` 时是 `Send`，但永远不是 `Sync`，因此 `Arc(RefCell(T))` 会被拒绝：跨线程请使用 `Arc(Mutex(T))`。
 
@@ -375,7 +391,7 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 | 层次                         | 信任内容                       | 强制执行                            |
 | ---------------------------- | ------------------------------ | ----------------------------------- |
 | **用户代码**（不写 `unsafe(...)`） | 无                             | 所有跨线程共享通过 `std/sync/` 原语；手动 Send 与 Sync 实现被拒绝；原子对象写入被拒绝（字段与索引赋值、`&mut` 参数、`&mut self` 接收者）；跨线程的函数值按其捕获与其代码触及的东西判断，裸 `fn` 字段或载荷不是 Send |
-| **`std/` 函数体** | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，html 表在锁下）；`Drop` impl 只释放存储并 drop 元素 | 检查仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
+| **`std/` 函数体** | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，`std/env` 读写的环境变量和 html 表各在一把锁下）；`Drop` impl 只释放存储并 drop 元素 | 检查仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
 | **`std/sync/`** | 原语正确实现合约               | 手动 Send 与 Sync 需要 `// SAFETY:` 注释；每个 `std/sync` 类型（私有 `Box` 中的操作系统原语、C11 原子量或裸指针）以此选择加入；其他原子对象必须拥有 `Sync` 字段 |
 | **代码生成运行时**           | 原子 RC 操作使用正确的内存顺序 | 递增使用 C11 `atomic_fetch_add_explicit(..., relaxed)`，递减使用 `atomic_fetch_sub_explicit(..., acq_rel)`。 |
 | **`extern("c", ...)`**       | C 函数可重入安全               | 不在范围内 —— 与内存安全检查相同的审计边界。 |

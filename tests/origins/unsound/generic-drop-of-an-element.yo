@@ -1,0 +1,23 @@
+// expect: E0911
+// The write ends what `seen` borrows. The value is an element of a list, which its `Drop` drops.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Holder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  Holder(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      mut(text) := String.from("OUT: a text that is long enough to be on the heap");
+      seen := text.as_str();
+      text = String.from("x");
+      println(seen);
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(Holder(i32)).new();
+  xs.push(Holder(i32)(value : i32(1)));
+});
+export(main);

@@ -371,6 +371,32 @@ test("a coroutine's types (C2, C3)", {
     _c := coro((x : i64) => (x + i64(1)));
   }, "Cannot infer this coroutine's `Yield`");
 });
+// A `yield` whose resume type is a reference returns one, as a call does, so a bare one is
+// ambiguous where a type parameter is inferred from it.
+_same :: (fn(generic(T : Type), x : T) -> T)(x);
+test("a bare yield of a reference at an open type parameter is E0926", {
+  comptime_expect_error({
+    _c := coro((first : &String) => {
+      _k := _same(yield(first.len()));
+    });
+  }, "returns a reference (`&String`), and the type parameter it is passed for is inferred from it");
+  comptime_expect_error({
+    _c := coro((first : &String) => {
+      drop(yield(first.len()));
+    });
+  }, "returns a reference (`&String`)");
+  mut(c) := coro((first : &String) => {
+    r := yield(first.len());
+    bound := _same(r);
+    _n := yield(bound.len());
+    copied := _same(yield(usize(0)).clone());
+    copied.len()
+  });
+  assert(match(c.resume(&String.from("a")), .Yielded(n) => (n == usize(1)), .Complete(_) => false), "the first argument");
+  assert(match(c.resume(&String.from("ab")), .Yielded(n) => (n == usize(2)), .Complete(_) => false), "the reference, bound first");
+  assert(match(c.resume(&String.from("x")), .Yielded(n) => (n == usize(0)), .Complete(_) => false), "nothing read");
+  assert(match(c.resume(&String.from("abc")), .Yielded(_) => false, .Complete(n) => (n == usize(3))), "the owned copy");
+});
 test("a borrowed argument lives for one resume (C16, E0942)", {
   comptime_expect_error({
     _c := coro((first : &World) => {

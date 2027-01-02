@@ -34,14 +34,14 @@
 { t_refine_inner, some_t_bounds, TypeValue, TypeValueNode, no_types, no_levels, slot_pointee_at, fn_param_by_value_at, fn_param_mut_ref_flags, no_flags, shared_list, no_labels, t_slot_pointee, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_dyn, t_dyn_payload_wrapper } :: import("../../types/creators.yo");
 { is_dyn_type, is_some_type, is_function_type, is_reference_struct_type, is_boxed_type, is_shared_cell_type_name, cell_handle_view, is_atomic_counted_handle_type, is_pointer_type, can_optimize_as_nullable_pointer, is_unique_box_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ resolve_cell_chain, is_opaque_value_type, is_closure_capture_struct, type_contains_some_type_deep, get_all_some_types, type_is_move_only, move_only_reason, dyn_member_is_method, dyn_member_unsafe_reason, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, is_future_value_type, is_clone_trait_type, type_carries_origin, no_origin_position_error } :: import("../../types/utils.yo");
+{ resolve_cell_chain, capture_struct_signature, is_opaque_value_type, is_closure_capture_struct, type_contains_some_type_deep, get_all_some_types, type_is_move_only, move_only_reason, dyn_member_is_method, dyn_member_unsafe_reason, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, is_future_value_type, is_clone_trait_type, type_carries_origin, no_origin_position_error } :: import("../../types/utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ type_implements_trait_bool, extract_fn_trait_from_type, function_value_slot_mismatch } :: import("../trait-checking.yo");
+{ type_implements_trait_bool, extract_fn_trait_from_type, function_value_slot_mismatch, function_value_origin_mismatch } :: import("../trait-checking.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
-{ E_TYPE_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_DYN_UNCALLABLE, E_BORROW_ESCAPES, E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
+{ E_TYPE_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_DYN_UNCALLABLE, E_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
 { evaluate_comptime_fn_call } :: import("../calls/comptime-fn.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { attach_temp_variable_to_expr, transfer_value_into, reject_second_class_escape, judge_capture_fnmut_at_fn_slot } :: import("../utils.yo");
@@ -454,6 +454,24 @@ _require_dyn_traits_implemented :: (
         dfn_is_fn => match(function_value_slot_mismatch(dyn_type, &fv_payload, false), .Some(dfn_m) => Option(String).Some(dfn_m), .None => Option(String).Some(String.from(""))),
         true => function_value_slot_mismatch(dyn_type, &fv_payload, false)
       );
+      // Its origins too: a call through the `Dyn` passes what the `Dyn`'s signature says.
+      match(
+        function_value_origin_mismatch(dyn_type, &capture_struct_signature(&fv_payload).unwrap_or(Rc.clone(fv_payload))),
+        .Some(dfn_o) => try(
+          raise_flow_violation(
+            with_code(
+              format_error_message_with_help(
+                token,
+                `This function cannot be behind a \`${type_to_string(dyn_type.clone())}\`: ${dfn_o}`,
+                Option(String).Some(String.from("write the origins of the `Dyn`'s signature as the function has them"))
+              ),
+              E_ORIGIN_MISMATCH
+            ),
+            ctx
+          )
+        ),
+        .None => ()
+      );
       match(
         dfn_note,
         .Some(dfn_n) => try(
@@ -835,7 +853,7 @@ _monomorphize_default_fv :: (
 /// generic registry) says the impl exists; the vtable then named a wrapper that
 /// was never emitted
 /// (issues/fixed/dyn-cannot-resolve-a-trait-method-that-comes-from-a-generic-impl.md).
-/// A candidate from the Dyn's own trait is preferred.
+/// A candidate from the Dyn's own trait is preferred. `.None` when no impl has the method.
 _generic_impl_method_for_dyn :: (
   fn(receiver_type : &TypeValue, fname : &String, trait_id : &String, caller_env : &Environment, ctx : &mut EvalContext) -> Result(Option(EvalValue), AnyError)
 )({
@@ -931,7 +949,9 @@ _generic_impl_method_for_dyn :: (
         res := try(try_to_call_function_with_arguments(Option(EvalValue).Some(Rc.clone(fv)), &pc.method_type, &call_expr, &callee_atom, &call_args, caller_env, ctx, true, false, true));
         ctx.expected_type = saved_expected.clone();
         caller_env.pop_frame();
-        .Ok(res.specialized_function_value.clone())
+        // Origins make no instance: an impl that is generic in origins alone is
+        // called as it stands, by its own function.
+        .Ok(.Some(res.specialized_function_value.clone().unwrap_or(Rc.clone(fv))))
       }, .Ok(Option(EvalValue).None)),
       .None => .Ok(Option(EvalValue).None)
     ),

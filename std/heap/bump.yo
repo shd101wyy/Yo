@@ -44,8 +44,9 @@
 //!   `Box.new` does. `reset` keeps one chunk as large as all of them
 //!   together (Zig's `retain_capacity`), so a loop of rounds of one size
 //!   settles on one chunk.
-//! - **One thread.** The arena is not `Sync` and its handles are not `Send`:
-//!   a per-thread arena is one arena per thread.
+//! - **One thread.** The arena is neither `Send` nor `Sync`, and its handles
+//!   are not `Send`: a value in it may be an `Rc`, which belongs to its thread.
+//!   Each thread makes its own arena.
 { panic } :: import("../assert");
 { SIZE_MAX } :: import("../libc/stdint");
 registry :: import("./registry");
@@ -166,6 +167,10 @@ _run_droppers :: (fn(s : *_State) -> unit)({
 _DropFn :: struct(f : (fn(q : *void) -> unit));
 /// The origin arena. See the module notes.
 Arena :: struct(_backing : Allocator, _s : UnsafeCell(_State));
+// `alloc_dropping` takes a value of ANY type and the arena's type does not
+// name it: an arena that holds an `Rc` would drop it on the thread that owns
+// the arena, and change the count of a handle another thread still uses.
+impl(Arena, !Send());
 impl(
   Arena,
   /// An empty arena that takes its chunks from `backing`. It asks for no

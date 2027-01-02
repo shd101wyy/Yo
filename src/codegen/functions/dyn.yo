@@ -15,18 +15,18 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, shared_list, no_types, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots } :: import("../../types/definitions.yo");
 { Emitter } :: import("../../emitter.yo");
-{ should_skip_function_codegen, generate_function_prototype } :: import("./declarations.yo");
+{ should_skip_function_codegen, generate_function_value_prototype } :: import("./declarations.yo");
 { EvalValue, is_func_val } :: import("../../value.yo");
 { get_func_type, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { is_boxed_type, is_fn_trait_type, is_void_type, is_pointer_type, is_some_type, is_atomic_reference_struct_type, is_atomic_reference_enum_type, is_reference_struct_type, cell_handle_view, is_atomic_counted_handle_type, is_cell_primitive_type } :: import("../../types/guards.yo");
 { FunctionGenerationContext } :: import("./context.yo");
-{ DynImplEntry, type_key, get_type_string, get_storage_type_string, dyn_slot_param_abi_string, dyn_method_slot_param_abi_string, dyn_slot_result_abi_string, dyn_concrete_func_type, dyn_concrete_c_name, dyn_impl_key_suffix, sanitize_for_c_identifier, ImplClosureCallInfo, CodegenFunctionEntry } :: import("../utils/index.yo");
+{ DynImplEntry, type_key, get_type_string, get_storage_type_string, fn_param_abi_string, dyn_call_slot_param_abi_string, dyn_method_slot_param_abi_string, dyn_slot_result_abi_string, dyn_concrete_func_type, dyn_concrete_c_name, dyn_impl_key_suffix, sanitize_for_c_identifier, ImplClosureCallInfo, CodegenFunctionEntry } :: import("../utils/index.yo");
 { emit_dyn_box_declaration } :: import("../types/generation.yo");
 { generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { dyn_impl_clone_fid, clone_fn_takes_self_by_ptr } :: import("../exprs/downcast.yo");
-{ type_contains_rc_cell_or_move_only, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member, fn_abi_param_is_ptr, dyn_method_slot_is_ptr, dyn_type_lists_clone } :: import("../../types/utils.yo");
+{ type_contains_rc_cell_or_move_only, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member, fn_abi_param_is_ptr, fn_value_param_is_ptr, dyn_method_slot_is_ptr, dyn_type_lists_clone } :: import("../../types/utils.yo");
 /// func_id of a FuncVal EvalValue (same as collection.yo's _func_val_id).
 _func_val_id :: (fn(v : &EvalValue) -> FuncId)(
   match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(), _ => FuncId.empty())
@@ -404,24 +404,26 @@ _boxed_c_name :: (fn(data_type_in : &TypeValue, context : &FunctionGenerationCon
     )
   )
 });
-/// What a wrapper writes before each argument after the receiver to pass the
-/// slot's C value to the method `impl_ft`. The slot takes a `&T` by pointer
-/// (`dyn_method_slot_is_ptr`), and a method declared `&T` that takes the value
-/// is passed `*argN`. A method parameter that is no borrow takes the slot's
-/// value as it is: `v : T` at `T := &U` is the reference itself, a `U*` or the
-/// fat pair of `&str` and `&[E]`, and dereferencing it read the referent's bytes
-/// as a pointer
+/// What a wrapper writes before each argument from parameter `from` on to pass
+/// the slot's C value to `impl_ft`: a method (`from` is 1, after the receiver),
+/// or a closure's function (`from` is 0). The slot takes a `&T` by pointer
+/// (`dyn_method_slot_is_ptr`, `fn_value_param_is_ptr`), and one declared `&T`
+/// that takes the value is passed `*argN`. A parameter that is no borrow takes
+/// the slot's value as it is: `v : T` at `T := &U` is the reference itself, a
+/// `U*` or the fat pair of `&str` and `&[E]`, and dereferencing it read the
+/// referent's bytes as a pointer
 /// (issues/fixed/2026-12-30-a-dyn-over-a-generic-impl-dereferences-a-reference-that-came-through-the-type-variable.md).
 /// The other direction is a `&unit` alone, whose slot takes a byte.
-_wrapper_arg_prefixes :: (fn(impl_ft : &TypeValue, slot_ft : &TypeValue, n : usize, context : &mut FunctionGenerationContext, ensures(r.len() <= n)) -> (r : ArrayList(String)))({
+_wrapper_arg_prefixes :: (fn(impl_ft : &TypeValue, slot_ft : &TypeValue, from : usize, n : usize, context : &mut FunctionGenerationContext, ensures(r.len() <= n)) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
   impl_flags := fn_abi_param_is_ptr(impl_ft);
-  slot_flags := dyn_method_slot_is_ptr(slot_ft);
+  is_method := (from > usize(0));
+  slot_flags := if(is_method, dyn_method_slot_is_ptr(slot_ft), fn_value_param_is_ptr(slot_ft));
   slots := fn_param_slots(slot_ft);
   impl_slots := fn_param_slots(impl_ft);
-  for(usize(1) .. n, j => {
-    impl_pt := dyn_slot_param_abi_string(impl_ft, j, &mut context.base);
-    slot_pt := if(j < slots.len(), dyn_method_slot_param_abi_string(slot_ft, j, &mut context.base), String.new());
+  for(from .. n, j => {
+    impl_pt := fn_param_abi_string(impl_ft, j, &mut context.base);
+    slot_pt := if(j < slots.len(), _slot_param_abi(slot_ft, j, is_method, context), String.new());
     impl_ptr := match(impl_flags.get(j).copied(), .Some(b) => b, .None => false);
     slot_ptr := match(slot_flags.get(j).copied(), .Some(b) => b, .None => false);
     impl_borrows := match(impl_slots.get(j), .Some(s) => t_slot_is_borrow(&s), .None => false);
@@ -433,21 +435,27 @@ _wrapper_arg_prefixes :: (fn(impl_ft : &TypeValue, slot_ft : &TypeValue, n : usi
           if(value_pt == impl_pt, String.from("*"), `*(${impl_pt}*)`)
         },
         (!slot_ptr && impl_ptr) => String.from("&"),
+        // A closure's function and its trait name one type.
+        !is_method => String.new(),
         true => `(${impl_pt})`
       )
     );
   });
   out
 });
-/// A wrapper's parameter list by the slot's C ABI, `self_ptr` first: a method's
-/// (`dyn_method_slot_param_abi_string`), or a closure trait's `call`
-/// (`dyn_slot_param_abi_string`).
+/// Parameter `i` of a wrapper by the slot's C ABI: a method's, or a closure
+/// trait's `call`.
+_slot_param_abi :: (fn(slot_ft : &TypeValue, i : usize, is_method : bool, context : &mut FunctionGenerationContext, ensures((i < fn_param_slots(slot_ft).len()) || (r == "void*"))) -> (r : String))(
+  if(is_method, dyn_method_slot_param_abi_string(slot_ft, i, &mut context.base), dyn_call_slot_param_abi_string(slot_ft, i, &mut context.base))
+);
+/// A wrapper's parameter list by the slot's C ABI, `self_ptr` first
+/// (`_slot_param_abi`).
 _wrapper_params_abi :: (fn(slot_ft : &TypeValue, n : usize, start : usize, is_method : bool, context : &mut FunctionGenerationContext) -> String)({
   mut(out) := String.from("void* self_ptr");
   (mut(j) : usize) = start;
   while(j < n, {
     out.push_str(", ");
-    out.push_str(if(is_method, dyn_method_slot_param_abi_string(slot_ft, j, &mut context.base), dyn_slot_param_abi_string(slot_ft, j, &mut context.base)).as_str());
+    out.push_str(_slot_param_abi(slot_ft, j, is_method, context).as_str());
     out.push_str(" arg");
     out.push_str(((j - start) + usize(1)).to_string().as_str());
     j = (j + usize(1));
@@ -616,6 +624,9 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                   );
                   cc_info := if(cc_struct_id.len() > usize(0), context.base.impl_closure_call_map.get(&cc_struct_id).cloned(), Option(ImplClosureCallInfo).None);
                   fn_payload := dyn_concrete_func_type(impl_entry.concrete_type.clone());
+                  // The closure's function takes each argument as its own type
+                  // says, which may be the value.
+                  cc_args := match(&cc_info, .Some(mp) => _wrapper_arg_prefixes(&get_func_type(&mp.closure_fid), &rt, usize(0), ncp, context), .None => ArrayList(String).new());
                   if(impl_entry.payload_convention && (cc_info.is_some() || fn_payload.is_some()), {
                     if(cc_info.is_some(), {
                       // A reference-kind Dyn over a closure (`dyn(&f)`): the data
@@ -636,7 +647,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       call_p.push_str("(self_ptr");
                       (cpi : usize) = usize(0);
                       while(cpi < ncp, {
-                        call_p.push_str(", arg");
+                        call_p.push_str(`, ${cc_args.get(cpi).cloned().unwrap_or(String.new())}arg`.as_str());
                         call_p.push_str((cpi + usize(1)).to_string().as_str());
                         cpi = (cpi + usize(1));
                       });
@@ -652,33 +663,22 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       // A payload-convention Dyn over a named function
                       // (`dyn(Box.new(f))`, `dyn(&f)` of a `fn(...)` value): the
                       // payload is the code pointer, read through the data word
-                      // and called through the function's own prototype, each
-                      // argument at the pointer level that prototype takes it
-                      // (as the legacy boxed arm below). A code pointer owns
-                      // nothing, so a call-once call drops nothing after it.
+                      // and called as any function value, which takes what the
+                      // slot takes. A code pointer owns nothing, so a call-once
+                      // call drops nothing after it.
                       pf_fn := match(fn_payload, .Some(pf) => Rc.clone(pf), .None => Rc.new(TypeValueNode.Unit));
-                      pf_ptr := fn_abi_param_is_ptr(&pf_fn);
                       pcall := String.from("  ");
                       if(!is_void, {
                         pcall.push_str("return ");
                       });
                       pcall.push_str("((");
-                      pcall.push_str(generate_function_prototype(&pf_fn, String.from("(*)"), &mut context.base, Option(String).None, false).as_str());
+                      pcall.push_str(generate_function_value_prototype(&pf_fn, &String.from("(*)"), &mut context.base, &Option(String).None).as_str());
                       pcall.push_str(")(*(void**)self_ptr))(");
                       (pfi : usize) = usize(0);
                       while(pfi < ncp, {
                         if(pfi > usize(0), {
                           pcall.push_str(", ");
                         });
-                        p_slot_is_ptr := match(fn_abi_param_is_ptr(&rt).get(pfi).copied(), .Some(b) => b, .None => false);
-                        p_fn_is_ptr := match(pf_ptr.get(pfi).copied(), .Some(b) => b, .None => false);
-                        pcall.push_str(
-                          cond(
-                            (p_slot_is_ptr && !p_fn_is_ptr) => String.from("*"),
-                            (!p_slot_is_ptr && p_fn_is_ptr) => String.from("&"),
-                            true => String.from("")
-                          ).as_str()
-                        );
                         pcall.push_str("arg");
                         pcall.push_str((pfi + usize(1)).to_string().as_str());
                         pfi = (pfi + usize(1));
@@ -700,7 +700,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                     call.push_str(field_name.as_str());
                     (cai : usize) = usize(0);
                     while(cai < ncp, {
-                      call.push_str(", arg");
+                      call.push_str(`, ${cc_args.get(cai).cloned().unwrap_or(String.new())}arg`.as_str());
                       call.push_str((cai + usize(1)).to_string().as_str());
                       cai = (cai + usize(1));
                     });
@@ -728,15 +728,10 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                     // Dyn'd `fn(...)` VALUE (a named function, or an
                     // `Impl(Fn(...))` parameter bound to one): the boxed
                     // payload is the code pointer itself (a function-typed
-                    // field is `void*`), with nothing captured. Call it
-                    // through its own prototype, as a call through a
-                    // `fn(...)` value is spelled (other-fn-call.yo), and hand
-                    // each argument over at the pointer level the prototype
-                    // takes it at (`fn_abi_param_is_ptr`: a `&mut T` and a
-                    // projection's `&T` are `T*`) where the slot's spelling
-                    // differs (issues/fixed/dyn-of-a-named-function-value-emits-invalid-c.md).
+                    // field is `void*`), with nothing captured. Call it as any
+                    // function value, which takes what the slot takes
+                    // (issues/fixed/dyn-of-a-named-function-value-emits-invalid-c.md).
                     pay_fn := match(fn_payload, .Some(pf) => Rc.clone(pf), .None => Rc.new(TypeValueNode.Unit));
-                    pay_ptr := fn_abi_param_is_ptr(&pay_fn);
                     boxed_cname := _boxed_c_name(data_type.clone(), context);
                     field_name := _box_field_name(data_type.clone());
                     context.base.emitter.emit_declaration_string_line(`  ${boxed_cname}* box = (${boxed_cname}*)self_ptr;`);
@@ -745,7 +740,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       call.push_str(if(is_call_once, `${return_str} __yo_once_r = `, String.from("return ")).as_str());
                     });
                     call.push_str("((");
-                    call.push_str(generate_function_prototype(&pay_fn, String.from("(*)"), &mut context.base, Option(String).None, false).as_str());
+                    call.push_str(generate_function_value_prototype(&pay_fn, &String.from("(*)"), &mut context.base, &Option(String).None).as_str());
                     call.push_str(")box->");
                     call.push_str(field_name.as_str());
                     call.push_str(")(");
@@ -754,15 +749,6 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       if(fai > usize(0), {
                         call.push_str(", ");
                       });
-                      slot_is_ptr := match(fn_abi_param_is_ptr(&rt).get(fai).copied(), .Some(b) => b, .None => false);
-                      fn_is_ptr := match(pay_ptr.get(fai).copied(), .Some(b) => b, .None => false);
-                      call.push_str(
-                        cond(
-                          (slot_is_ptr && !fn_is_ptr) => String.from("*"),
-                          (!slot_is_ptr && fn_is_ptr) => String.from("&"),
-                          true => String.from("")
-                        ).as_str()
-                      );
                       call.push_str("arg");
                       call.push_str((fai + usize(1)).to_string().as_str());
                       fai = (fai + usize(1));
@@ -911,7 +897,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                                   slot_fn_ty := match(&slot_ty, .Some(sft) => Rc.clone(sft), .None => impl_fn_ty.clone());
 
                                   params := _wrapper_params_abi(&slot_fn_ty, slot_params_tys.len(), usize(1), true, context);
-                                  arg_casts := _wrapper_arg_prefixes(&impl_fn_ty, &slot_fn_ty, param_types.len(), context);
+                                  arg_casts := _wrapper_arg_prefixes(&impl_fn_ty, &slot_fn_ty, usize(1), param_types.len(), context);
                                   ret_cast := if(slot_ret == return_str, String.new(), slot_ret.clone());
                                   // A projection's `self : &Self` is passed as a pointer too
                                   // (decision 34, `fn_abi_param_is_ptr`).

@@ -3,6 +3,7 @@
 { OrderedMap } :: import("std/collections/ordered-map");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
 test("OrderedMap empty new", {
   mut(m) := OrderedMap(String, i32).new();
   assert(m.len() == usize(0), "new map should be empty");
@@ -545,4 +546,32 @@ test("derive over a struct with an OrderedMap field", {
   b := _OmHolder(m : _om_of(i32(2), i32(1)), n : i32(1));
   assert(a == b, "derived Eq");
   assert(a.debug_string() == "_OmHolder({1: 10, 2: 20}, 1)", a.debug_string());
+});
+// A key's `hash` is the key type's own code, and may answer differently while
+// the key is in the map (here through a shared cell). What the map finds then
+// is unspecified, but it reads only entries it has.
+_ShiftyKey :: struct(name : String, salt : Rc(Cell(u64)));
+impl(_ShiftyKey, Eq(_ShiftyKey)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.name == rhs.name)));
+impl(
+  _ShiftyKey,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(
+      hasher.write_u64(self.salt.*.get())
+    )
+  )
+);
+test("a key whose hash changed leaves no position past the entries", {
+  mine := Rc.new(Cell(u64).new(u64(1)));
+  other := Rc.new(Cell(u64).new(u64(1)));
+  mut(m) := OrderedMap(_ShiftyKey, i32).new();
+  _ := m.insert(_ShiftyKey(name : String.from("a name that lives on the heap"), salt : Rc.clone(mine)), i32(1));
+  mine.*.set(u64(2));
+  probe := _ShiftyKey(name : String.from("a name that lives on the heap"), salt : other);
+  assert(m.remove(&probe).is_some(), "found under the hash it was stored with");
+  assert(m.is_empty(), "its entry is gone");
+  // The index still holds position 0 under the old hash.
+  assert(!m.contains_key(&probe), "no entry is read past the end");
+  assert(m.get(&probe).is_none() && m.index_of(&probe).is_none(), "nor by the other lookups");
+  _ := m.insert(probe, i32(2));
+  assert(m.len() == usize(1), "the map works on");
 });

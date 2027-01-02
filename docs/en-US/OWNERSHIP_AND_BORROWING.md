@@ -226,6 +226,9 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Loops.** The ways out of a loop (each `break`, and the condition turning
   false) must agree: a value moved on some of them and not on others is
   E0907. Record what the loop found and move the value once, after the loop.
+  A value moved before the loop that an iteration leaves with a new value is
+  E0907 too: the first iteration would find nothing to drop, and the next one
+  would.
 
 ### `Drop`
 
@@ -617,7 +620,9 @@ then. A few more rules decide liveness:
 
 Assigning through a `&T`, passing it to a `&mut T` parameter, calling a
 `self : &mut Self` method on it, or taking `&mut` of a place under it is
-E0908.
+E0908, whatever the callee does with the place: the signature says `&mut`. So a
+method that only reads takes `self : &Self`. A `&mut` reference behind a `&` (a
+`&mut T` field or element reached through it) is read-only too.
 
 ```yo ignore
 reset :: (fn(p : &Point) -> unit)({
@@ -746,9 +751,12 @@ A module-level binding declared without `mut` is immutable, so it may be lent
 to any call. A `mut(G)` binding is reachable by every function a callee
 calls, so lending it, or a place under it, to a call is E0916; copy it into a
 local, lend the local and write it back. A local reference to a `mut(G)` place
-may not be live across a call or an `await`. A reference through an `Rc` or an
-`Arc` may: it freezes the handle, and a payload that has two handles is written
-by neither.
+may not be live across a call or an `await`, and may not be handed to one
+either: as an argument or a receiver, in a struct or an `Option`, or in what a
+closure, a generator or a task captured (E0911). To share a module-level value,
+keep it in an `Rc` or an `Arc` and clone the handle into a local: a reference
+through the local handle may be live across a call and an `await`, since it
+freezes that handle, and a payload that has two handles is written by neither.
 
 A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
 is an object that lives for the whole program, so the reference can be returned
@@ -1144,6 +1152,8 @@ export(main);
   reference matched bare) binds as a `&` reference to its referent: writing
   through it, or storing it in a `&mut` slot, is E0908. A borrowing
   destructuring through a `&` source binds a `&mut` field the same way.
+- `.Some(mut(v))` under a borrowed scrutinee binds a copy of the part, so the
+  part must be `Copy`; any other is E0901. Write `.Some(v) => { mut(w) := v.clone(); … }`.
 
 ## Closures
 

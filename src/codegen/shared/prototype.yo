@@ -7,7 +7,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, slot_pointee_at, t_slot_is_borrow, fn_param_slots } :: import("../../types/definitions.yo");
 { is_function_type, is_dyn_type } :: import("../../types/guards.yo");
-{ fn_abi_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
+{ fn_abi_param_is_ptr, fn_value_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 /// What a C parameter carries.
 Carries :: enum(
   /// The value of the Yo parameter's own type; a reference is an address, or
@@ -45,6 +45,12 @@ _carries :: (fn(slot : &TypeValue, pointee : &TypeValue, is_ptr : bool, ensures(
 c_params :: (fn(sig : &TypeValue, takes_captures : bool, ensures(params.len() == (fn_param_slots(sig).len() + if(takes_captures, usize(1), usize(0))))) -> (params : ArrayList(CParam)))(
   _c_params_by(sig, takes_captures, &fn_abi_param_is_ptr(sig))
 );
+/// The C parameters of a call that knows its callee by the type `sig` alone: of
+/// a function value, or of the `call` slot of a `Dyn(Fn(...))`; `takes_captures`
+/// for the slot (`fn_value_param_is_ptr`).
+c_value_params :: (fn(sig : &TypeValue, takes_captures : bool, ensures(params.len() == (fn_param_slots(sig).len() + if(takes_captures, usize(1), usize(0))))) -> (params : ArrayList(CParam)))(
+  _c_params_by(sig, takes_captures, &fn_value_param_is_ptr(sig))
+);
 /// The C parameters of a `Dyn` vtable slot of the method type `sig`, the
 /// receiver's first (`dyn_method_slot_is_ptr`).
 c_slot_params :: (fn(sig : &TypeValue, ensures(params.len() == fn_param_slots(sig).len())) -> (params : ArrayList(CParam)))(
@@ -67,4 +73,4 @@ _c_params_by :: (fn(sig : &TypeValue, takes_captures : bool, flags : &ArrayList(
   });
   params
 });
-export(Carries, CParam, c_params, c_slot_params);
+export(Carries, CParam, c_params, c_value_params, c_slot_params);

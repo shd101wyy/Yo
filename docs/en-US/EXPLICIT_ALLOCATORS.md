@@ -893,6 +893,11 @@ recording the cell's size and alignment for its release, so its prefix is
 reads, writes and frees go inside `unsafe(...)`. Using an allocator, through an
 `alloc` argument, needs no wrap, and neither does `Allocator.from`.
 
+An allocator promises that every block it returns is valid memory of its own.
+The compiler does not check this. The `impl` of `AllocOps` or `GlobalAlloc` may
+be written inside `unsafe(...)`, `unsafe(impl(T, AllocOps(...)))`, which says so
+in the code; from v0.3.1 on the wrap is required.
+
 A counting allocator that forwards to the global allocator, over a local
 state:
 
@@ -1085,7 +1090,8 @@ export(main);
 - **Not an `Allocator`.** There is no `allocator()`: a `Box` or a container
   placed in an arena is `ArenaAllocator`'s job, whose misuse panics at run
   time.
-- **One thread.** The arena is not `Sync`; use one arena per thread.
+- **One thread.** The arena is neither `Send` nor `Sync`: a value in it may be
+  an `Rc`. Moving it to another thread is E0602; use one arena per thread.
 - **Known gap.** Binding `t := arena.alloc(v)` in a function that takes the
   arena as `&Arena` is E0951; use the result inline or allocate in the frame
   that owns the arena.

@@ -114,6 +114,19 @@ test("UdpSocket recv_from_bytes needs no raw pointers at all", {
   io.await(client.close(io)).expect("unexpected exception");
   io.await(server.close(io)).expect("unexpected exception");
 });
+test("an empty datagram is sent and received", {
+  server := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  client := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  none := ArrayList(u8).new();
+  sent := io.await(client.send_to(&none, server.local_addr(), io)).expect("unexpected exception");
+  got := io.await(server.recv_from_bytes(usize(16), io)).expect("unexpected exception");
+  assert((sent == usize(0)) && got.0.is_empty(), "no bytes went and none came");
+  io.await(client.connect(server.local_addr(), io)).expect("unexpected exception");
+  again := io.await(client.send(&none, io)).expect("unexpected exception");
+  assert(again == usize(0), "over a connected socket too");
+  io.await(client.close(io)).expect("unexpected exception");
+  io.await(server.close(io)).expect("unexpected exception");
+});
 test("UdpSocket recv_bytes over a connected socket", {
   server := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   server_addr := server.local_addr();

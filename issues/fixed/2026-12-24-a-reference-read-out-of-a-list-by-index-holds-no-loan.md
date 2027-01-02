@@ -2,7 +2,7 @@
 
 **Severity:** S1: safe code reads freed memory. `out = k(usize(0))` is accepted when `out` outlives what the element refers to. No origin is written and nothing else is needed: it is ordinary code.
 
-**Found:** 2026-12-24, by lane `named-origins`, while looking for programs that `issues/fixed/2026-12-24-a-spelled-origin-of-one-function-decides-the-type-of-another-functions-inferred-holder.md` lets through. v0.2.92 and develop 1bd49c6c1b accept it.
+**Found:** 2026-12-24, by lane `named-origins`, while looking for programs that `issues/2026-12-24-a-spelled-origin-of-one-function-decides-the-type-of-another-functions-inferred-holder.md` lets through. v0.2.92 and develop 1bd49c6c1b accept it.
 
 ## Reproducer
 
@@ -52,4 +52,4 @@ R-INDEX: an element read out of a collection holds what the collection holds (`_
 
 ## Tests
 
-`tests/origins/unsound/element-read-*.yo`: every way in, with an accepted twin (`-pos`) beside it. A closure that returns an element of a captured list is refused in both forms, which is `issues/fixed/2026-12-24-a-closure-cannot-return-an-element-of-a-captured-list-in-a-variant.md`.
+`tests/origins/unsound/element-read-*.yo`: every way in, with an accepted twin (`-pos`) beside it. A closure that returns an element of a captured list is refused in both forms, which is `issues/2026-12-24-a-closure-cannot-return-an-element-of-a-captured-list-in-a-variant.md`.
