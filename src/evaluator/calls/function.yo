@@ -78,7 +78,7 @@
 { type_key, no_value_bindings, stable_type_identity } :: import("../../types/type-key.yo");
 { note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
 { note_open_operand_operator, lookup_generic_trial_error, trial_body_site } :: import("../../expr-info.yo");
-{ trait_id_in_env, trait_args_named_in } :: import("../types/trait-in-env.yo");
+{ trait_id_in_env, trait_args_named_in, same_trait, is_other_instance } :: import("../types/trait-in-env.yo");
 { type_holds_closure_loans, reject_compile_time_exclusive_lend, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, origin_temporary_entry, call_params, method_call_receiver, _pos_place_path, attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, reject_scoped_handle_escape, reject_write_through_rc, raise_write_through_shared_reference, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 { method_call_fn_type, lb_loop_note_join_sink, float_digits_at_type } :: import("../utils.yo");
 
@@ -278,7 +278,8 @@ _traits_of_hits :: (fn(hits : &ArrayList(MethodEntry), ensures(tids.len() <= (hi
 /// type carry. Each evaluation of `Get(U)` mints a trait of its own, so the
 /// bound `Get(U)` of a call at `U := i32` and the type's `impl(C, Get(i32)(…))`
 /// have two ids. Where no entry has one of `tids`, the entries of an instance
-/// of the same constructor answer the bound.
+/// of the same constructor answer the bound, but not those of an instance that is another
+/// one for certain: `Get(bool)`'s is no answer to `Get(i32)`.
 _trait_ids_of_entries :: (
   fn(
     tids : &ArrayList(String),
@@ -290,7 +291,7 @@ _trait_ids_of_entries :: (
   (exact : bool) = false;
   (i : usize) = usize(0);
   while((i < entries.len()) && !exact, i = (i + usize(1)), {
-    exact = match(entries.get(i).cloned(), .Some(e) => ((e.source_trait_id.len() > usize(0)) && tids.contains(&e.source_trait_id)), .None => false);
+    exact = ((entries(i).source_trait_id.len() > usize(0)) && tids.contains(&entries(i).source_trait_id));
   });
   if(!exact, {
     (j : usize) = usize(0);
@@ -299,7 +300,7 @@ _trait_ids_of_entries :: (
         entries.get(j).cloned(),
         .Some(e) => match(
           lookup_trait_ctor_fid(&e.source_trait_id),
-          .Some(ctor) => if(tids.contains(&ctor), {
+          .Some(ctor) => if(tids.contains(&ctor) && !tids.iter().any({ e : &e }(t) => is_other_instance(t, &e.*.source_trait_id)), {
             out.push(e.source_trait_id.clone());
           }),
           .None => ()
@@ -806,7 +807,7 @@ _hits_of_bound_traits :: (
         (bound : bool) = false;
         (j : usize) = usize(0);
         while((j < bound_traits.len()) && !bound, {
-          bound = match(bound_traits.get(j).cloned(), .Some(t) => (t == h.source_trait_id), .None => false);
+          bound = same_trait(&bound_traits(j), &h.source_trait_id);
           j = (j + usize(1));
         });
         if(bound, {
