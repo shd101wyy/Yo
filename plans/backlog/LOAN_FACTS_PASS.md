@@ -130,8 +130,8 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   2026-12-26; no rule of it reads a hidden type), and before the C is printed from YIR, each such body is lowered
   once its hidden type is known.
 - **A drop is a call that nothing in the program writes**, so nothing asks for the instance of a generic `Drop`. The
-  lowering notes the types of each judged body's locals (`owe_drop_of`, `values/drop-glue.yo`), and the end of the program's
-  evaluation evaluates the destructor of each (`judge_owed_drops`), whose bodies hold values again. Codegen asks the same
+  lowering notes the types of each judged body's locals (`owe_drop_of`, `loans/owed-drops.yo`), and the end of the program's
+  evaluation evaluates the destructor of each (`judge_owed_drops`, `values/drop-glue.yo`), whose bodies hold values again. Codegen asks the same
   question of the types it meets (`type_has_own_drop_glue`).
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.

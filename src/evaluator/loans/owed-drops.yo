@@ -1,0 +1,65 @@
+//! The types whose values the judged bodies of a program hold.
+//!
+//! A value is dropped by a call that nothing in the program writes, so no call asks for
+//! the instance of a generic `Drop`. The lowering of a body notes the types of its
+//! locals here (`owe_drop_of`), and the end of the program's evaluation takes them
+//! (`judge_owed_drops`, evaluator/values/drop-glue.yo).
+//!
+//! This directory imports nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ TypeValue, TypeValueNode, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
+{ resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ resolution_chain_end } :: import("../../types/utils.yo");
+{ type_key } :: import("../../types/type-key.yo");
+// The struct and enum types that were met and not taken yet, and the keys of all that
+// were met in this program.
+(g_owed : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_owed_keys : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+_owe_each :: (fn(types : &SharedList(TypeValue), ensures(g_owed.with(xs => xs.len()) >= old(g_owed.with(xs => xs.len())))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    match(types.get(i), .Some(t) => owe_drop_of(&t), .None => ());
+  });
+});
+/// The nominal type `ty` is met for the first time in this program.
+_met_first :: (fn(ty : &TypeValue, ensures(!first || (g_owed_keys.with(s => s.len()) > usize(0)))) -> (first : bool))({
+  key := type_key(ty);
+  first := g_owed_keys.with_mut({ key }(s) => s.insert(key));
+  if(first, {
+    owed := Rc.clone(ty);
+    g_owed.with_mut({ owed }(xs) => xs.push(owed));
+  });
+  first
+});
+/// A judged body holds a value of type `ty`: what drops it, and each value in it, is a
+/// part of the program. What is behind a reference or a raw pointer is
+/// somebody else's value, a local of the body that made it.
+owe_drop_of :: (fn(ty : &TypeValue, ensures(g_owed.with(xs => xs.len()) >= old(g_owed.with(xs => xs.len())))) -> unit)({
+  held := resolve_enum_shell(&resolve_struct_shell(&t_refine_inner(&resolution_chain_end(ty))));
+  match(
+    &held,
+    Rc(.Array(element : element)) => recur(element),
+    Rc(.Tuple({ field_types : fields })) => _owe_each(fields),
+    Rc(.Struct({ field_types : fields })) => if(_met_first(&held), _owe_each(fields)),
+    Rc(.EnumT({ variant_fields : variants })) => if(_met_first(&held), {
+      (i : usize) = usize(0);
+      while(i < variants.len(), i = (i + usize(1)), {
+        match(variants.get(i), .Some(fields) => _owe_each(&fields), .None => ());
+      });
+    }),
+    _ => ()
+  );
+});
+/// The types met since the last call.
+owed_drops_take :: (fn(ensures(types.len() == old(g_owed.with(xs => xs.len())))) -> (types : ArrayList(TypeValue)))(g_owed.with_mut(xs => replace(xs, ArrayList(TypeValue).new())));
+/// A program's evaluation begins: what an earlier one of the process met, and did not
+/// take because it failed, is no part of this one, and may name what is gone.
+owed_drops_forget :: (fn(ensures(g_owed.with(xs => xs.is_empty()) && g_owed_keys.with(s => s.is_empty()))) -> unit)({
+  g_owed.with_mut(xs => xs.clear());
+  g_owed_keys.with_mut(s => s.clear());
+});
+export(owe_drop_of, owed_drops_take, owed_drops_forget);
