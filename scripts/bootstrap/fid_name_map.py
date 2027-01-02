@@ -25,11 +25,14 @@ import os, re, sys
 c_path, out_path = sys.argv[1], sys.argv[2]
 c = open(c_path, errors="replace").read()
 
-# module path spellings seen in the wild: `file://<abs>`, a path relative to
-# the compile's cwd (`src/main.yo`, `./src/main.yo`), or an abs path.
+# module path spellings seen in the wild: `root:/src/main.yo` and `std:/fmt.yo`
+# (the project and its std), `file://<abs>`, a path relative to the compile's
+# cwd (`src/main.yo`, `./src/main.yo`), or an abs path.
 def resolve(mod):
-    if mod.startswith("file://"):
-        mod = mod[len("file://"):]
+    for head, at in (("file://", ""), ("root:/", ""), ("std:/", "std/")):
+        if mod.startswith(head):
+            mod = at + mod[len(head):]
+            break
     if os.path.exists(mod):
         return mod
     return None
