@@ -171,7 +171,7 @@
   evaluate_origin_argument
 } :: import("../types/function.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, judge_mut_lend_value } :: import("../exprs/assignment.yo");
+{ D3PendingInout, d3_record_inout_place, d3_check_pending, require_no_inout_write_through_borrow, judge_mut_lend_value } :: import("../exprs/assignment.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token, primary_diagnostic_code } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, E_ARGUMENT_COUNT_MISMATCH, E_COMPTIME_ARGUMENT, E_TYPE_MISMATCH, Diagnostic, Span, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
@@ -2406,9 +2406,7 @@ check_if_function_parameter_matches_argument :: (
   // VERDICTS-57 §3.1: a by-value slot given a `&mut` reference VALUE — the
   // `&mut` lend above (`(&mut xs).into_iter()`, a `Self`-typed `&mut` slot)
   // or a `&mut` reference read passed on — is made a `&mut` reference of the
-  // place: a write of it at the call (`require_no_inout_write_through_borrow`)
-  // and, in a callee's body, the `lends_mut` bit of the parameter it is
-  // rooted in (evaluator/effects/mutation-summary.yo).
+  // place: a write of it at the call (`require_no_inout_write_through_borrow`).
   if(!param_is_ref && !is_ct_only && !slot_of_reference, {
     note_mut_lend_value(ast_expr_id(&evaled_arg), (t9_lend_ty.is_some() && t_slot_is_mut_ref(&t9_slot)) || (t9_lend_ty.is_none() && t_slot_is_mut_ref(&arg_info.ty())));
     if(t9_lend_ty.is_some() && t_slot_is_mut_ref(&t9_slot), {
@@ -10541,7 +10539,7 @@ try_to_call_function_with_arguments :: (
       // (`cb : &Dyn(Fn(n : &mut i32) -> unit)`) is no `Func`, so `vrf_*` are
       // empty for it, and a borrowed place lent to its `&mut` parameter was
       // never judged.
-      require_no_inout_write_through_borrow(&mut d3_pending, &pl.*.items, &pref.*.items, &adjusted_args, is_pointer_type(&ret_b), &caller_env_m, ctx);
+      require_no_inout_write_through_borrow(&mut d3_pending, &pl.*.items, &pref.*.items, &adjusted_args, &caller_env_m, ctx);
       // Restore the io.async arg-eval context flag (set before Step 7).
       ctx.is_inside_io_async_call = h_prev_io_async_ctx;
       match(h_ag_depth, .Some(d) => leave_suspendable_body(d, ast_expr_id(expr)), .None => ());
@@ -11409,22 +11407,7 @@ try_to_call_function_with_arguments :: (
           .None => ()
         );
       });
-      // D3: now that the (specialized) callee is known, an `inout` argument
-      // rooted in an atomic object is rejected iff the callee may write
-      // through that parameter (issues/fixed/phase-o-atomic-write-gate-misses-inout-receivers-arguments-and-index-assignment.md).
-      if(d3_pending.len() > usize(0), {
-        (d3_target : Option(EvalValue)) = spec_func_val.clone();
-        if(d3_target.is_none(), {
-          d3_target = func_val.*.clone();
-        });
-        match(
-          d3_target,
-          .Some(Rc(.FuncVal(d3_fvd, _))) => try(d3_check_pending(&d3_pending, d3_fvd.*.func_id.clone(), &d3_fvd.*.body, expr, &caller_env_m, ctx)),
-          // No body to read (a `Dyn(Fn)` value, a function pointer): an
-          // unknown mask is a write.
-          _ => try(d3_check_pending_unresolved_callee(&d3_pending, &ast_expr_to_string(callee_expr), expr, &caller_env_m, ctx))
-        );
-      });
+      try(d3_check_pending(&d3_pending, expr, &caller_env_m, ctx));
       match(
         &spec_func_val,
         .Some(minted) => match(

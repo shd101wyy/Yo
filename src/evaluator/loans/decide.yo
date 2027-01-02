@@ -2,7 +2,8 @@
 //! errors a body gets.
 //!
 //! `decide` runs the pass over one built body and writes an error for each
-//! rejection (`explain.yo`), in program order. A rejection that stands only
+//! rejection (`explain.yo`), in program order, after one for each write of
+//! what is read-only (`modes.yo`). A rejection that stands only
 //! because an earlier refused one stayed in its class (`Entry.follow_on`) is
 //! no error of the program and gets none. The hook keeps the errors
 //! (`loan_errors_add` of `verdicts.yo`) and the body's evaluation ends with
@@ -14,13 +15,14 @@
 { ArrayList } :: import("std/collections/array-list");
 { YoError } :: import("../../error.yo");
 { Token } :: import("../../token.yo");
-{ Body, Phase } :: import("../../yir/body.yo");
+{ Body, Phase, stmt_token } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
 { StoresAsked } :: import("./relate.yo");
 { Given, derive_error_text, derive_facts } :: import("./derive.yo");
 { stores_asked } :: import("./report.yo");
 { Switches, solve } :: import("./solve.yo");
-{ explain, place_of } :: import("./explain.yo");
+{ explain, explain_read_only_write, place_of } :: import("./explain.yo");
+{ ReadOnly, read_only_writes } :: import("./modes.yo");
 /// What the pass decides on a body: its errors, and, for a literal's body, what
 /// it asks of its literal (`stores_asked`).
 Decision :: struct(errors : ArrayList(YoError), stores : Option(StoresAsked));
@@ -47,6 +49,13 @@ decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built),
     }
   );
   mut(errors) := ArrayList(YoError).new();
+  for(&read_only_writes(body), w => {
+    // `Rc.get_mut` and its kind take the payload's address in an `unsafe(...)`.
+    vouched := ((w.*.why == ReadOnly.Counted) && match(given.vouched, .Some(is_vouched) => is_vouched(&stmt_token(body, w.*.stmt)), .None => false));
+    if(!vouched, {
+      errors.push(explain_read_only_write(body, &w.*));
+    });
+  });
   (mut(i) : usize) = usize(0);
   while(i < verdict.entries.len(), i = (i + usize(1)), {
     if(!verdict.entries(i).follow_on, {

@@ -22,12 +22,12 @@
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { type_key } :: import("../../types/type-key.yo");
 { TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, get_struct_field_comptime_flags, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
-{ fn_trait_call_func_type, type_needs_drop } :: import("../../types/utils.yo");
+{ fn_trait_call_func_type, type_needs_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { ConstantPlace, is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
 { constant_object_id, constant_root_type, constant_place_of } :: import("../../constant-object.yo");
-{ t_usize } :: import("../../types/creators.yo");
+{ t_ptr, t_usize } :: import("../../types/creators.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { Body, LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, Linkage, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
@@ -298,6 +298,17 @@ static_lend :: (
   held := lx.b.place_of(t);
   _s := lx.assign(held, Rvalue.Ref(is_mut : false, place : place, activation : .None), lx.node_prov(arg));
   .Ok(.Some(Operand.Copy(place : held)))
+});
+/// The value at `from`, of a type `ty` that has nothing to drop, which stays there. A type
+/// that is not `Copy` is read as `__yo_ptr_read` reads it, through a raw pointer.
+bits_of :: (fn(lx : &mut Lower, from : PlaceId, ty : &TypeValue, node : &AstExpr, requires((lx.scopes.len() > usize(0)) && (usize(from) < lx.b.body.places.len())), ensures(match(&value, .Move(_) => true, .Copy(place) => (usize(place.*) < lx.b.body.places.len()), _ => false))) -> (value : Operand))({
+  if(!type_requires_explicit_copy(ty), {
+    return(Operand.Copy(place : from));
+  });
+  pointer := lx.temp(&t_ptr(ty), &ast_expr_token(node));
+  at := lx.b.place_of(pointer);
+  _s := lx.assign(at, Rvalue.AddrOf(place : from), lx.node_prov(node));
+  Operand.Move(place : lx.b.project(at, Step.DerefRaw))
 });
 /// The place of the constant, or of the part of one, that `node` names (`C`,
 /// `m.C`, `P.b`, `A(1)`): a constant has one object, of static storage, and
@@ -728,4 +739,4 @@ lower_ref :: (
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
 });
-export(constant_object, constant_place, local_of_variable, place_of_variable, holds_capture, lower_const, static_place, static_lend, lower_identifier, check_place_type, field_index, payload_step, lower_path, lower_capture_field, lower_ref);
+export(bits_of, constant_object, constant_place, local_of_variable, place_of_variable, holds_capture, lower_const, static_place, static_lend, lower_identifier, check_place_type, field_index, payload_step, lower_path, lower_capture_field, lower_ref);

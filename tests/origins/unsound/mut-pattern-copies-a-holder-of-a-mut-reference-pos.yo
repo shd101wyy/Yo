@@ -1,0 +1,31 @@
+// expect: accept
+// A match that owns the holder moves it, and a `Copy` part is copied.
+// issues/fixed/2027-01-02-a-mut-pattern-copies-a-mut-reference-out-of-a-borrow.md
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+H :: struct(m : &mut String);
+E :: enum(W(h : H), N);
+P :: struct(n : i32);
+derive(P, Copy, Clone);
+main :: (fn() -> unit)({
+  mut(s) := String.from("a heap string that is long enough, one");
+  e := E.W(h : H(m : &mut s));
+  match(
+    e,
+    .W(mut(h)) => {
+      h.m.* = String.from("x");
+    },
+    .N => ()
+  );
+  println(&s);
+  o := Option(P).Some(P(n : i32(1)));
+  match(
+    &o,
+    .Some(mut(p)) => {
+      p.n = (p.n + i32(1));
+      println(&p.n);
+    },
+    .None => ()
+  );
+});
+export(main);

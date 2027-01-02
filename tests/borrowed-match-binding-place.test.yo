@@ -186,6 +186,7 @@ test("a capture list reborrows a binding, and a copy is the explicit clone", {
 // `.*`, reassignable, under both spellings of a borrowed scrutinee
 // (issues/retired/2026-11-06-a-mut-binding-of-a-borrowed-match-reads-as-a-reference.md).
 _Q :: struct(n : i32, m : i32);
+derive(_Q, Copy, Clone);
 _bump :: (fn(o : &Option(_Q)) -> i32)(
   match(
     o,
@@ -241,6 +242,39 @@ test("a mut binding of a borrowed match is a copy of its part", {
   assert(po == i32(1), "an or-pattern's copy");
   assert(match(&e, .Two(x, y) => ((x.* == i32(1)) && (y.* == i32(21))), _ => false), "under the general lowering");
 });
+_E :: enum(A(n : i32), B);
+derive(_E, Copy, Clone);
+_R :: struct(e : _E, a : Array(i32, 2));
+derive(_R, Copy, Clone);
+_V :: enum(Two(x : _E, y : _R), One);
+test("a mut binding copies an enum and an array out of a borrow", {
+  w := _V.Two(x : _E.A(i32(1)), y : _R(e : _E.B, a : Array(i32, 2)(i32(3), i32(4))));
+  r := &w;
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : i32) = i32(0);
+  while(i < i32(2), i = (i + i32(1)), {
+    match(
+      r,
+      .Two(mut(x), mut(y)) => {
+        sum = (sum + match(&x, .A(n) => n.*, .B => i32(100)));
+        sum = (sum + y.a(usize(1)));
+        y.a(usize(1)) = i32(50);
+        x = _E.B;
+        y = _R(e : _E.A(i32(9)), a : Array(i32, 2)(i32(7), i32(8)));
+        sum = (sum + y.a(usize(0)));
+      },
+      .One => ()
+    );
+  });
+  assert(sum == i32(24), "each round copies the same parts");
+  match(
+    &w,
+    .Two(mut(x), _) => {
+      match(&x, .A(n) => assert(n.* == i32(1), "the scrutinee's enum is untouched"), .B => panic("the variant"));
+    },
+    .One => ()
+  );
+});
 // The copy is not a reference: `.*` on it is an error (VERDICTS-28 Q2), E0621
 // (`.*` on a value, VERDICTS-41 Q1).
 comptime_expect_error({
@@ -253,6 +287,83 @@ comptime_expect_error({
   );
   _v := _deref_copy();
 }, "a value: `.*` reads through a reference");
+// What is not `Copy` stays where it is, as at `x := r.*`
+// (issues/fixed/2027-01-02-a-mut-pattern-copies-a-mut-reference-out-of-a-borrow.md).
+_Plain :: struct(n : i32);
+_HoldsMut :: struct(m : &mut i32);
+test("a mut binding of a borrowed match copies nothing that is not Copy", {
+  comptime_expect_error({
+    _plain :: (fn(o : &Option(_Plain)) -> i32)(match(o, .Some(mut(d)) => d.n, .None => i32(0)));
+    _v := _plain(&Option(_Plain).Some(_Plain(n : i32(1))));
+  }, "cannot copy `d` out of the match's borrow");
+  comptime_expect_error({
+    _second :: (fn(o : &Option(_HoldsMut)) -> unit)(
+      match(
+        o,
+        .Some(mut(d)) => {
+          d.m.* = i32(2);
+        },
+        .None => ()
+      )
+    );
+    mut(n) := i32(1);
+    o := Option(_HoldsMut).Some(_HoldsMut(m : &mut n));
+    _second(&o);
+  }, "cannot copy `d` out of the match's borrow");
+  comptime_expect_error({
+    _inner :: (fn(o : &Option(Option(&mut i32))) -> unit)(
+      match(
+        o,
+        .Some(mut(d)) => match(
+          d,
+          .Some(m) => {
+            m.* = i32(2);
+          },
+          .None => ()
+        ),
+        .None => ()
+      )
+    );
+    mut(n) := i32(1);
+    o := Option(Option(&mut i32)).Some(.Some(&mut n));
+    _inner(&o);
+  }, "cannot copy `d` out of the match's borrow");
+  o := Option(_Plain).Some(_Plain(n : i32(1)));
+  assert(
+    match(
+      o,
+      .Some(mut(d)) => {
+        d.n = i32(2);
+        d.n
+      },
+      .None => i32(0)
+    ) == i32(2),
+    "a value that the match owns is moved"
+  );
+});
+_Lends :: enum(M(m : &mut i32), N);
+_through :: (fn(e : _Lends, flag : bool) -> i32)({
+  mut(z) := _Plain(n : i32(5));
+  match(
+    e,
+    .M(mut(m)) => {
+      m.* = i32(9);
+      if(flag, {
+        m = &mut z.n;
+      });
+      m.* = (m.* + i32(1));
+    },
+    .N => ()
+  );
+  z.n
+});
+test("a mut binding of a `&mut` payload that the match owns", {
+  mut(n) := i32(1);
+  assert(_through(_Lends.M(m : &mut n), true) == i32(6), "the name points at the local");
+  assert(n == i32(9), "written before the name is pointed elsewhere");
+  assert(_through(_Lends.M(m : &mut n), false) == i32(5), "the local is not written");
+  assert(n == i32(10), "written through the payload");
+});
 _PS :: struct(s : String);
 test("a mut binding of a borrowed match cannot release data its owner holds", {
   comptime_expect_error({

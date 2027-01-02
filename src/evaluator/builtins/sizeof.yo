@@ -50,6 +50,7 @@
 { format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
 { E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ require_mut_lend } :: import("../exprs/assignment.yo");
 { note_measured_type } :: import("../exprs/c-include.yo");
 { deref_exempt_mark, deref_exempt_clear, lend_place_reference_type, variable_is_reference_binding, reference_binding_read_type, projection_call_mode_of } :: import("../utils.yo");
 { AnyError } :: import("std/error");
@@ -146,7 +147,8 @@ evaluate_size_of :: (
 /// and the call rebuilt over the evaluated arguments. The first argument is a
 /// pointer: a written lend `&place`/`&mut place` there is a reference over
 /// the place (its origin the place's root, as a tuple's lend element), and a
-/// bare reference binding is the reference, not a whole-value read (E0926).
+/// bare reference binding is the reference, not a whole-value read (E0926). The place
+/// of a `&mut` lend is writable (`require_mut_lend`).
 _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env : &Environment, ctx : &mut EvalContext) -> Result(Tuple(AstExpr, ArrayList(ExprInfo)), AnyError))({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   if(args.len() != n, {
@@ -173,6 +175,7 @@ _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env
       }
     );
     if(is_lend, {
+      if(lend_mut, try(require_mut_lend(&ev, ast_expr_token(&a), `the argument of \`${name}\``.as_str(), env, ctx)));
       lend_ty := match(
         lend_place_reference_type(&ev, &info, lend_mut, ctx),
         .Some(lt) => lt,

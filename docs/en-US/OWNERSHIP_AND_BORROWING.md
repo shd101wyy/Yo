@@ -617,7 +617,9 @@ then. A few more rules decide liveness:
 
 Assigning through a `&T`, passing it to a `&mut T` parameter, calling a
 `self : &mut Self` method on it, or taking `&mut` of a place under it is
-E0908.
+E0908, whatever the callee does with the place: the signature says `&mut`. So a
+method that only reads takes `self : &Self`. A `&mut` reference behind a `&` (a
+`&mut T` field or element reached through it) is read-only too.
 
 ```yo ignore
 reset :: (fn(p : &Point) -> unit)({
@@ -1144,6 +1146,8 @@ export(main);
   reference matched bare) binds as a `&` reference to its referent: writing
   through it, or storing it in a `&mut` slot, is E0908. A borrowing
   destructuring through a `&` source binds a `&mut` field the same way.
+- `.Some(mut(v))` under a borrowed scrutinee binds a copy of the part, so the
+  part must be `Copy`; any other is E0901. Write `.Some(v) => { mut(w) := v.clone(); … }`.
 
 ## Closures
 

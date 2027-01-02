@@ -56,6 +56,9 @@
   ast_expr_is_atom,
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
+  ast_expr_strip_borrow_marker,
+  ast_expr_strip_unsafe,
+  ast_expr_text,
   ast_expr_token,
   ast_rewritten_node,
   BF_ADDRESS_OF,
@@ -133,7 +136,7 @@
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
 { noted_result } :: import("./results.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value } :: import("./walk.yo");
-{ field_index, static_lend } :: import("./places.yo");
+{ bits_of, field_index, static_lend } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -442,6 +445,44 @@ _addressed :: (
   _s := lx.assign(at, Rvalue.Use(operand : Operand.Copy(place : place)), lx.node_prov(node));
   at
 });
+/// `node` is a variant without a payload, by its name (`E.B`).
+_names_a_variant :: (fn(lx : &Lower, node : &AstExpr, ensures(!names || !ast_expr_is_atom(node))) -> (names : bool))({
+  place := ast_expr_strip_unsafe(&ast_expr_strip_borrow_marker(&ast_expr_strip_unsafe(node)));
+  if(ast_expr_is_atom(&place) || !ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))), {
+    return(false);
+  });
+  (object, label) := match(
+    &place,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => (Rc.clone(&args(usize(0))), ast_expr_text(&args(usize(1))).*.clone()),
+    _ => return(false)
+  );
+  match(
+    lx.info_opt(&object).and_then(i => i.value()),
+    .Some(Rc(.TypeVal(t))) => match(&step_base(&t), Rc(.EnumT({ variant_names : names })) => names.*.*.items.contains(&label), _ => false),
+    _ => false
+  )
+});
+/// The place a `&mut` of `place` is taken of. A variant without a payload is a
+/// constant, whose one object is read-only: what `E.B.bump()` lends is a copy.
+_written_through :: (
+  fn(
+    lx : &mut Lower,
+    place : PlaceId,
+    ty : &TypeValue,
+    node : &AstExpr,
+    requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
+    ensures(usize(at) < lx.b.body.places.len())
+  ) -> (at : PlaceId)
+)({
+  if(!_names_a_variant(&lx.*, node), {
+    return(place);
+  });
+  bits := bits_of(lx, place, ty, node);
+  copy := lx.temp(ty, &ast_expr_token(node));
+  at := lx.b.place_of(copy);
+  _s := lx.assign(at, Rvalue.Use(operand : bits), lx.node_prov(node));
+  at
+});
 /// Lend `place` for the operand at `node`: `t = ref(mode, place)`, two-phase
 /// when the mode is `&mut`. The operand is `t`.
 _lend :: (
@@ -456,7 +497,7 @@ _lend :: (
   ) -> Result(Operand, Stop)
 )({
   ty := match(place_type(&lx.b.body, place), .Ok(t) => t, .Err(_) => return(.Err(lx.fault("place-type", `a step of the lent place does not fit the type it is applied to`, node))));
-  lent := if(is_mut, place, _addressed(lx, place, &ty, node, lends.result_keeps));
+  lent := if(is_mut, _written_through(lx, place, &ty, node), _addressed(lx, place, &ty, node, lends.result_keeps));
   t := lx.temp(&t_reference(&ty, is_mut), &ast_expr_token(node));
   at := lx.b.place_of(t);
   p := lx.node_prov(node);
@@ -470,7 +511,7 @@ _lend :: (
     .None => lx.b.new_label()
   );
   lends.activation = Option(Label).Some(label);
-  s := lx.assign(at, Rvalue.Ref(is_mut : true, place : place, activation : .Some(label)), p);
+  s := lx.assign(at, Rvalue.Ref(is_mut : true, place : lent, activation : .Some(label)), p);
   if(s != NO_STMT, {
     lends.refs.push(s);
   });

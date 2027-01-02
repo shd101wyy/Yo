@@ -21,6 +21,7 @@
 { t_u8 } :: import("../../types/creators.yo");
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
+{ Token } :: import("../../token.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure, can_be_filled } :: import("./relate.yo");
@@ -2332,6 +2333,7 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
   });
   .Ok(())
 });
+VouchedFn :: (fn(tok : &Token) -> bool);
 /// What the pass is told beside the body. `origin_params` gives the names of a
 /// type constructor's origin parameters and `associated` what an impl writes for
 /// an associated type (`type_walk_take`), `impls` the impls by which a type has a
@@ -2339,8 +2341,8 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
 /// bodies of the literals in this one ask of them (`literal_stores`), and
 /// `std_path` is where std is, whose containers' destructors read nothing. With
 /// `hidden_by_call` the body is a definition's whose calls are judged by themselves
-/// (`TypeWalk`).
-Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (hidden_by_call : Option(ArrayList(String))) ?= .None);
+/// (`TypeWalk`). `vouched` says whether the code at a token stands in an `unsafe(...)`.
+Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (hidden_by_call : Option(ArrayList(String))) ?= .None, (vouched : Option(VouchedFn)) ?= .None);
 /// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
@@ -2366,4 +2368,4 @@ _derive_all :: (fn(d : &mut _Derive, body : &Body, given : &Given, ensures(d.fac
   try(_union_steps(d, body));
   _spared_loans(d, body, &given.std_path)
 });
-export(DeriveFault, DeriveError, derive_error_text, Given, derive_facts);
+export(DeriveFault, DeriveError, derive_error_text, Given, VouchedFn, derive_facts);

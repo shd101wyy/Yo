@@ -14,7 +14,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, AstExprNode, ExprId, ast_expr_token, ast_expr_id, ast_expr_to_string, make_err_expr, clone_expr_fresh_ids, ast_rewritten_node, note_rewritten_node, ast_call_args_unmarked, next_global_expr_id, alloc_global_expr_id, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_text, ast_expr_is_atom_of, BF_DOT, BF_ADDRESS_OF, BF_UPCAST, BK_BORROW_MUT, BK_DYN_LOWER, BK_TUPLE, BK_IMPL_UPPER, BK_PTR, BK_BEGIN, BK_COND, BK_MATCH, is_function_boundary_arrow, BF_YO_AS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, ast_expr_strip_borrow_marker, AUTO_REF_RECEIVER_PATH, for_desugar_site_of, ast_expr_is_infix_op_fn_call, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, BK_MUT, BK_COLON, ast_place_text } :: import("../../expr.yo");
 { is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
-{ D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, judge_mut_lend_value } :: import("../exprs/assignment.yo");
+{ D3PendingInout, d3_record_inout_place, d3_check_pending, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, judge_mut_lend_value } :: import("../exprs/assignment.yo");
 { ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, record_type_qualified_call, is_type_qualified_call, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_index_method_type, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, function_body_result, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new, callee_names_extern, record_c_function_value_site } :: import("../../expr-info.yo");
 { Variable, Environment, add_variable_to_env, synthetic_token, get_variables_from_env, get_receiver_methods_by_name_from_env, get_receiver_methods_of_bounds_from_env, members_of_type_parameter_bounds, methods_of_traits, clause_trait_of, get_type_trait_methods_by_name_from_env, snapshot_env, capture_env_for, FvCaptureSource, fv_capture_source, fv_source_name, fv_source_find, fv_source_ty, fv_source_count, fv_source_val, bind_parameter, generate_variable_id, open_move_log, undo_move_log, keep_move_log, move_log_has_moves, MoveLog, closure_param_slot_trait, new_environment, variable_value_type, variable_slot_type, find_variable_in_env, value_cell_of } :: import("../../env.yo");
 { fn_result_is_ref, instance_field_types, instance_payload_types, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, fn_result_slot } :: import("../../types/definitions.yo");
@@ -11258,31 +11258,7 @@ _evaluate_funcval_runtime_call :: (
     });
     ctx.self_type = spec_self_saved;
   });
-  // D3: decide the recorded atomic-rooted `inout` arguments against the
-  // (specialized) callee's mutation mask.
-  if(fv_d3_pending.len() > usize(0), {
-    (rt_d3_fid : FuncId) = func_id_fv.clone();
-    (rt_d3_body : Option(AstExpr)) = match(
-      cv,
-      Rc(.FuncVal(rt_d3_cvd, _)) => Option(AstExpr).Some(Rc.clone(rt_d3_cvd.*.*.body)),
-      _ => Option(AstExpr).None
-    );
-    match(
-      rt_spec_fv,
-      .Some(Rc(.FuncVal(rt_d3_sfd, _))) => {
-        rt_d3_fid = rt_d3_sfd.*.func_id.clone();
-        rt_d3_body = Option(AstExpr).Some(Rc.clone(rt_d3_sfd.*.body));
-      },
-      .Some(_) => (),
-      .None => ()
-    );
-    match(
-      rt_d3_body,
-      .Some(rt_d3_b) => try(d3_check_pending(fv_d3_pending, &rt_d3_fid, &rt_d3_b, expr, env, ctx)),
-      // No body to read: an unknown mask is a write.
-      .None => try(d3_check_pending_unresolved_callee(fv_d3_pending, rt_d3_fid.text(), expr, env, ctx))
-    );
-  });
+  try(d3_check_pending(fv_d3_pending, expr, env, ctx));
   .Ok(Rc.clone(expr.*))
 });
 /// The reference binding a bare operand `e` names, where the deref rule judges
@@ -16243,8 +16219,7 @@ _evaluate_function_call_unanchored :: (
           .None => false
         );
         try(require_valid_ref_argument_places(&fv_param_is_ref.*.items, &fv_param_is_owning.*.items, fv_future_callee, ast_expr_id(expr), &fv_param_labels.*.items, &fv_args, env, ctx));
-        fv_returns_place := match(&callee_info_opt, .Some(rpi) => match(&rpi.ty(), Rc(.Func({ result : fv_res })) => is_pointer_type(&t_slot_pointee(&fv_res.*)), _ => false), .None => false);
-        require_no_inout_write_through_borrow(&mut fv_d3_pending, &fv_param_labels.*.items, &fv_param_is_ref.*.items, &fv_args, fv_returns_place, env, ctx);
+        require_no_inout_write_through_borrow(&mut fv_d3_pending, &fv_param_labels.*.items, &fv_param_is_ref.*.items, &fv_args, env, ctx);
         // Bind regular params. Params at index >= n_supplied_reg were
         // omitted at the call site (they have `?= default`s); bind each to
         // its recorded default value (typed by its declared type) so the
@@ -17072,8 +17047,7 @@ _evaluate_function_call_unanchored :: (
         out.set_value(body_info.value());
         // Runtime arg exprs for codegen (the call's C-argument materialization).
         out.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(runtime_arg_exprs));
-        // D3: the inline-evaluated callee's ExprInfo is complete for the mask.
-        try(d3_check_pending(&fv_d3_pending, func_id_fv.clone(), &body_box, expr, env, ctx));
+        try(d3_check_pending(&fv_d3_pending, expr, env, ctx));
         // control_flow is intentionally NOT propagated (Return is consumed here).
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
         // Temp variable for the (non-unit) call result.

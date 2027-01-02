@@ -1,0 +1,44 @@
+// expect: accept
+// issues/fixed/2027-01-02-a-mut-borrow-of-a-read-only-place-in-a-form-no-rule-asks.md
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+E3 :: enum(A(r : &mut String, n : i32), B);
+main :: (fn() -> unit)({
+  mut(v) := String.from("a string that is long enough for the heap");
+  mut(l) := ArrayList(String).new();
+  l.push(String.from("a"));
+  for(&mut l, s => {
+    s.* = String.from("b");
+  });
+  println(&l(usize(0)));
+  (o : Option(&mut String)) = .Some(&mut v);
+  match(
+    o,
+    .Some(q) => {
+      q.* = String.from("x");
+    },
+    .None => ()
+  );
+  println(&v);
+  e := E3.A(r : &mut v, n : i32(1));
+  match(
+    e,
+    (.A(r, n) && (n > i32(0))) => {
+      r.*.push_str("y");
+    },
+    .A(r, _) => {
+      r.* = String.from("z");
+    },
+    .B => ()
+  );
+  println(&v);
+  match(
+    (&mut v, i32(1)),
+    (q, _) => {
+      q.* = String.from("w");
+    }
+  );
+  println(&v);
+});
+export(main);

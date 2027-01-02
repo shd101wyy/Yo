@@ -234,14 +234,13 @@ run_with_timeout() {
 # byte-exact) then GOLDEN-DIFFs on a Windows host on framing bytes alone
 # (found 2026-10-06 scoring lsp-member-definition after the develop merge:
 # `tr -d '\r'` on the golden made it byte-identical to the normalized run).
-# GNU sed's --binary flag opens files in binary mode; it exists only on builds
-# with a text/binary distinction (Cygwin, MSYS), so probe it and fall back to
-# plain sed — which is already byte-exact on POSIX — everywhere else.
-if printf 'x\r\n' | sed --binary -e p 2>/dev/null | od -An -c | grep -q '\\r'; then
-  SED=(sed --binary)
-else
-  SED=(sed)
-fi
+# GNU sed's --binary flag opens files in binary mode. Bash says which system this
+# is, and no program is asked: one that did not start under load would leave the
+# plain sed, and every lsp-* case of that run differs.
+case "$OSTYPE" in
+  msys* | cygwin*) SED=(sed --binary) ;;
+  *) SED=(sed) ;;
+esac
 
 # Artifacts that are legitimately allowed to differ byte-for-byte between runs
 # (emitted C, object files, linked binaries) or that are pure noise. A case may

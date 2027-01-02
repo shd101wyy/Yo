@@ -2169,6 +2169,16 @@ _promote_owner_deref :: (fn(star : &AstExpr, object : &AstExpr, env : &Environme
   note_projection_call_deref(star, &mut_call, env, ctx);
   .Ok(())
 });
+/// `place` is an element or a field that holds a `&mut` reference: `place.*` is
+/// written through it, so the way to it is a `&mut` one (`xs(i).* = v` of an
+/// `ArrayList(&mut T)`).
+_is_mut_reference_place :: (fn(place : Option(&AstExpr), ctx : &EvalContext, ensures(!r || place.is_some())) -> (r : bool))(
+  match(
+    place,
+    .Some(p) => (!ast_expr_is_atom(p) && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(p)), .Some(i) => t_slot_is_mut_ref(&i.ty()), .None => false)),
+    .None => false
+  )
+);
 /// Decision 34's split at a write (V2b): every element access along the
 /// place `place` is written through — the target of `xs(i) = v`, of
 /// `xs(i).f = v`, of `grid(i)(j) = v`, a `&mut` argument or receiver
@@ -2203,7 +2213,7 @@ promote_index_places_for_write :: (fn(place : &AstExpr, env : &Environment, ctx 
         (!pw_infix && _is_builtin_index_call(&cur, ctx) && owner_deref_object(&pw_callee).is_some()) => Option(AstExpr).Some(Rc.clone(pw_callee)),
         ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))) => match(
           pw_args.get(usize(1)).cloned(),
-          .Some(f) => if(ast_expr_is_atom_of(&f, "*"), Option(AstExpr).None, pw_args.get(usize(0)).cloned()),
+          .Some(f) => if(ast_expr_is_atom_of(&f, "*") && !_is_mut_reference_place(pw_args.get(usize(0)), ctx), Option(AstExpr).None, pw_args.get(usize(0)).cloned()),
           .None => Option(AstExpr).None
         ),
         (!pw_infix && _is_index_call(&cur, ctx)) => {
