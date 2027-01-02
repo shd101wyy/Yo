@@ -16,7 +16,7 @@
 { TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ first_type_visit } :: import("../../types/utils.yo");
+{ first_type_visit, is_gen_struct_type } :: import("../../types/utils.yo");
 { PositionKind, TypeWalk, TypeView, TypeBinding, TypePositions, Position, VariableSlot, VariableFlow, BoundFlow, bound_flows, AssociatedOrigin, ShapeError, type_view, positions, relate, bind_from_instance, bindings_by_instance, associated_origins, said_of, taken_associated, variables_of_signature, variables_in, written_by, function_of, one_with } :: import("./relate.yo");
 /// An impl of a trait for a type, as it is written: the type it is for and the trait,
 /// over its binders, and its `where`: `bounded(i)` has the trait `traits(i)`.
@@ -741,7 +741,7 @@ _static_by_members :: (
       try(_static_between(w, &wants(k), &gives(k), true, bindings, e));
       try(_any_between(w, &wants(k), &gives(k), in_dyn, &kept, bindings, e));
     });
-    if(in_dyn, try(_any_by_member(w, &asked(m), &given(m), &kept, bindings, e)));
+    if(in_dyn, try(_any_by_member(w, &asked(m), &given(m), &kept, is_gen_struct_type(&impl_.self_), bindings, e)));
     match(
       (sig_result(&asked(m)), sig_result(&given(m))),
       (.Some(want), .Some(give)) => try(_static_between(w, &want, &give, false, bindings, e)),
@@ -850,6 +850,11 @@ takes_a_named_origin :: (
   });
   .Ok(false)
 });
+/// Whether what `slot` has comes to be in one of `kept`, also by the bounds of the impl:
+/// what `Box(C)` with `C <: Coroutine(R)` takes as an `R` is in the `C` afterwards.
+_comes_into :: (fn(e : &VariableEdges, slot : &VariableSlot, kept : &ArrayList(VariableSlot), ensures(!yes || !kept.is_empty())) -> (yes : bool))(
+  _reached(e, slot).iter().any({ kept }(x) => kept.contains(x))
+);
 /// What comes in where the bound's slot `want` takes any origin, and the impl's slot
 /// `give` has one of its own: a variable or an origin parameter that the member can store
 /// in (`kept`), or `static`.
@@ -867,7 +872,7 @@ _any_between :: (
   for(
     &pairs,
     p => if((p.b < wanted.positions.len()) && (p.a < table.positions.len()) && _is_any(&wanted.positions(p.b), in_dyn), {
-      for(slots(p.a).iter(), x => if(kept.contains(x), _holds_any(e, x)));
+      for(slots(p.a).iter(), x => if(_comes_into(e, x, kept), _holds_any(e, x)));
       if(is_static_origin(&table.positions(p.a).origin), {
         e.any_into_static = true;
       });
@@ -1295,9 +1300,10 @@ hidden_fits :: (fn(w : &mut TypeWalk, ty : &TypeValue, traits : &ArrayList(TypeV
 /// with: any origin at the places that `ask` does not call `static`, the same one where it
 /// says so. So the impl may tie no two places more, nor have `static` where one comes in;
 /// what comes in where it has a parameter of its own that the receiver keeps (`kept`) comes to
-/// be in the value, and what goes out through a parameter must not end.
+/// be in the value, and what goes out through a parameter must not end. A coroutine may keep
+/// each argument in its frame, and its type does not say of which origin (`hides`).
 _any_by_member :: (
-  fn(w : &mut TypeWalk, ask : &TypeValue, give : &TypeValue, kept : &ArrayList(VariableSlot), bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
+  fn(w : &mut TypeWalk, ask : &TypeValue, give : &TypeValue, kept : &ArrayList(VariableSlot), hides : bool, bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
 )({
   want := try(_marks_of(w, ask, &ArrayList(TypeBinding).new(), true));
   have := try(_marks_of(w, give, bindings, true));
@@ -1313,10 +1319,10 @@ _any_by_member :: (
   while(i < pairs.len(), i = (i + usize(1)), {
     (asks, has) := pairs(i).clone();
     if(asks.takes && !asks.is_static, {
-      if(has.is_static, {
+      if(has.is_static || (hides && !has.slots.is_empty()), {
         e.any_into_static = true;
       });
-      for(&has.slots, x => if(kept.contains(x), _holds_any(e, x)));
+      for(&has.slots, x => if(_comes_into(e, x, kept), _holds_any(e, x)));
     });
     if(asks.gives && (asks.is_static || asks.param.is_some()), for(&has.slots, x => _ends_nowhere(e, &Option(VariableSlot).Some(x.*.clone()))));
     (j : usize) = (i + usize(1));

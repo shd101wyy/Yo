@@ -47,3 +47,14 @@ Not done: loans do not flow out through a `Dyn`, so `&mut Dyn(Iterator(Item :: &
 refused, as it was. That needs positions of their own for the arguments of the trait.
 
 Tests: `tests/origins/unsound/dyn-names-*.yo`.
+
+## A coroutine behind a `Dyn`
+
+The first repair was wrong about coroutines in both directions.
+
+- A coroutine that holds no borrow was refused (E0923) behind a `Dyn(Coroutine(i64)(...))`. Its type is a struct that no type constructor made, and the search for its impls took the prelude's one for `Box(C)` as one of them (`_impl_as_written`). Such a type has only the impls for itself now.
+- A coroutine that keeps an argument of `resume` in its frame was accepted behind a `Dyn(Coroutine(Option(&(i32, q)))(...))`, and read freed memory. The type of a coroutine has one position for all that it holds and names no origin there, so what comes in under a name counts as kept. The same goes for a `Box` of a coroutine: what its impl takes as `R` is in its `C` afterwards, by the bound `C <: Coroutine(R)`.
+
+An argument without a name in its type (`Coroutine(&i64)`) is lent for one `resume`, and such a coroutine is accepted. A future has no place behind a `Dyn` (E0614).
+
+Tests: `tests/origins/unsound/dyn-names-coroutine-*.yo`, and `tests/coroutines.test.yo`.
