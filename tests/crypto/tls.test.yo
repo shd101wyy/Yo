@@ -161,6 +161,11 @@ test("live TLS fetch of example.com (mandatory under CI)", {
       return(())
     }
   );
+  // `close` freed the session once, and a read went on with what it had freed
+  // (issues/fixed/2027-01-02-a-read-on-a-closed-tls-stream-uses-the-freed-session.md).
+  assert(match(io.await(s.read(&mut buf.*, io)), .Err(.BadFileDescriptor) => true, _ => false), "a read after close is an error");
+  assert(match(io.await(s.write("x".as_bytes(), io)), .Err(.BadFileDescriptor) => true, _ => false), "so is a write");
+  assert(match(io.await(s.flush(io)), .Err(.BadFileDescriptor) => true, _ => false), "and a flush");
   // If we reached the response, it MUST be well-formed; offline the test
   // returned above, as skipped.
   cond(

@@ -9,6 +9,7 @@
 { String } :: import("std/string");
 { Cell } :: import("std/sync/cell");
 { Arena } :: import("std/heap/bump");
+{ swap } :: import("std/mem");
 { FixedBufferAllocator } :: import("std/heap/fixed-buffer");
 _Link :: struct(val : i64, next : Option(&Self));
 _H :: struct(r : &str);
@@ -327,3 +328,15 @@ test("alloc and alloc_dropping mix in one arena", {
   r.*.*.set(n.*);
   assert(counter.*.get() == i32(5), "the Rc in the arena shares the cell");
 });
+// The handle's ticket names its slot in the registry and is the handle's own:
+// two handles that swapped theirs would each write the other's buffer.
+comptime_expect_error(
+  _swap_the_tickets :: (fn() -> unit)({
+    mut(a) := Array(u8, 64).fill(u8(0));
+    mut(b) := Array(u8, 64).fill(u8(0));
+    mut(x) := FixedBufferAllocator.new(&mut a.*);
+    mut(y) := FixedBufferAllocator.new(&mut b.*);
+    swap(&mut x._ticket, &mut y._ticket);
+  }),
+  "_ticket"
+);

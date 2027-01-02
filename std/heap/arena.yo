@@ -282,7 +282,7 @@ _capacity :: (fn(r : *_Record) -> usize)({
 });
 /// A bump allocator over chunks from a backing allocator. See the module
 /// notes.
-ArenaAllocator :: struct(ticket : usize);
+ArenaAllocator :: struct(_ticket : usize);
 impl(
   ArenaAllocator,
   /// An empty arena that takes its chunks from `backing`. It asks for no
@@ -296,25 +296,25 @@ impl(
     );
     // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
     unsafe(r.* = _Record(backing : backing, head : .None));
-    ArenaAllocator(ticket : unsafe(registry.open((*void)(r))))
+    ArenaAllocator(_ticket : unsafe(registry.open((*void)(r))))
   }),
   /// This arena as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this arena until it is dropped, wherever the handle moves.
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    unsafe(Allocator.from_raw((*_ArenaKind)(registry.ctx_of(self.ticket).unwrap())))
+    unsafe(Allocator.from_raw((*_ArenaKind)(registry.ctx_of(self._ticket).unwrap())))
   ),
   /// The bytes of every chunk the arena holds, headers included.
   capacity : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(_capacity(_record(s)));
     unsafe(registry.leave(s));
     n
   }),
   /// Blocks placed here and not yet freed.
   live_blocks : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(registry.live_of(s));
     unsafe(registry.leave(s));
     n
@@ -324,7 +324,7 @@ impl(
   /// made, in which case the newest chunk is kept as it is. `Allocator`
   /// values made before the reset stay valid.
   reset : (fn(self : &mut Self, mode : ResetMode) -> bool)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     unsafe(registry.require_empty(s, "ArenaAllocator.reset", "the reset"));
     r := unsafe(_record(s));
     total := unsafe(_capacity(r));
@@ -376,7 +376,7 @@ impl(
   /// arena is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      r := (*_Record)(registry.close(self.ticket, "ArenaAllocator dropped"));
+      r := (*_Record)(registry.close(self._ticket, "ArenaAllocator dropped"));
       unsafe(_free_chunks(r, unsafe(r.*.head)));
       unsafe(GlobalAllocator.free(.Some((*void)(r))));
     })
