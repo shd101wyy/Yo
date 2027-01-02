@@ -1,0 +1,25 @@
+// expect: E0901
+// Two copies of one `&mut` out of a borrow: the second frees what the first lends.
+// issues/fixed/2027-01-02-a-mut-pattern-copies-a-mut-reference-out-of-a-borrow.md
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+H :: struct(m : &mut String);
+E :: enum(W(h : H), N);
+main :: (fn() -> unit)({
+  mut(s) := String.from("a heap string that is long enough, one");
+  e := E.W(h : H(m : &mut s));
+  match(
+    &e,
+    .W(mut(h)) => match(
+      &e,
+      .W(mut(h2)) => {
+        r := h.m.as_str();
+        h2.m.* = String.from("x");
+        println(r);
+      },
+      .N => ()
+    ),
+    .N => ()
+  );
+});
+export(main);
