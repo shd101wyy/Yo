@@ -1141,10 +1141,13 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
                     if(unsize_reference_mode(ast_expr_id(expr)).is_some(), {
                       match(
                         t_refine_inner(&vty),
-                        Rc(.Reference(lp, _, _)) => {
+                        // The place of an `Impl(Tr)` that no call has given a type
+                        // (a trait's default copied into an `impl`, before its own
+                        // calls) is in a body that never runs: it has no table.
+                        Rc(.Reference(lp, _, _)) => if(!is_some_type(&resolution_chain_end(&lp)) || extract_fn_trait_from_type(&lp).is_some(), {
                           lp_key := `${type_key(lp.clone())}_${type_key(&arm_dyn_ty)}${dyn_impl_key_suffix(true, &lp)}`;
                           context.register_dyn_impl(&lp_key, DynImplEntry(dyn_type : Rc.clone(&arm_dyn_ty), concrete_type : Rc.clone(lp), data_type : Rc.clone(lp), trait_values : tvs.clone(), payload_convention : true));
-                        },
+                        }),
                         _ => ()
                       );
                     });

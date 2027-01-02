@@ -1,0 +1,31 @@
+// expect: E0923
+// A member called through a &mut Dyn puts one part of the lent value into another: the wrong twin
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+Src :: trait(give : (fn(self : &Self) -> usize));
+Tick :: trait(tick : (fn(self : &mut Self) -> unit));
+M :: struct(a : &str, b : &str);
+impl(
+  M,
+  Tick(
+    tick : (fn(self : &mut Self) -> unit)({
+      self.a = self.b;
+    })
+  )
+);
+main :: (fn() -> unit)({
+  x := String.from("first heap string");
+  mut(out) := x.as_str();
+  {
+    y := String.from("second heap string");
+    mut(m) := M(a : x.as_str(), b : y.as_str());
+    {
+      (d : &mut Dyn(Tick)) = dyn(&mut m);
+      d.tick();
+    };
+    out = m.a;
+  };
+  println(out);
+});
+export(main);

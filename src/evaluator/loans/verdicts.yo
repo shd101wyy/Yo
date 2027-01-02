@@ -1,0 +1,106 @@
+//! The errors that the loan-facts pass gives a body, between the hook that
+//! judges it (evaluator/yir-build/build.yo) and the end of its evaluation, which
+//! raises the first of them (`raise_pass_errors`, types/flowability.yo); and the
+//! bodies on which the pass has no verdict.
+//!
+//! A body without a verdict is a fault of the compiler, and no program is
+//! accepted with one. But the evaluator may refuse the program for another reason
+//! after the hook, with a better error: so the fault is kept, and raised where the
+//! evaluation of the program ends without an error (`no_verdict_error`).
+//!
+//! This directory imports nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ env } :: import("std/env");
+{ ExprId } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
+{ YoError, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_INTERNAL_COMPILER_ERROR } :: import("../../diagnostics.yo");
+// Read once, at module init: every body asks.
+(g_reports : bool) = env.var("YO_BORROW_FACTS").is_ok();
+/// `YO_BORROW_FACTS` is set: the pass prints what it says of each body
+/// (`report.yo`) and refuses nothing.
+pass_reports :: (fn(ensures(on == g_reports)) -> (on : bool))(g_reports);
+// The errors the pass gave the body whose hook runs now.
+(g_loan_errors : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
+/// Keep `errors` for the body whose hook runs, a literal's inside it included.
+loan_errors_add :: (fn(errors : ArrayList(YoError), ensures(g_loan_errors.with(xs => xs.len()) >= errors.len())) -> unit)(
+  g_loan_errors.with_mut({ &errors }(xs) => {
+    for(errors, err => xs.push(err.clone()));
+  })
+);
+/// The first error kept since the last call, and forget the others: a body
+/// ends with one error.
+loan_errors_take :: (fn(ensures(g_loan_errors.with(xs => xs.is_empty()) && (first.is_some() == (old(g_loan_errors.with(xs => xs.len())) > usize(0))))) -> (first : Option(YoError)))({
+  kept := g_loan_errors.with_mut(xs => replace(xs, ArrayList(YoError).new()));
+  kept.get(usize(0)).cloned()
+});
+/// How many errors are kept.
+loan_errors_kept :: (fn(ensures(n == g_loan_errors.with(xs => xs.len()))) -> (n : usize))(g_loan_errors.with(xs => xs.len()));
+/// The errors kept past the first `kept`, which alone stay.
+loan_errors_past :: (fn(kept : usize, ensures((g_loan_errors.with(xs => xs.len()) <= kept) && (errors.is_empty() || (g_loan_errors.with(xs => xs.len()) == kept)))) -> (errors : ArrayList(YoError)))(
+  g_loan_errors.with_mut({ kept }(xs) => {
+    mut(past) := ArrayList(YoError).new();
+    while(xs.len() > kept, {
+      past.push(xs.remove(kept));
+    });
+    past
+  })
+);
+// The evaluator is in a trial whose errors it swallows.
+(mut(g_swallowed) : bool) = false;
+/// Said by the place that evaluates a body and swallows its error (`true`), and by
+/// one that evaluates, inside of such a trial, a definition whose error it raises
+/// (`false`); each puts back what was before.
+loan_errors_swallowed :: (fn(on : bool, ensures((before == old(g_swallowed)) && (g_swallowed == on))) -> (before : bool))({
+  before := g_swallowed;
+  g_swallowed = on;
+  before
+});
+/// The error of a body that ends now is swallowed (`loan_errors_swallowed`).
+loan_errors_are_swallowed :: (fn(ensures(yes == g_swallowed)) -> (yes : bool))(g_swallowed);
+/// A body on which the pass has no verdict: its root, the fault, and whether a
+/// later evaluation of the body may still give one (`waits`): a function whose
+/// callee is declared and gets its value below is evaluated again.
+_Unjudged :: struct(root : ExprId, waits : bool, fault : YoError, judged : bool);
+// The bodies without a verdict, in the order they were evaluated.
+(g_without_verdict : RefCell(ArrayList(_Unjudged))) = RefCell(ArrayList(_Unjudged)).new(ArrayList(_Unjudged).new());
+/// The pass has no verdict on the body rooted at `root` of the function `name`,
+/// empty when it has none, for the reason `why` met at `at`; `waits` as in `_Unjudged`.
+note_no_verdict :: (fn(root : ExprId, at : &Token, name : &String, why : &String, waits : bool, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
+  of := if(name.is_empty(), String.from("this function"), `\`${name.*}\``);
+  fault := with_code(
+    format_error_message_with_help(
+      at,
+      &`internal compiler error: the borrow checker has no verdict on ${of} (${why.*})`,
+      &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
+    ),
+    E_INTERNAL_COMPILER_ERROR
+  );
+  body := _Unjudged(root : root, waits : waits, fault : fault, judged : false);
+  g_without_verdict.with_mut({ body }(xs) => xs.push(body));
+});
+/// The body rooted at `root` was judged: one that waited for it has its verdict.
+note_verdict :: (fn(root : ExprId, ensures(no_verdict_mark() == old(no_verdict_mark()))) -> unit)(
+  g_without_verdict.with_mut({ root }(xs) => {
+    (mut(i) : usize) = usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      if(xs(i).waits && (xs(i).root == root), {
+        xs(i).judged = true;
+      });
+    });
+  })
+);
+/// How many bodies are kept.
+no_verdict_mark :: (fn(ensures(n == g_without_verdict.with(xs => xs.len()))) -> (n : usize))(g_without_verdict.with(xs => xs.len()));
+/// The bodies since `mark` are no part of the program: the argument of a
+/// `comptime_expect_error` that failed, or the trial of a test's body.
+drop_no_verdict_since :: (fn(mark : usize, ensures(no_verdict_mark() <= mark)) -> unit)(g_without_verdict.with_mut({ mark }(xs) => xs.truncate(mark)));
+/// The first fault, where the evaluation of a program ends without an error.
+no_verdict_error :: (fn(ensures((no_verdict_mark() == usize(0)) && (err.is_none() || (old(no_verdict_mark()) > usize(0))))) -> (err : Option(YoError)))({
+  bodies := g_without_verdict.with_mut(xs => replace(xs, ArrayList(_Unjudged).new()));
+  bodies.iter().find(b => !b.*.judged).map(b => b.*.fault.clone())
+});
+export(pass_reports, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_errors_swallowed, loan_errors_are_swallowed, note_no_verdict, note_verdict, no_verdict_mark, drop_no_verdict_since, no_verdict_error);

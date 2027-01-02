@@ -461,6 +461,17 @@ unsafe_claim_gate :: (
     ensures(r || (!g_unsafe_wrap_fix_mode || (tok.*.*.byte_offset == u32(0))))
   ) -> (r : bool)
 )(_region_admits(tok, true) || unsafe_gate(tok, site, &String.from("claiming Send or Sync"), false));
+/// Is the `impl(...)` whose trait stands at `tok` written inside `unsafe(...)`?
+/// Then the wrap has something to guard: E1002 does not judge it. For a trait
+/// whose impl makes a promise that the compiler does not check and does not yet
+/// ask the wrap for (`AllocOps`, `GlobalAlloc`).
+unsafe_claim_is_written :: (
+  fn(
+    tok : &Token,
+    // Synthesized code is always admitted.
+    ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
+  ) -> (r : bool)
+)(_region_admits(tok, true));
 /// The `unsafe(...)` at `call` (its `unsafe` word `head_tok`) wraps no raw
 /// operation. In the fix run it is recorded for removal and the answer is
 /// true (go on); otherwise false (the caller reports E1002).
@@ -1266,6 +1277,7 @@ export(
   take_unsafe_wrap_sites,
   unsafe_gate,
   unsafe_claim_gate,
+  unsafe_claim_is_written,
   unsafe_empty_wrap_recorded,
   defer_unsafe_wrap_judgment,
   judge_pending_unsafe_wraps,

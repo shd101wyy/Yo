@@ -92,6 +92,7 @@ import("../async");
 { O_NONBLOCK, FD_CLOEXEC } :: import("../libc/fcntl");
 { stdout, fflush } :: import("../libc/stdio");
 { close_sync, OwnedFd } :: import("../sys/file");
+{ __yo_env_lock, __yo_env_unlock } :: import("../sys/env-lock.yo");
 IoTraits :: import("../io");
 // ============================================================================
 // ExitStatus
@@ -328,6 +329,9 @@ _build_cstr_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
 // the parent's `environ` (unless env_clear), with `env()` overrides replacing
 // same-KEY entries and appending new ones.
 _build_env_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
+  // The environment is read under its lock: a `set_var` in another thread
+  // moves the table.
+  __yo_env_lock();
   // Each platform's header declares the block under its own name.
   inherited := cond(
     (__yo_process_platform() == "windows") => {
@@ -400,6 +404,7 @@ _build_env_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
       );
     });
   });
+  __yo_env_unlock();
   return(storage);
 });
 // Spawn the child with the given inherited/redirected fds and return the pid.

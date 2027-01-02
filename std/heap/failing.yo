@@ -152,7 +152,7 @@ impl(
 unsafe(impl(_FailingKind, Sync()));
 /// A wrapper over another allocator that refuses its calls from `fail_index`
 /// on. See the module notes.
-FailingAllocator :: struct(ticket : usize);
+FailingAllocator :: struct(_ticket : usize);
 impl(
   FailingAllocator,
   /// An allocator over `child` whose call number `fail_index` is refused:
@@ -176,25 +176,25 @@ impl(
       )
     );
     t := unsafe(registry.open((*void)(r)));
-    FailingAllocator(ticket : t)
+    FailingAllocator(_ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    unsafe(Allocator.from_raw((*_FailingKind)(registry.ctx_of(self.ticket).unwrap())))
+    unsafe(Allocator.from_raw((*_FailingKind)(registry.ctx_of(self._ticket).unwrap())))
   ),
   /// Whether a call was refused yet.
   has_induced_failure : (fn(self : &Self) -> bool)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     b := unsafe(_record(s).*.has_induced_failure);
     unsafe(registry.leave(s));
     b
   }),
   /// Blocks placed through this allocator and not yet freed.
   live_blocks : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(registry.live_of(s));
     unsafe(registry.leave(s));
     n
@@ -203,7 +203,7 @@ impl(
   /// every `Allocator` value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      r := registry.close(self.ticket, "FailingAllocator dropped");
+      r := registry.close(self._ticket, "FailingAllocator dropped");
       unsafe(GlobalAllocator.free(.Some(r)));
     })
   )

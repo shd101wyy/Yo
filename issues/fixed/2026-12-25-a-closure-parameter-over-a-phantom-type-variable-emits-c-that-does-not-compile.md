@@ -35,6 +35,9 @@ see it, and the closure kept `Tag(A)`.
 `somes_and_type_args` (`src/evaluator/types/function.yo`) also reads the type arguments, a variable inside one included (`Tag(Option(A))`).
 `collect_somes_with_fn_sigs` and the resolution of a wrapper's variables use it.
 
+Seen beside it on 2026-12-31: a closure literal at such a slot is not refused for `r := &xs(usize(0))`, which is E0927 in any
+other body (`takes_tag((x : Tag(i32)) => { …; r := &xs(usize(0)); r.* }, i32(1))`). Not traced.
+
 ## Test
 
 `tests/closure-parameter-binders.test.yo`.

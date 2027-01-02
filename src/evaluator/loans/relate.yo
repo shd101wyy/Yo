@@ -323,9 +323,9 @@ TypeWalk :: struct(
   origin_params : Option(OriginParamsFn),
   associated : Option(AssociatedTypeFn),
   over_variables : Option(OverVariablesFn),
-  /// The body is judged where a function with an `Impl(...)` parameter is defined, and
-  /// again in the instance of each call, where what the parameter hides is known.
-  judged_per_call : bool
+  /// The ids of the `Impl(...)` that each call of the function binds, where its definition
+  /// is judged: what one hides is told in the instance of the call, a body of its own.
+  hidden_by_call : ArrayList(String)
 );
 /// Each part only grows, so the sum is the same only when each part is.
 _facts_epoch :: (fn(ensures(e >= type_facts_epoch())) -> (e : u64))(type_facts_epoch() + type_walk_epoch());
@@ -360,7 +360,7 @@ type_walk_new :: (fn(origin_params : Option(OriginParamsFn), associated : Option
     origin_params : origin_params,
     associated : associated,
     over_variables : over_variables,
-    judged_per_call : false
+    hidden_by_call : ArrayList(String).new()
   )
 );
 _forget :: (fn(w : &mut TypeWalk, ensures(w.instances.is_empty() && (w.settled == usize(0)))) -> unit)({
@@ -532,6 +532,24 @@ _opaque :: (fn(ty : &TypeValue, origin : &TypeValue, cx : &_Context, ensures(n.*
   own.push(_own_at(cx, PositionKind.Opaque, origin));
   _inner(_Head.Opaque, String.from("opaque"), ty, own, ArrayList(Rc(_Node)).new(), cx)
 });
+/// A `Dyn` right behind a reference. It owns nothing: the value stays where it is, and
+/// what that holds is in the position of the reference (`_erase`, `loans/derive.yo`), as
+/// Rust reads `&'a dyn Tr`.
+_lent_dyn :: (fn(ty : &TypeValue, cx : &_Context, ensures(n.*.own.is_empty())) -> (n : Rc(_Node)))(_inner(_Head.Opaque, String.from("lent dyn"), ty, ArrayList(_Own).new(), ArrayList(Rc(_Node)).new(), cx));
+/// The `Dyn` that `pointee`, the type behind a reference, is: also through a type variable
+/// that is bound to one, `&T` at `T := Dyn(Tr)`.
+_dyn_behind :: (
+  fn(
+    pointee : &TypeValue,
+    cx : &_Context,
+    ensures(match(&d, .Some(t) => match(t, Rc(.DynT({ required_trait_types : _ })) => true, _ => false), .None => true))
+  ) -> (d : Option(TypeValue))
+)({
+  own := step_base(pointee);
+  base := match(&own, Rc(.SomeT({ id })) => match(_bound_to(id, cx), .Some(b) => step_base(&b), .None => Rc.clone(own)), _ => Rc.clone(own));
+  if(match(&base, Rc(.DynT({ required_trait_types : _ })) => true, _ => false), Option(TypeValue).Some(base), .None)
+});
+_is_lent_dyn :: (fn(n : &Rc(_Node), ensures(!yes || (n.*.*.head == _Head.Opaque))) -> (yes : bool))((n.*.*.head == _Head.Opaque) && n.*.*.own.is_empty());
 _origin_node :: (fn(t : &TypeValue, origin : &TypeValue, cx : &_Context, ensures(n.*.own.len() == usize(1))) -> (n : Rc(_Node)))({
   own := ArrayList(_Own).new();
   own.push(_own_at(cx, PositionKind.Argument, origin));
@@ -595,7 +613,8 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       mut(inside) := _below(cx, mutable.*);
       inside.lent = true;
       children := ArrayList(Rc(_Node)).new();
-      children.push(try(_node(pointee, &inside)));
+      // What a lent `Dyn` hides is held by the reference to it (`_lent_dyn`).
+      children.push(match(_dyn_behind(pointee, cx), .Some(t) => _lent_dyn(&t, &inside), .None => try(_node(pointee, &inside))));
       .Ok(_inner(_Head.Reference, if(mutable.*, String.from("&mut"), String.from("&")), t, own, children, cx))
     },
     Rc(.Array(element, _, _)) => _one_child(_Head.Array, String.from("array"), t, element, cx),
@@ -2090,19 +2109,27 @@ _steps_of :: (fn(ty : &TypeValue, ensures(steps.is_empty() || !is_some_type(ty))
   steps
 });
 /// Whether a value of type `ty` holds nothing that ends: no position of it is an
-/// origin other than `static`. One bound at each call of a function type is no
+/// origin other than `static`, and what an `Impl(...)` in it hides holds nothing that ends
+/// either (a closure over a closure). One bound at each call of a function type is no
 /// place the value holds. False for a type that is still open, and for one whose
 /// positions are not known.
-holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
+holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))(_holds_only_static(w, ty, usize(0)));
+/// `holds_only_static` of what stands `depth` hidden types deep.
+_holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, depth : usize, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
   known := resolution_chain_end(ty);
-  if(is_some_type(&known), {
+  if(is_some_type(&known) || (depth > usize(8)), {
     return(false);
   });
-  match(
-    positions(w, &type_view(&known)),
-    .Ok(t) => t.positions.iter().all(p => (p.per_call || is_static_origin(&p.origin))),
-    .Err(_) => false
-  )
+  table := match(positions(w, &type_view(&known)), .Ok(t) => t, .Err(_) => return(false));
+  (i : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    p := table.positions(i).clone();
+    hidden_static := ((p.kind == PositionKind.Opaque) && is_some_type(&p.of) && recur(w, &p.of, depth + usize(1)));
+    if(!p.per_call && !is_static_origin(&p.origin) && !hidden_static, {
+      return(false);
+    });
+  });
+  true
 });
 /// The positions of a type that stand inside a reference, `a`, each with that
 /// reference's own, `b`: what the place of a `&(X, p)` holds outlives `p`, so
@@ -2368,7 +2395,7 @@ is_exclusive_capture :: (
 });
 /// Whether nothing `p` stands for is in a cell: `p` is in none, and an opaque one
 /// is an `Impl(...)` whose hidden type is known and has none. One whose hidden type is
-/// not known has none where each call's instance is judged with it (`judged_per_call`), as
+/// not known has none where each call's instance is judged with it (`hidden_by_call`), as
 /// a type variable of the definition has none.
 _has_no_cell :: (
   fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (!yes.* || !p.shared), .Err(_) => true))) -> (r : Result(bool, ShapeError))
@@ -2379,7 +2406,7 @@ _has_no_cell :: (
   if(p.kind != PositionKind.Opaque, {
     return(.Ok(true));
   });
-  hidden := match(&p.of, Rc(.SomeT({ resolution })) => match(resolution, .Some(t) => Rc.clone(t), .None => return(.Ok(w.judged_per_call))), _ => return(.Ok(false)));
+  hidden := match(&p.of, Rc(.SomeT({ id, resolution })) => match(resolution, .Some(t) => Rc.clone(t), .None => return(.Ok(w.hidden_by_call.contains(id)))), _ => return(.Ok(false)));
   inner := try(positions(w, &TypeView(ty : hidden, bindings : bindings.clone())));
   (i : usize) = usize(0);
   while(i < inner.positions.len(), i = (i + usize(1)), {
@@ -2388,6 +2415,19 @@ _has_no_cell :: (
     });
   });
   .Ok(true)
+});
+/// For each position of the type `view`, whether it can come to hold another loan while a
+/// value of the type is lent: it is in a cell or behind a `&mut`, or in something that may
+/// hide one.
+can_be_filled :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(ArrayList(bool), ShapeError)))({
+  table := try(positions(w, view));
+  filled := ArrayList(bool).new();
+  (i : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    p := table.positions(i).clone();
+    filled.push(!p.per_call && (p.invariant || !try(_has_no_cell(w, &p, &view.bindings, usize(0)))));
+  });
+  .Ok(filled)
 });
 _a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, ensures(!r || !params.is_empty())) -> (r : bool))({
   (i : usize) = usize(0);
@@ -3724,7 +3764,11 @@ _pairs :: (fn(w : &mut TypeWalk, a : &Rc(_Node), b : &Rc(_Node), busy : &mut Arr
       _push_own(&mut out, a.*.*.own.len());
       // What a raw pointer points to has no positions.
       if(a.*.*.head != _Head.Pointer, {
-        _end := try(_child_pairs(w, a, b, busy, &mut out, false));
+        end := try(_child_pairs(w, a, b, busy, &mut out, false));
+        // A lent `Dyn` that becomes an `Impl(...)`: what it hides is the reference's.
+        if((a.*.*.head == _Head.Reference) && _is_lent_dyn(&a.*.*.children(usize(0))), {
+          for(usize(1) .. end.b, k => out.push(_Pair(a : usize(0), b : k)));
+        });
       });
       .Ok(out)
     },
@@ -4089,6 +4133,17 @@ _hidden_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures
   });
   .Ok(Option(_PartNode).Some(_PartNode(node : Rc.clone(found.node), indices : indices)))
 });
+/// The value behind `n`, a reference to a lent `Dyn`: what it hides is what the reference
+/// holds.
+_behind_lent_dyn :: (fn(n : &Rc(_Node), requires(!n.*.*.children.is_empty()), ensures(match(&r, .Ok(p) => p.is_some(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
+  child := Rc.clone(n.*.*.children(usize(0)));
+  node := try(_node(&step_base(&child.*.ty), &child.*.within));
+  one := ArrayList(usize).new();
+  one.push(usize(0));
+  indices := ArrayList(ArrayList(usize)).new();
+  indices.push(one);
+  .Ok(Option(_PartNode).Some(_PartNode(node : node, indices : indices)))
+});
 _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((n.*.*.head != _Head.Plain) || match(&r, .Ok(p) => p.is_none(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
   head := n.*.*.head;
   if(head == _Head.Opaque, {
@@ -4104,7 +4159,7 @@ _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((
     .Payload(variant, at) => match(&n.*.*.ty, Rc(.EnumT({ id : _ })) => _field_part(w, n, variant.*, at.*), _ => .Ok(Option(_PartNode).None)),
     .Element => if((head == _Head.Array) || (head == _Head.Slice) || (head == _Head.List), _child_part(w, n, usize(0)), .Ok(Option(_PartNode).None)),
     .Pointee => cond(
-      (head == _Head.Reference) => _child_part(w, n, usize(0)),
+      (head == _Head.Reference) => if(_is_lent_dyn(&n.*.*.children(usize(0))), _behind_lent_dyn(n), _child_part(w, n, usize(0))),
       (head != _Head.Nominal) => .Ok(Option(_PartNode).None),
       true => match(
         unique_box_payload_type(&n.*.*.ty),
@@ -4145,4 +4200,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, OriginAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
 export(variables_of_signature, variables_in, written_by, function_of, one_with);
-export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, keeps_nothing_at, ends_never_at, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, literal_origins, is_captured_closure, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
+export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, keeps_nothing_at, ends_never_at, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, literal_origins, is_captured_closure, is_exclusive_capture, relate, part, points_at_values, shape_error_text, can_be_filled);
