@@ -8,7 +8,7 @@ Found 2027-01-02 on `v02100/downcast-cell-origin`; v0.2.99 has it too.
 { println } :: import("std/fmt");
 Tr :: trait(go : (fn(self : &Self) -> unit));
 E :: struct(n : i32);
-impl(E, Tr(go : ((self) -> println(&self.n))));
+impl(E, Tr(go : (self -> println(&self.n))));
 H :: struct(d : &Dyn(Tr));
 main :: (fn() -> unit)({
   v := E(n : i32(1));
