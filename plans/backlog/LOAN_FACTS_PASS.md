@@ -767,6 +767,12 @@ flow of the same placeholder is not".)
   placeholder.
   An `await` in an `io.async` body has no such rule: the frame does not move once started (O8).
 
+**A function in a place of another function type** (added 2027-01-02). A function type has no position: what it says
+of its places is no origin of the body. Each operand that holds a function, and each function in a constant, is compared
+with the type of the place it goes to (`function-flows.yo`; `function_fits`): it may tie no two places that the place's
+type leaves independent, and may take no `static` where that takes any. Behind a `&mut` or in a cell the two types fit
+each other. A function type nested in the slot of another one says the same on both sides. E0923.
+
 ### 5.6 A literal and its slot
 
 A closure, `io.async`, `gen` or `coro` literal always fills a typed slot: an `Impl(...)` or `Dyn(...)` binding, a
