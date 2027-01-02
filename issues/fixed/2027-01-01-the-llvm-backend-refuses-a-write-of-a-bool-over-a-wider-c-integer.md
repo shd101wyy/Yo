@@ -3,7 +3,7 @@
 **Severity:** S3: the program is refused with the reason, and `--backend c` builds it.
 
 - Filed: 2027-01-01, found while the values of a header's fields were repaired.
-- Status: open. v0.2.100; before it, the LLVM backend refused each program with such a struct.
+- Status: fixed in v0.2.100; before it, the LLVM backend refused each program with such a struct.
 
 `flag.h` is `typedef struct { int on; int n; } Flag;`.
 
@@ -32,6 +32,8 @@ Build the value again, `Flag(on : true, n : f.n)`, or use `--backend c`.
 
 `_step` (`src/codegen/llvm/places.yo`) gives the address of the field, and the store at it writes the one byte of a `bool`. That would leave the other bytes of the `int` as they were.
 
-## Fix direction
+## Fix
 
-The place says how wide C has the field, and a store of a `bool` there writes an integer of that width.
+`wide_bool` (`src/codegen/llvm/places.yo`) says that a place ends at such a field and how many bytes C has for it, and `store_wide_bool` writes 1 or 0 in all of them, as C does. An address of the field (`flip(&mut f.on)`) was refused in the same words; now the C unit's check of it ends the build with E0968, as through `--backend c`.
+
+Test: `tests/cli-cases/a-value-of-a-header-has-its-yo-type`.

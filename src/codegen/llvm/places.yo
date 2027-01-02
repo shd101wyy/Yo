@@ -726,8 +726,13 @@ _truth_at :: (fn(p : &mut Printer, at : IrValue, bytes : usize, align : usize, r
   p.w.emit_store(in_memory, slot, usize(1));
   slot
 });
-/// One step from `spot`. `to_read`: nothing is written where it ends.
-_step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, to_read : bool, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+/// What the address of a place is for. A `bool` that C keeps in more bytes
+/// (`_bytes_in_c`) is read from a copy, is written by `store_wide_bool`, and is
+/// no place for other code.
+_PlaceUse :: enum(Read, Write, InC);
+derive(_PlaceUse, Copy, Clone, Eq(_PlaceUse));
+/// One step from `spot`.
+_step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, use : _PlaceUse, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
   next := try(step_type(body, &spot.ty, step).map_err(why => unprinted(Why.Form, why)));
   base := step_base(&spot.ty);
   // A field of an unsized struct that is not its tail is a sized place.
@@ -741,8 +746,8 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, to_read 
         label := match(&base, Rc(.Struct({ field_labels })) => field_labels.get_cloned(usize(i)).unwrap_or(String.new()), _ => String.new());
         in_c := try(_bytes_in_c(p, &base, &label));
         cond(
-          (to_read && (in_c > usize(0)) && (in_c <= usize(8))) => return(.Ok(Spot(at : _truth_at(p, at, in_c, usize(1)), more : .None, ty : next))),
-          (in_c != usize(1)) => return(.Err(unprinted(Why.Layout, `a write of ${label}, a bool that C has in ${in_c} bytes`))),
+          ((use == _PlaceUse.Read) && (in_c > usize(0)) && (in_c <= usize(8))) => return(.Ok(Spot(at : _truth_at(p, at, in_c, usize(1)), more : .None, ty : next))),
+          ((use == _PlaceUse.Write) && (in_c != usize(1))) => return(.Err(unprinted(Why.Layout, `a write of ${label}, a bool that C has in ${in_c} bytes`))),
           true => ()
         );
       });
@@ -797,27 +802,68 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, to_read 
 _starts_behind :: (fn(body : &Body, row : &Place, ensures(!yes || (row.step_count > u32(0)))) -> (yes : bool))(
   (row.step_count > u32(0)) && match(body.steps(usize(row.first_step)), .DerefRef(_) => true, .DerefRaw => true, .DerefOwn(_) => true, _ => false)
 );
-/// The address of `place`, as `spot_of`. `to_read`: it is only read, so a
-/// copy of a C object will do, which is all C has of a macro.
-_spot :: (fn(p : &mut Printer, body : &Body, place : PlaceId, to_read : bool, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+/// The address of `place`, as `spot_of`. What is only read may be a copy of a C
+/// object, which is all C has of a macro.
+_spot :: (fn(p : &mut Printer, body : &Body, place : PlaceId, use : _PlaceUse, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
   row := body.places(usize(place));
   start := match(
     p.outside.get(&row.local).cloned(),
-    (.Some(object) && (to_read || _starts_behind(body, &row))) => try(_copy_from_c(p, &object, &body.locals.index(usize(row.local)).ty)),
+    (.Some(object) && ((use == _PlaceUse.Read) || _starts_behind(body, &row))) => try(_copy_from_c(p, &object, &body.locals.index(usize(row.local)).ty)),
     _ => try(slot_of(p, body, row.local))
   );
   mut(spot) := Spot(at : start, more : .None, ty : Rc.clone(body.locals.index(usize(row.local)).ty));
   (mut(i) : u32) = u32(0);
   while(i < row.step_count, i = (i + u32(1)), {
-    spot = try(_step(p, body, &spot, body.steps(usize(row.first_step + i)), to_read));
+    spot = try(_step(p, body, &spot, body.steps(usize(row.first_step + i)), use));
   });
   .Ok(spot)
 });
 /// The address of `place`: each index and each pointer of its path is read
 /// now.
-spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, false));
+spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, _PlaceUse.Write));
 /// The address of the value `place` holds now, which nothing is written to.
-spot_to_read :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, true));
+spot_to_read :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, _PlaceUse.Read));
+/// A field that is a `bool` to the program and has another number of bytes in the
+/// header's struct `owner`.
+WideBool :: struct(owner : TypeValue, field : usize, bytes : usize);
+derive(WideBool, Clone);
+/// The field that `place` ends at, when it is such a one.
+wide_bool :: (fn(p : &Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(match(&r, .Ok(.Some(found)) => (found.bytes != usize(1)), _ => true))) -> (r : Result(Option(WideBool), Unprinted)))({
+  row := body.places(usize(place));
+  if(row.step_count == u32(0), {
+    return(.Ok(.None));
+  });
+  last := ((row.first_step + row.step_count) - u32(1));
+  field := match(body.steps(usize(last)), .Field(i) => usize(i), _ => return(.Ok(.None)));
+  (mut(ty) : TypeValue) = Rc.clone(body.locals.index(usize(row.local)).ty);
+  for(row.first_step .. last, s => {
+    ty = try(step_type(body, &ty, body.steps(usize(s))).map_err(why => unprinted(Why.Form, why)));
+  });
+  owner := step_base(&ty);
+  if(get_adopted_extern_c_type(&owner).is_none() || !is_bool_type(&step_base(&try(step_type(body, &ty, body.steps(usize(last))).map_err(why => unprinted(Why.Form, why))))), {
+    return(.Ok(.None));
+  });
+  label := match(&owner, Rc(.Struct({ field_labels })) => field_labels.get_cloned(field).unwrap_or(String.new()), _ => String.new());
+  bytes := try(_bytes_in_c(p, &owner, &label));
+  .Ok(if(bytes == usize(1), Option(WideBool).None, Option(WideBool).Some(WideBool(owner : owner, field : field, bytes : bytes))))
+});
+/// Store the `bool` `v` at `place`, the field `wide`, as C does: 1 or 0 in all
+/// its bytes.
+store_wide_bool :: (fn(p : &mut Printer, body : &Body, place : PlaceId, wide : &WideBool, v : Held, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  if((wide.bytes == usize(0)) || (wide.bytes > usize(8)), {
+    return(.Err(unprinted(Why.Layout, `a write of a bool that C has in ${wide.bytes} bytes`)));
+  });
+  at := try(_spot(p, body, place, _PlaceUse.InC)).at;
+  ty := IrType.Int(u32(wide.bytes * usize(8)));
+  stored := match(
+    v,
+    .Word(word) => p.w.emit_int_cast(word, ty, false),
+    .Zero => p.w.const_zero(ty),
+    _ => return(.Err(unprinted(Why.Form, String.from("a bool that is no scalar"))))
+  );
+  p.w.emit_store(stored, at, usize(1));
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // The tag of an enum
 // ---------------------------------------------------------------------------
@@ -975,4 +1021,4 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
 });
 export(KnownObject, StaticObject, StepAt, TaskAt, PlaceInScope, DebugState, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(own_shape, as_stored, shape_layout_at, value_base, field_offset, member_offset, member_at, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
+export(own_shape, as_stored, shape_layout_at, value_base, field_offset, member_offset, member_at, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, WideBool, wide_bool, store_wide_bool, TagBytes, tag_bytes, store_variant, variant_index);
