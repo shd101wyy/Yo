@@ -599,7 +599,7 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
   of an aborted `UnixListener.accept`, and a test that expected an aligned buffer. All are fixed.
 - musl gives a thread 128 KiB of stack unless the executable says more, and lld's threads need more for ThinLTO
   ([issue](../../issues/fixed/2027-01-02-the-bundled-linker-dies-on-a-long-loop.md)). `yo-cc` has 8 MiB for it from 22.1.8-4, whose
-  Linux archives are those of 22.1.8-3 with that one field changed (`scripts/toolchain/thread-stacks.py`, run 53268851079). The id is one
+  Linux archives are those of 22.1.8-3 with that one field changed (`scripts/toolchain/thread-stacks.py`, run 53269369836). The id is one
   for all hosts, so the macOS and Windows archives are the same files under the new name.
 - `yo toolchain install` over the network, x86_64: 13 to 15 s, direct and through a proxy. A download that is cut off is
   refused and leaves nothing behind.
