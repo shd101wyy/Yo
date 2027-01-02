@@ -1,0 +1,121 @@
+// A `&mut` of a constant (`E.V`, `Option(T).None`, `i32.MAX`): a call is given
+// a fresh temporary that holds it, which is dropped with what was written
+// there, and no value may hold such a reference
+// (issues/fixed/2027-01-02-a-mut-of-a-constant-variant-in-a-returned-value-is-of-one-static-object.md,
+// issues/fixed/2027-01-02-a-constant-lent-mut-has-no-drop-and-its-function-has-no-c.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ sleep } :: import("std/sys/timer");
+Light :: enum(Off, On, Named(name : String));
+long :: (fn() -> String)(String.from("a text that is long enough to be on the heap"));
+switch :: (fn(l : &mut Light) -> bool)({
+  was_off := match(l, .Off => true, _ => false);
+  l.* = .On;
+  was_off
+});
+fill :: (fn(a : &mut Option(String), n : i32) -> bool)({
+  a.* = .Some(long());
+  a.*.is_some() && (n > i32(0))
+});
+filled :: (fn(a : &mut Option(String)) -> &mut(Option(String), a))({
+  a.* = .Some(long());
+  a
+});
+test("a constant lent `&mut` to a call is a fresh temporary each time", {
+  assert(switch(&mut Light.Off), "the first");
+  assert(switch(&mut Light.Off), "the second");
+  assert(match(Light.Off, .Off => true, _ => false), "the constant");
+});
+test("what a call writes to a constant's temporary is dropped", {
+  clear :: (fn(a : &mut Option(String)) -> unit)({
+    a.* = .None;
+  });
+  clear(&mut Option(String).None);
+  assert(fill(&mut Option(String).None, i32(1)), "filled");
+  assert(Option(String).None.take().is_none(), "a method takes one");
+  assert(filled(&mut Option(String).None).*.is_some(), "a reference into it, in its statement");
+});
+test("a constant's temporary in a loop, a condition and an arm", {
+  (mut(i) : i32) = i32(1);
+  (mut(n) : i32) = i32(0);
+  while(i < i32(4), i = (i + i32(1)), {
+    if(fill(&mut Option(String).None, i) && fill(&mut Option(String).None, i), {
+      n = (n + i32(1));
+    });
+    match(
+      i,
+      i32(2) => {
+        _r := fill(&mut Option(String).None, i);
+      },
+      _ => assert(fill(&mut Option(String).None, i), "an arm")
+    );
+  });
+  assert(n == i32(3), "three rounds");
+});
+test("a function that is left while a constant is lent drops it", {
+  early :: (fn(r : Result(i32, i32)) -> Result(bool, i32))(.Ok(fill(&mut Option(String).None, try(r))));
+  assert(early(.Ok(i32(1))).is_ok(), "through");
+  assert(early(.Err(i32(2))).is_err(), "left");
+});
+Counted :: struct(at : Option(*i32));
+impl(
+  Counted,
+  Drop(
+    drop : (self) -> match(
+      self.at,
+      .Some(p) => unsafe({
+        p.* = (p.* + i32(1));
+      }),
+      .None => ()
+    )
+  )
+);
+put :: (fn(a : &mut Option(Counted), at : *i32) -> unit)({
+  a.* = .Some(Counted(at : .Some(at)));
+});
+test("a constant's temporary ends with its statement", {
+  mut(n) := i32(0);
+  at := addr_of(n);
+  put(&mut Option(Counted).None, at);
+  assert(n == i32(1), "after the statement");
+  put(&mut Option(Counted).None, at);
+  assert(n == i32(2), "after the next");
+});
+test("a constant lent in a task", {
+  task := io.async((io : Io) => {
+    first := fill(&mut Option(String).None, i32(1));
+    io.await(sleep(u64(1), io));
+    first && fill(&mut Option(String).None, i32(1))
+  });
+  assert(io.await(task), "both");
+});
+// No value holds a `&mut` of a constant: it would be the same object in each
+// of them, or a temporary that has ended.
+Holder :: struct(l : &mut(Light, static));
+comptime_expect_error(in_a_result :: (fn() -> Option(&mut(Light, static)))(.Some(&mut Light.Off)), "lends a temporary");
+comptime_expect_error(in_a_field :: (fn() -> Holder)(Holder(l : &mut Light.Off)), "lends a temporary");
+comptime_expect_error(
+  in_a_local :: (fn() -> unit)({
+    _o := Option(&mut Light).Some(&mut Light.Off);
+  }),
+  "lends a temporary"
+);
+comptime_expect_error(
+  in_a_list :: (fn() -> unit)({
+    mut(l) := ArrayList(&mut Light).new();
+    l.push(&mut Light.Off);
+  }),
+  "lends a temporary"
+);
+comptime_expect_error(
+  of_a_number :: (fn() -> unit)({
+    _o := Option(&mut i32).Some(&mut i32.MAX);
+  }),
+  "lends a temporary"
+);
+// A `&` may: nothing is written through it.
+shared :: (fn() -> Option(&(Light, static)))(.Some(&Light.On));
+test("a value holds a `&` of a constant", {
+  assert(match(shared(), .Some(l) => match(l, .On => true, _ => false), .None => false), "on");
+});

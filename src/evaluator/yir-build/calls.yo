@@ -464,6 +464,8 @@ _names_a_variant :: (fn(lx : &Lower, node : &AstExpr, ensures(!names || !ast_exp
 });
 /// The place a `&mut` of `place` is taken of. A variant without a payload is a
 /// constant, whose one object is read-only: what `E.B.bump()` lends is a copy.
+/// One with drop glue is in a temporary of its own (`static_place`), whose
+/// scheduled drop releases what was written there: that is what is lent.
 _written_through :: (
   fn(
     lx : &mut Lower,
@@ -474,7 +476,9 @@ _written_through :: (
     ensures(usize(at) < lx.b.body.places.len())
   ) -> (at : PlaceId)
 )({
-  if(!_names_a_variant(&lx.*, node), {
+  lent := lx.b.body.places(usize(place));
+  own := ((lent.step_count == u32(0)) && (lx.b.body.locals(usize(lent.local)).kind == LocalKind.Temp));
+  if(own || !_names_a_variant(&lx.*, node), {
     return(place);
   });
   bits := bits_of(lx, place, ty, node);
@@ -512,12 +516,6 @@ _lend :: (
   );
   lends.activation = Option(Label).Some(label);
   s := lx.assign(at, Rvalue.Ref(is_mut : true, place : lent, activation : .Some(label)), p);
-  // A constant's temporary has no scheduled drop.
-  holder := lx.b.body.places(usize(place)).local;
-  constant := match(lx.info_opt(node), .Some(info) => match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false), .None => false);
-  if(constant && (lx.b.body.locals(usize(holder)).kind == LocalKind.Temp), {
-    lx.lent_constants.push(holder);
-  });
   if(s != NO_STMT, {
     lends.refs.push(s);
   });
