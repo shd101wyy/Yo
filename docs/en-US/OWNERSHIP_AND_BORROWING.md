@@ -1146,6 +1146,8 @@ export(main);
   reference matched bare) binds as a `&` reference to its referent: writing
   through it, or storing it in a `&mut` slot, is E0908. A borrowing
   destructuring through a `&` source binds a `&mut` field the same way.
+- `.Some(mut(v))` under a borrowed scrutinee binds a copy of the part, so the
+  part must be `Copy`; any other is E0901. Write `.Some(v) => { mut(w) := v.clone(); … }`.
 
 ## Closures
 
