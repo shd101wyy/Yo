@@ -16,6 +16,7 @@
 { TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { type_key } :: import("../../types/type-key.yo");
+{ first_type_visit } :: import("../../types/utils.yo");
 { PositionKind, TypeWalk, TypeView, TypeBinding, TypePositions, Position, VariableSlot, VariableFlow, BoundFlow, bound_flows, AssociatedOrigin, ShapeError, type_view, positions, relate, bind_from_instance, bindings_by_instance, associated_origins, said_of, taken_associated, variables_of_signature, variables_in, written_by, function_of, one_with } :: import("./relate.yo");
 /// An impl of a trait for a type, as it is written: the type it is for and the trait,
 /// over its binders, and its `where`: `bounded(i)` has the trait `traits(i)`.
@@ -1152,12 +1153,42 @@ _slots_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayLi
 /// `into`, and each function type in the slots of another one or of a `Dyn`. Neither has a
 /// position for the origins that its members name, so nothing follows one of them from the
 /// first to the second. The function type that is the value's own is not compared.
-dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeView, into : &TypeView, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))(_dyns_fit(w, &from.ty, &from.bindings, &into.ty, &into.bindings, usize(0), false));
+dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeView, into : &TypeView, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  mut(met) := ArrayList(TypeValue).new();
+  if(Rc.ptr_eq(&from.ty, &into.ty) || !_holds_members(&from.ty, &from.bindings, &mut met), {
+    return(.Ok(true));
+  });
+  _dyns_fit(w, &from.ty, &from.bindings, &into.ty, &into.bindings, usize(0), false)
+});
+/// Whether a `Dyn` or a function stands in `ty`, each of whose parts is looked at once.
+_holds_members :: (fn(ty : &TypeValue, bindings : &ArrayList(TypeBinding), met : &mut ArrayList(TypeValue), ensures(met.len() >= old(met.len()))) -> (yes : bool))({
+  own := _type_of_variable(ty, bindings);
+  if(!first_type_visit(met, &own), {
+    return(false);
+  });
+  if(match(&own, Rc(.DynT({ required_trait_types : _ })) => true, _ => function_of(&own).is_some()), {
+    return(true);
+  });
+  parts := match(
+    Rc.clone(own),
+    Rc(.Reference(to, _, _)) => return(recur(&to, bindings, met)),
+    Rc(.SliceT(element)) => return(recur(&element, bindings, met)),
+    Rc(.Array({ element })) => return(recur(&element, bindings, met)),
+    Rc(.Tuple(_, fields)) => Rc.clone(fields),
+    Rc(.Struct({ type_arguments })) => Rc.clone(type_arguments),
+    Rc(.EnumT({ type_arguments })) => Rc.clone(type_arguments),
+    _ => return(false)
+  );
+  for(&parts.*.items, part => if(recur(part, bindings, met), {
+    return(true);
+  }));
+  false
+});
 _dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayList(TypeBinding), into : &TypeValue, into_bindings : &ArrayList(TypeBinding), depth : usize, in_slot : bool, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(16)) || Rc.ptr_eq(from, into)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
   if(Rc.ptr_eq(from, into), {
     return(.Ok(true));
   });
-  // No type that is written is as deep.
+  // A `Dyn` or a function this deep in a type is not compared.
   if(depth > usize(16), {
     return(.Ok(false));
   });
