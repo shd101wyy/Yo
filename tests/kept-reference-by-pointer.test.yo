@@ -1,0 +1,114 @@
+// A `&T` whose slot spells its origin may be kept by what the signature does not
+// show, so it is passed by pointer; and what is called by its type alone, a
+// function value or the `call` of a `Dyn(Fn(...))`, takes each `&T` by pointer,
+// since an origin is no part of a type
+// (issues/fixed/2027-01-02-a-reference-that-a-closure-or-a-dyn-keeps-points-into-the-callees-dead-frame.md,
+// issues/fixed/2027-01-02-a-function-value-of-a-static-reference-reads-the-pointer-as-the-value.md).
+//
+// `kept-reference-by-pointer-loan-facts.test.yo` has the shapes that only the
+// loan-facts pass accepts.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+P :: struct(a : i64, b : i64, c : i64);
+K :: P(a : i64(7), b : i64(8), c : i64(9));
+_digits :: (fn(v : &P) -> i64)((v.a * i64(100)) + (v.b * i64(10)) + v.c);
+/// A call that writes over a frame that is gone.
+_clobber :: (fn(n : i64) -> i64)({
+  mut(xs) := Array(i64, usize(64)).fill(i64(-1));
+  for(usize(0) .. usize(64), i => {
+    xs(i) = (n + i64(i));
+  });
+  xs(usize(3)) - xs(usize(3))
+});
+// ---------------------------------------------------------------------------
+// A closure keeps its argument in what a captured reference leads to
+// ---------------------------------------------------------------------------
+_keep_nested :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
+  mut(out) := Option(&(P, q)).None;
+  (mut(f) : Impl(FnMut(a : &(P, q)) -> unit)) = ({ &mut out }(a) => {
+    (mut(g) : Impl(FnMut(b : &(P, q)) -> unit)) = ({ out }(b) => {
+      out.* = .Some(b);
+    });
+    g(a);
+  });
+  f(v);
+  f(w);
+  noise := _clobber(v.a);
+  match(out, .Some(p) => (_digits(p) + noise), .None => i64(0))
+});
+test("a reference that a closure keeps is the caller's", {
+  x := P(a : i64(1), b : i64(2), c : i64(3));
+  y := P(a : i64(4), b : i64(5), c : i64(6));
+  assert(_keep_nested(&x, &y) == i64(456), "the last one, as it is");
+});
+// ---------------------------------------------------------------------------
+// A function value
+// ---------------------------------------------------------------------------
+_lent :: (fn(v : &P) -> i64)(_digits(v));
+_static :: (fn(v : &(P, static)) -> i64)(_digits(v) + i64(1000));
+_twice :: (fn(v : &P, by : &i64, out : &mut i64) -> unit)({
+  out.* = (_digits(v) * by.*);
+});
+_call_static :: (fn(h : (fn(v : &(P, static)) -> i64)) -> i64)(h(&K));
+_call_lent :: (fn(h : (fn(v : &P) -> i64), v : &P) -> i64)(h(v));
+Held :: struct(over_static : (fn(v : &(P, static)) -> i64), over_any : (fn(v : &P) -> i64));
+test("a function of any reference stands where one of a static reference is asked for", {
+  assert(_call_static(_static) == i64(1789), "its own kind");
+  assert(_call_static(_lent) == i64(789), "a looser one");
+  x := P(a : i64(1), b : i64(2), c : i64(3));
+  assert(_call_lent(_lent, &x) == i64(123), "through its own type");
+});
+test("a function value in a field and in a list", {
+  x := P(a : i64(1), b : i64(2), c : i64(3));
+  h := Held(over_static : _lent, over_any : _lent);
+  assert((h.over_static)(&K) == i64(789), "a static slot");
+  assert((h.over_any)(&x) == i64(123), "any slot");
+  xs := ArrayList((fn(v : &P) -> i64)).from([_lent, _digits]);
+  (mut(sum) : i64) = i64(0);
+  for(&xs, f => {
+    sum = (sum + (f.*)(&x));
+  });
+  assert(sum == i64(246), "two elements");
+  (k : (fn(v : &P, by : &i64, out : &mut i64) -> unit)) = _twice;
+  mut(got) := i64(0);
+  k(&x, &i64(2), &mut got);
+  assert(got == i64(246), "a value among others, and no result");
+});
+// ---------------------------------------------------------------------------
+// A Dyn(Fn(...))
+// ---------------------------------------------------------------------------
+_through_dyn :: (fn(h : &Dyn(Fn(v : &(P, static)) -> i64)) -> i64)(h(&K));
+_through_any :: (fn(h : &Dyn(Fn(v : &P) -> i64), v : &P) -> i64)(h(v));
+test("a Dyn(Fn) of a static reference holds a closure of any reference", {
+  n := i64(5);
+  (c : Impl(Fn(v : &P) -> i64)) = ({ n }(v) => (_digits(v) + n));
+  assert(_through_dyn(dyn(&c)) == i64(794), "a looser closure");
+  (d : Impl(Fn(v : &(P, static)) -> i64)) = ({ n }(v) => (_digits(v) - n));
+  assert(_through_dyn(dyn(&d)) == i64(784), "its own kind");
+  x := P(a : i64(1), b : i64(2), c : i64(3));
+  assert(_through_any(dyn(&c), &x) == i64(128), "through its own type");
+  (b : Box(Dyn(Fn(v : &P) -> i64))) = dyn(Box.new({ n }(v : &P) => (_digits(v) * n)));
+  assert(b.*(&x) == i64(615), "an owned one");
+});
+test("a Dyn(Fn) holds a function", {
+  x := P(a : i64(1), b : i64(2), c : i64(3));
+  (k : (fn(v : &P) -> i64)) = _lent;
+  assert(_through_any(dyn(&k), &x) == i64(123), "lent");
+  (b : Box(Dyn(Fn(v : &P) -> i64))) = dyn(Box.new(_lent));
+  assert(b.*(&x) == i64(123), "owned");
+});
+// ---------------------------------------------------------------------------
+// A closure parameter
+// ---------------------------------------------------------------------------
+_each :: (fn(generic(q : Origin), v : &(P, q), f : Impl(Fn(a : &(P, q)) -> i64)) -> i64)(f(v));
+_each_static :: (fn(f : Impl(Fn(a : &(P, static)) -> i64)) -> i64)(f(&K));
+test("a closure, a looser closure and a function at a slot that names an origin", {
+  x := P(a : i64(1), b : i64(2), c : i64(3));
+  n := i64(1);
+  assert(_each(&x, { n }(a) => (_digits(a) + n)) == i64(124), "a literal");
+  (g : Impl(Fn(a : &P) -> i64)) = ({ n }(a) => (_digits(a) - n));
+  assert(_each(&x, g) == i64(122), "a closure of any reference");
+  assert(_each(&x, _lent) == i64(123), "a function of any reference");
+  assert(_each_static(_static) == i64(1789), "a function of a static reference");
+  assert(_each_static(_lent) == i64(789), "and one of any at the same slot");
+});
