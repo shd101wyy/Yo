@@ -29,6 +29,8 @@ Testing the last arm again would not be enough: a part that an earlier test look
 
 The `match` lends the matched place, shared, from the first test to the end of each guard, whatever form the scrutinee has (E0911). The same holds for what the bindings of the arm reach, because the guard runs after they are made: the part that a binding of a consuming `match` took, which goes back when the guard fails, and the place that a `&mut` binding refers to. A `&mut` binding becomes one when the guard has held, so a guard may read the matched place beside it, and the body of an arm writes the place as before.
 
+The same fault had a second way in: a guard can leave the value alone and point the matched reference at another one. `match(r, .A(_) => …, (.O(_) && { r = &b0; false }) => …, .O(b) => b.*.*)` with `b0 := N.A(usize(5))` reads the 5 as an address too, since each arm looks up `r.*` again. So the `match` also lends each reference on the way to the place, for itself alone: the guard may not write `r`, and may write what stands beside it.
+
 A guard that always holds, or that no arm with a payload follows, is refused as well: the rule does not depend on the other arms.
 
 One right shape is refused now, as in Rust: in `match(&mut e, …)` a guard may not read `e` by its name, where until now it could if no later arm looked at it. The `match` looks through a `&mut` of `e` to the end of each guard. The guard reads it through a binding, or the `match` takes `&e`.

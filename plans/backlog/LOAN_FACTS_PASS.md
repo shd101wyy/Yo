@@ -406,7 +406,10 @@ local is an index and cannot fail to resolve.
 - **What a guard may not write** (2027-01-02). The `match` lends the scrutinee's place, shared, before the first
   test, and reads that `&` at the end of each guard; the part a binding took and the place a `&mut` binding refers
   to are lent the same way. A `&mut` binding of a guarded arm is a two-phase `ref`, activated by a `read` of the
-  binding where the arm begins, so that it stands beside the lend while the guard runs.
+  binding where the arm begins, so that it stands beside the lend while the guard runs. Each arm looks the place up
+  again, so each reference on the way to it (`r` of `r.*`), each raw pointer and each index local is lent too, for
+  itself alone (`guard-path`, a shallow loan, §5.3): `r = &other` in a guard is E0911, and a write beside `r` in the
+  same capture record or struct is not.
 - **The bindings**, each an `assign` to a local:
   a consuming arm `b = use(move scrut.path)`; a binding below a `Box`, `Rc` or `Arc` pattern
   (`_ArmOwnership.borrowed`) `b = ref(&, scrut.path)`; a borrowed scrutinee `b = ref(mode, e.path)`, and a
@@ -592,6 +595,10 @@ above. The first pass may only accept.
   | --- | --- | --- |
   | storage | `assign`; `storage_dead`; a `drop` without `uses-origins` | any `deref-ref` |
   | deep | `copy`, `move`, `read`, `ref`, a two-phase activation; a `drop` with `uses-origins` | a `deref-ref(&)` |
+
+  A **shallow loan** (`Loan.shallow`, a `guard-path` lend; 2027-01-02) is of its place alone: an access at a longer path
+  does not overlap it. An access at the place or at a prefix of it does, by the table. The two paths are compared
+  whole and not in normal form, so that a write beside the lent place in one `Box` is free (`_overlaps_shallow`).
 
   A `drop` with `uses-origins` is deep only for a loan its destructors can reach: some type from the dropped place to
   the first `deref-ref` of `rest` has a `Drop` that may read what the type's origins name. A field beside that way

@@ -430,7 +430,7 @@ makes the frame.
   lowering it has both ids: the node as written and the node it became.
 - A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `drop-stmt` (the
   drop of a temporary right after the statement that lent it), `old-value`, `try`, `contract`,
-  `clone-expansion`, `step-pin`, `guard-rebind`, `guard-lend`, `frame` (L6).
+  `clone-expansion`, `step-pin`, `guard-rebind`, `guard-lend`, `guard-path`, `frame` (L6).
 - A local has its declaration token. A temporary has the token of the sub-expression it holds.
 - A diagnostic of a pass over YIR is reported at the token. From L4 the C carries `#line` from the same tokens.
 

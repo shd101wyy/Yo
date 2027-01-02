@@ -210,7 +210,8 @@ accepted. How the bindings hold the matched value is the next section's.
 
 A guard may read the matched value and the arm's bindings, and may not write,
 move or lend them with `&mut` (E0911): the arms after it rely on what the
-patterns before it found. The body of an arm runs when its guard has held, and
+patterns before it found. Nor may it point a matched reference elsewhere: in
+`match(r, …)` a guard with `r = &other` is E0911. The body of an arm runs when its guard has held, and
 may write the matched place:
 
 ```yo

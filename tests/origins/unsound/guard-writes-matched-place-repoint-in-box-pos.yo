@@ -1,0 +1,25 @@
+// expect: accept
+// The matched place and the field that the guard writes are in one `Box`, and a reference stands between them.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+S :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : &(N, q), z : i32));
+mk :: (fn(generic(q : Origin), r : &(N, q), z : i32) -> S(q))(S(q)(r : r, z : z));
+main :: (fn() -> unit)({
+  a := N.O(Box.new(i32(7)));
+  v := mk(&a, i32(0));
+  mut(s) := Box.new(v);
+  k := match(
+    &s.*.r.*,
+    .A(_) => i32(0),
+    (
+      .O(_) && {
+        s.*.z = i32(1);
+        false
+      }
+    ) => i32(1),
+    .O(b) => (b.*.* + s.*.z)
+  );
+  println(&k);
+});
+export(main);
