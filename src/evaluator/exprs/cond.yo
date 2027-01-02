@@ -52,7 +52,24 @@
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message } :: import("../../error.yo");
-{ merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms, witness_as_bool_note, adopt_byte_pointer_literal, arm_solves_slot, reject_second_hidden_result } :: import("../utils.yo");
+{
+  merge_and_check_envs,
+  reject_mixed_closure_arms,
+  reset_sibling_flow_state,
+  keep_last_arm_moves,
+  consume_case_body_temp_var,
+  arm_solves_slot,
+  attach_temp_variable_to_expr,
+  adopt_never_type,
+  adopt_byte_pointer_literal,
+  local_borrow_flow_region_begin,
+  local_borrow_flow_region_end,
+  CondConditionMove,
+  cond_condition_moves,
+  drop_cond_condition_moves_in_earlier_arms,
+  witness_as_bool_note,
+  reject_second_hidden_result
+} :: import("../utils.yo");
 { clause_head_of_check, condition_type_error } :: import("../clause-message.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -197,6 +214,9 @@ evaluate_cond :: (
     case_env := Rc.clone(pstmt.case_env);
     // Evaluate condition with expected type = bool.
     old_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : t_bool(), env : Rc.clone(case_env))));
+    // A condition after the first runs only when the earlier ones are false
+    // (cluster 4's regions: a kill inside it lies on those paths only).
+    cond_region := if(ec_i > usize(0), Option(usize).Some(local_borrow_flow_region_begin()), Option(usize).None);
     cond_log_start := branch_init_log_len();
     // The condition of a spliced check is the clause, which writes nothing of
     // the program (E0959).
@@ -214,6 +234,7 @@ evaluate_cond :: (
     );
     ctx.clause_env = prev_clause_env;
     evaluated_cond_expr := try(evaluated_cond);
+    match(cond_region, .Some(cr) => local_borrow_flow_region_end(cr), .None => ());
     cond_moves.push(if(ec_i > usize(0), cond_condition_moves(&case_env, cond_log_start), ArrayList(CondConditionMove).new()));
     ctx.expected_type = old_expected;
     // Require that the evaluator produced ExprInfo.
@@ -511,6 +532,8 @@ evaluate_cond :: (
               begin_branch_group_arm();
               reset_sibling_flow_state(&ec_item.case_env, &prev_arm_body);
               bir_start_a := branch_init_log_len();
+              // The arm runs on some paths only (cluster 4's regions).
+              arm_region := local_borrow_flow_region_begin();
               evaluated_case_body := try(
                 evaluate_begin_expression(
                   &ec_item.case_body_expr,
@@ -520,6 +543,7 @@ evaluate_cond :: (
                   false
                 )
               );
+              local_borrow_flow_region_end(arm_region);
               push_arm_init_range(&mut arm_ranges, ast_expr_id(&evaluated_case_body), bir_start_a, branch_init_log_len());
               prev_arm_body = Option(AstExpr).Some(Rc.clone(ec_item.case_body_expr));
               if(arm_untaken_ct, {

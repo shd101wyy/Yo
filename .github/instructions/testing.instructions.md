@@ -660,7 +660,11 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
   one stripe of the byte-sorted program list (CI runs four), `JOBS=n` that many programs at once. The programs of
   `tests/origins/facts/review/` have the same header and run with them, and so do those of `tests/origins/accepted/`:
-  right programs that the tree borrow checker refused until v0.2.99, each with its issue.
+  right programs that the tree borrow checker alone refused until v0.2.99, each with its issue. A header
+  speaks of the loan-facts pass alone (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which
+  is what a user gets, and one that the pass accepts and the tree checker refuses has a row with its code in
+  `tests/origins/BOTH-REFUSE.tsv` (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). A language test cannot hold such a
+  program.
 - **`QUICK=1`** makes `origins-unsound.sh` and `origins-corpus.sh` check 100 programs in one
   process (`scripts/check-programs.sh`), for a look while you work: the prelude is 20 of the 20.4 G instructions of
   such a check. **It is no gate.** The checker's verdict has depended on what the process checked before, and a
@@ -681,6 +685,12 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   instead). Every divergence is a `tests/origins/rust/DIVERGENCES.tsv` row (`design`, `parity`,
   `polonius` or `hole`); an unexplained one, or a listed one that no longer diverges, fails. A new corpus
   row with a Rust analogue gets its twin in the same PR. CI: `origins-rustc-diff.yml`.
+- G-E, `scripts/check-origin-sinks.sh`: without arguments a grep gate (`local_borrow_register` only from
+  its listed binding sites, the conflict check only from `local_borrow_access`, every lowering of the
+  plan's §5 table calls its sink; a new lowering adds a `LOWERINGS` line). `--totality` with
+  `YO=<binary>` runs `YO_AUDIT_ORIGIN_TOTALITY=1 yo check` over `./src`, `./std`, the corpus and the
+  reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
+  but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
 - The ledgers of the lowered IR (`tests/origins/facts/README.md`; CI job `yir-ledgers`). `scripts/yir-lower-all.sh` adds
   up the builder's `[yir]` counts over `./src`, `./std` and the tests, and keeps its logs under `OUT=<dir>`; its leg in CI
   is a gate. `scripts/yir-facts-ablation.sh` says which rules of the loan-facts pass the programs of `tests/origins/` need; nothing runs it in CI.
