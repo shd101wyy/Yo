@@ -403,6 +403,10 @@ local is an index and cannot fail to resolve.
   before the guard runs, and an arm whose guard fails hands the scrutinee to the next arm, which binds again
   (`match.yo`, `_commit_guard_copies`); a guard may copy a binding and may not move one (`reject_guard_moves`).
   The guard is a one-expression block.
+- **What a guard may not write** (2027-01-02). The `match` lends the scrutinee's place, shared, before the first
+  test, and reads that `&` at the end of each guard; the part a binding took and the place a `&mut` binding refers
+  to are lent the same way. A `&mut` binding of a guarded arm is a two-phase `ref`, activated by a `read` of the
+  binding where the arm begins, so that it stands beside the lend while the guard runs.
 - **The bindings**, each an `assign` to a local:
   a consuming arm `b = use(move scrut.path)`; a binding below a `Box`, `Rc` or `Arc` pattern
   (`_ArmOwnership.borrowed`) `b = ref(&, scrut.path)`; a borrowed scrutinee `b = ref(mode, e.path)`, and a
