@@ -22,7 +22,7 @@
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Token } :: import("../../token.yo");
-{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, Reason, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure, can_be_filled } :: import("./relate.yo");
 { impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of, impl_stores, gives_a_named_origin, takes_a_named_origin, with_supertraits, dyns_fit, hidden_fits } :: import("./ties.yo");
@@ -610,7 +610,8 @@ _ref :: (
   // nothing (R-GLOBAL).
   kept := match(body.locals(usize(body.places(usize(place)).local)).kind, .Global => false, _ => !p.raw);
   if(kept, {
-    _l := d.facts.add_loan(Loan(stmt : stmt, is_mut : is_mut, place : place, into : own, activation : activation, of_reference : of_reference));
+    shallow := match(body.provenance.get(usize(stmt)), .Some(why) => (why.reason == Option(Reason).Some(Reason.GuardPath)), .None => false);
+    _l := d.facts.add_loan(Loan(stmt : stmt, is_mut : is_mut, place : place, into : own, activation : activation, of_reference : of_reference, shallow : shallow));
     (mut(i) : usize) = p.through.len();
     (mut(shared) : bool) = false;
     while((i > usize(0)) && !shared, i = (i - usize(1)), {

@@ -754,6 +754,10 @@ area :: (fn(s : Shape) -> i32)(
 - **An arm that can never run is E0608**: a duplicate variant/literal, any arm after a catch-all, a range
   inside an earlier one, `(1 | 1)`, an empty range `(5..5)`, a GADT variant the scrutinee excludes. An arm
   the earlier arms cover only TOGETHER is a warning. Invalid pattern: E0609.
+- **A guard reads the matched place and the arm's bindings, and never writes, moves or `&mut`-lends them**
+  (E0911, also where it always holds), nor re-points a matched reference (`r = &b` in `match(r, …)`): write in
+  the arm's body. A call in the guard of a `match` over a `mut`
+  module-level place is refused too, since it can reach the place: match a copy.
 - Every form works in an `io.async` arm that awaits, and `io.await(...)` may appear anywhere in an arm
   (`tests/match-async-arms.test.yo`).
 
