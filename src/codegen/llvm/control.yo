@@ -12,12 +12,15 @@
 //! The signature is the C function's (`calls.yo`), so C calls it and it calls C.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, stmt_token, BodyKind, StmtId, Operand, TargetList } :: import("../../yir/body.yo");
+{ Token } :: import("../../token.yo");
+{ t_bool } :: import("../../types/creators.yo");
+{ Body, stmt_token, BodyKind, StmtId, PlaceId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
-{ Printer, kept_of, store, slot_of, spot_of } :: import("./places.yo");
+{ field_member } :: import("../yir/places.yo");
+{ Printer, Held, kept_of, store, slot_of, spot_of, wide_bool, store_wide_bool } :: import("./places.yo");
 { operand_word, rvalue, check } :: import("./ops.yo");
 { Convention, convention, emitted_sig, declare, name_functions, take_params, give_result, give_cell, cell_of_result, call, convert_in_c, type_id_in_c, future_of_value, drop_place } :: import("./calls.yo");
 { name_objects } :: import("./boundary.yo");
@@ -80,14 +83,30 @@ _branch :: (fn(p : &mut Printer, body : &Body, operand : Operand, targets : Targ
   p.w.emit_trap();
   .Ok(())
 });
+/// The address `rv` of `place`. A `bool` of a header's struct that C has in
+/// other bytes has none for the program: the C unit's check of it ends the
+/// build with E0968, as through C, and nothing reads what stands here.
+_lent :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, place : PlaceId, rv : &Rvalue, at : &Token, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(
+  match(
+    try(wide_bool(p, body, place)),
+    .Some(wide) => {
+      if(!n.takes_address(at, &wide.owner, &try(field_member(&wide.owner, wide.field)), &t_bool()), {
+        return(.Err(unprinted(Why.Layout, `a reference to a bool that C has in ${wide.bytes} bytes`)));
+      });
+      .Ok(Held.Word(v : p.w.const_null()))
+    },
+    .None => rvalue(p, body, rv)
+  )
+);
 _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, s : StmtId, blocks : &ArrayList(Option(IrBlock)), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
-      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &stmt_token(body, s)), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), .Aggregate(.FutureOf, ty, list) => future_of_value(p, n, body, body.operands(usize(list.first)), ty), _ => rvalue(p, body, rv)));
+      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &stmt_token(body, s)), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), .Aggregate(.FutureOf, ty, list) => future_of_value(p, n, body, body.operands(usize(list.first)), ty), (.Ref(_, place, _) | .AddrOf(place)) => _lent(p, n, body, place.*, rv, &stmt_token(body, s)), _ => rvalue(p, body, rv)));
       match(
         dest,
         .Some(place) => {
+          match(try(wide_bool(p, body, place.*)), .Some(wide) => return(store_wide_bool(p, body, place.*, &wide, v)), .None => ());
           spot := try(spot_of(p, body, place.*));
           // The record of an `async`, a `gen` or a `coro` literal lies in the
           // block of what it makes, whose type is another.
