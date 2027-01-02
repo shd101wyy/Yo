@@ -19,6 +19,8 @@
 // were met in this program.
 (g_owed : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_owed_keys : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+// A module of this process was evaluated a second time (`owed_drops_stop`).
+(mut(g_stopped) : bool) = false;
 _owe_each :: (fn(types : &SharedList(TypeValue), ensures(g_owed.with(xs => xs.len()) >= old(g_owed.with(xs => xs.len())))) -> unit)({
   (i : usize) = usize(0);
   while(i < types.len(), i = (i + usize(1)), {
@@ -27,6 +29,9 @@ _owe_each :: (fn(types : &SharedList(TypeValue), ensures(g_owed.with(xs => xs.le
 });
 /// The nominal type `ty` is met for the first time in this program.
 _met_first :: (fn(ty : &TypeValue, ensures(!first || (g_owed_keys.with(s => s.len()) > usize(0)))) -> (first : bool))({
+  if(g_stopped, {
+    return(false);
+  });
   key := type_key(ty);
   first := g_owed_keys.with_mut({ key }(s) => s.insert(key));
   if(first, {
@@ -56,10 +61,17 @@ owe_drop_of :: (fn(ty : &TypeValue, ensures(g_owed.with(xs => xs.len()) >= old(g
 });
 /// The types met since the last call.
 owed_drops_take :: (fn(ensures(types.len() == old(g_owed.with(xs => xs.len())))) -> (types : ArrayList(TypeValue)))(g_owed.with_mut(xs => replace(xs, ArrayList(TypeValue).new())));
+/// From here on nothing is owed: a module that was evaluated is evaluated again (`yo fix`,
+/// `--watch`, the editor). What its first evaluation made of a generic `Drop` is then
+/// gone in part, and the second one meets the rest. `yo check` and `yo compile` in a new process
+/// judge the program.
+owed_drops_stop :: (fn(ensures(g_stopped)) -> unit)({
+  g_stopped = true;
+});
 /// A program's evaluation begins: what an earlier one of the process met, and did not
 /// take because it failed, is no part of this one, and may name what is gone.
 owed_drops_forget :: (fn(ensures(g_owed.with(xs => xs.is_empty()) && g_owed_keys.with(s => s.is_empty()))) -> unit)({
   g_owed.with_mut(xs => xs.clear());
   g_owed_keys.with_mut(s => s.clear());
 });
-export(owe_drop_of, owed_drops_take, owed_drops_forget);
+export(owe_drop_of, owed_drops_take, owed_drops_forget, owed_drops_stop);

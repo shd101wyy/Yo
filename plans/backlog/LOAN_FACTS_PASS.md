@@ -120,7 +120,7 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   call was the first to ask for: each is a body of the program); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
-  later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no `ref` step and no parameter or
+  later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no write to a read-only place, no `ref` step and no parameter or
   local whose type has an origin position ("no facts for a body that holds no loan"; `YO_YIR=all` lowers it, for
   the drop comparison and YIR's coverage); a body whose evaluation failed with an error the pass does not own
   (a test that expects a type error, or a body that fails after a muted rejection), and a body inside the argument
@@ -132,7 +132,8 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
 - **A drop is a call that nothing in the program writes**, so nothing asks for the instance of a generic `Drop`. The
   lowering notes the types of each judged body's locals (`owe_drop_of`, `loans/owed-drops.yo`), and the end of the program's
   evaluation evaluates the destructor of each (`judge_owed_drops`, `values/drop-glue.yo`), whose bodies hold values again. Codegen asks the same
-  question of the types it meets (`type_has_own_drop_glue`).
+  question of the types it meets (`type_has_own_drop_glue`). A process that evaluates a module a second time (`yo fix`, `--watch`, the
+  editor) judges no such destructor from then on (`owed_drops_stop`): a part of the first evaluation's instances is gone.
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
