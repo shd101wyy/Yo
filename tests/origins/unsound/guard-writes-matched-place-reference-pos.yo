@@ -1,0 +1,22 @@
+// expect: accept
+// The guard only reads the place, and the body of an arm writes it.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+f :: (fn(r : &mut N) -> i32)(
+  match(
+    r,
+    .A(_) => i32(0),
+    (.O(_) && match(&r.*, .A(_) => true, .O(b) => (b.*.* > i32(9)))) => i32(1),
+    .O(b) => {
+      v := b.*.*;
+      r.* = .A(usize(5));
+      v
+    }
+  )
+);
+main :: (fn() -> unit)({
+  mut(e) := N.O(Box.new(i32(7)));
+  println(f(&mut e));
+});
+export(main);

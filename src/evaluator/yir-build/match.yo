@@ -55,6 +55,16 @@
 //! drop them all. A part a consuming arm moves out goes back to the scrutinee
 //! when the guard fails (`guard-rebind`), and the next arm binds again.
 //!
+//! **What a guard may not do.** The arms after it rely on what the tests
+//! before it found, so the matched place is lent, shared, from the first
+//! test to the end of each guard (`guard-lend`), and so is what a binding
+//! reaches: its own part when the arm took it, and what it refers to when it
+//! is a `&mut`. Each arm looks the place up again, so each reference on the
+//! way to it, and each index, is lent too, for itself alone (`guard-path`): a
+//! guard may not point `r` elsewhere in `match(r, ...)`. A guard reads them all and writes none of them. A `&mut`
+//! binding becomes one when the guard has held: its `ref` is two-phase, and
+//! the `read` of the binding at the arm's start activates it.
+//!
 //! **An or-pattern that binds.** The alternative that matched is held in a
 //! hidden `usize`: its bindings are made with the arm's others, after every
 //! test, so that no part is moved out before the arm is known to match.
@@ -96,10 +106,11 @@
   MATCH_MODE_CONSUME,
   MATCH_PICK_CONFLICT
 } :: import("../../pattern.yo");
-{ Body, LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
+{ Body, LocalId, PlaceId, StmtId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, Stmt, PrimOp, DropWhy, Reason, RegionKind, NO_STMT } :: import("../../yir/body.yo");
 { has_drop_glue, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { Lower, Lowered, Reach, Stop, Want, ref_depth, lower, lower_into, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries } :: import("./drops.yo");
+{ drop_activations } :: import("./calls.yo");
 /// The arguments of a call; none for an atom.
 _args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (args : ArrayList(AstExpr)))(
   match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
@@ -276,7 +287,9 @@ _has_or :: (fn(p : &Pattern, ensures(!has || !pattern_is_wild(p))) -> (has : boo
 /// - `vars` is the variable of each name the pattern binds; an or-pattern's
 ///   alternatives bind the names of the first;
 /// - `unbound` are the hidden names of the parts the arm drops when it is
-///   entered.
+///   entered;
+/// - `guarded`: a guard runs after the bindings are made. `late` are then the
+///   `&mut` bindings, and `taken` the named ones that took their part.
 _Try :: struct(
   at : AstExpr,
   depth : usize,
@@ -285,8 +298,15 @@ _Try :: struct(
   selectors : ArrayList(LocalId),
   met : usize,
   vars : HashMap(String, Variable),
-  unbound : ArrayList(String)
+  unbound : ArrayList(String),
+  guarded : bool,
+  late : ArrayList(_Late),
+  taken : ArrayList(LocalId)
 );
+/// A `&mut` binding of a guarded arm: its two-phase `ref`s (one in each
+/// alternative of an or-pattern) and the label of the `read` that activates
+/// them.
+_Late :: struct(binding : LocalId, at : Label, refs : ArrayList(StmtId));
 /// What a walk of an arm's pattern does with each name. `Declare` makes its
 /// local, `Bind` gives it its part (the parts dropped at entry left out),
 /// `Enter` moves out those parts, `GiveBack` returns what `Bind` moved.
@@ -595,11 +615,24 @@ _declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr,
   _l := match(lent, .Some(is_mut) => try(lx.declare_borrowed(v, LocalKind.Named, is_mut)), .None => try(lx.declare_inferred(v, LocalKind.Named)));
   .Ok(())
 });
+/// The place in `t.late` of the `&mut` binding `l`, which is put there when it
+/// is new.
+_late_of :: (fn(lx : &mut Lower, t : &mut _Try, l : LocalId, ensures(k < t.late.len())) -> (k : usize))({
+  (mut(i) : usize) = usize(0);
+  while(i < t.late.len(), i = (i + usize(1)), {
+    if(t.late(i).binding == l, {
+      return(i);
+    });
+  });
+  at := lx.forward_target();
+  t.late.push(_Late(binding : l, at : at, refs : ArrayList(StmtId).new()));
+  t.late.len() - usize(1)
+});
 /// Give the local of `v` its part: `b = use(move part)`, `b = use(copy
 /// part)`, `b = ref(mode, part)`. With `back` the part it moved out returns
 /// to `part`, and any other binding has nothing to return.
 _store_part :: (
-  fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr, back : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, t : &mut _Try, v : &Variable, part : PlaceId, node : &AstExpr, back : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   how := try(_how(&lx.*, v, part, node));
   mine := try(lx.local_of(v));
@@ -612,16 +645,22 @@ _store_part :: (
     return(.Ok(()));
   });
   target := if(how == _How.Reborrow, lx.b.project(part, Step.DerefRef(is_mut : true)), part);
+  is_late := (t.guarded && ((how == _How.Ref(is_mut : true)) || (how == _How.Lent(is_mut : true))));
+  late := if(is_late, Option(usize).Some(_late_of(lx, t, mine)), Option(usize).None);
+  until := match(late, .Some(k) => Option(StmtId).Some(t.late(k).at), .None => Option(StmtId).None);
+  // The guard can name no binding that the evaluator made.
+  if(t.guarded && (how == _How.Move) && !is_any_temp_variable_name(&v.*.*.name) && !t.taken.contains(&mine), t.taken.push(mine));
   rv := match(
     how,
-    .Ref(is_mut) => Rvalue.Ref(is_mut : is_mut, place : part, activation : .None),
+    .Ref(is_mut) => Rvalue.Ref(is_mut : is_mut, place : part, activation : until),
     .Reborrow => Rvalue.Ref(is_mut : false, place : target, activation : .None),
     .Copy => Rvalue.Use(operand : Operand.Copy(place : part)),
     .Move => Rvalue.Use(operand : Operand.Move(place : part)),
-    .Lent(is_mut) => Rvalue.Ref(is_mut : is_mut, place : part, activation : .None)
+    .Lent(is_mut) => Rvalue.Ref(is_mut : is_mut, place : part, activation : until)
   );
   p := lx.node_prov(node);
-  _s := lx.assign(held, rv, p);
+  s := lx.assign(held, rv, p);
+  match(late, .Some(k) => if(s != NO_STMT, t.late(k).refs.push(s)), .None => ());
   .Ok(())
 });
 /// One name of the pattern, in the pass `pass`. Returns the place its
@@ -648,9 +687,9 @@ _name :: (
   match(
     pass,
     .Declare => try(_declare(lx, &v, part, atom)),
-    .Bind => if(!is_unbound, try(_store_part(lx, &v, part, atom, false))),
-    .Enter => if(is_unbound, try(_store_part(lx, &v, part, atom, false))),
-    .GiveBack => try(_store_part(lx, &v, part, atom, true))
+    .Bind => if(!is_unbound, try(_store_part(lx, t, &v, part, atom, false))),
+    .Enter => if(is_unbound, try(_store_part(lx, t, &v, part, atom, false))),
+    .GiveBack => try(_store_part(lx, t, &v, part, atom, true))
   );
   how := try(_how(&lx.*, &v, part, atom));
   if(how != _How.Move, {
@@ -745,10 +784,11 @@ _or_names :: (
 /// Where every arm of a match goes: the scrutinee's place (`.None` for a
 /// known scrutinee whose type has no run-time form), whether its last arm
 /// tests the variants (the match has another arm, owns the scrutinee, and that
-/// has something to drop), what the arms' values are asked for, the depth
-/// outside the arms' region and the target after it.
-_Arms :: struct(scrut : Option(PlaceId), owes : bool, want : Want, outside : usize, end : Label);
-derive(_Arms, Copy, Clone);
+/// has something to drop), the hidden `&`s that lend the scrutinee, and the way
+/// to it, to the end of each guard, what the arms' values are asked for, the depth outside the
+/// arms' region and the target after it.
+_Arms :: struct(scrut : Option(PlaceId), owes : bool, lends : ArrayList(LocalId), want : Want, outside : usize, end : Label);
+derive(_Arms, Clone);
 /// What the walk of `arm` starts with, once its region is open.
 _try_of :: (fn(lx : &mut Lower, arm : &Arm, depth : usize, fail : Label, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(t) => t.opens.is_empty(), .Err(_) => true))) -> (r : Result(_Try, Stop)))({
   mut(unbound) := ArrayList(String).new();
@@ -783,7 +823,10 @@ _try_of :: (fn(lx : &mut Lower, arm : &Arm, depth : usize, fail : Label, require
       selectors : selectors,
       met : usize(0),
       vars : HashMap(String, Variable).new(),
-      unbound : unbound
+      unbound : unbound,
+      guarded : _guard_of(&lx.*, arm).is_some(),
+      late : ArrayList(_Late).new(),
+      taken : ArrayList(LocalId).new()
     )
   )
 });
@@ -798,12 +841,70 @@ _pass :: (
 _guard_of :: (fn(lx : &Lower, arm : &Arm, ensures(guard.is_none() || arm.guard.is_some())) -> (guard : Option(AstExpr)))(
   match(&arm.guard, .Some(g) => if(_known_bool(lx, g) == Option(bool).Some(true), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(g.*))), .None => Option(AstExpr).None)
 );
+/// A hidden `&` to `place`, for the guards: what it lends is read and not
+/// written until the last `read` of it. `reason` is `GuardLend` for the place
+/// and all it leads to, `GuardPath` for the place alone.
+_lend_to_guard :: (fn(lx : &mut Lower, place : PlaceId, reason : Reason, node : &AstExpr, requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())), ensures(match(&r, .Ok(l) => (usize(l.*) < lx.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
+  ty := try(_type_at(&lx.*, place, node));
+  l := lx.hidden(LocalKind.Hidden, &t_reference(&ty, false), &ast_expr_token(node));
+  held := lx.b.place_of(l);
+  p := lx.synth_prov(node, reason);
+  _s := lx.assign(held, Rvalue.Ref(is_mut : false, place : place, activation : .None), p);
+  .Ok(l)
+});
+/// The lends that end with the guard of the arm of `t`: the match's own, one
+/// of each part a binding took, and one of what each `&mut` binding refers to.
+_lends_of_guard :: (fn(lx : &mut Lower, t : &_Try, all : &_Arms, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(ArrayList(LocalId), Stop))({
+  mut(lends) := all.lends.clone();
+  (mut(i) : usize) = usize(0);
+  while(i < t.taken.len(), i = (i + usize(1)), {
+    place := lx.b.place_of(t.taken(i));
+    lends.push(try(_lend_to_guard(lx, place, Reason.GuardLend, &t.at)));
+  });
+  i = usize(0);
+  while(i < t.late.len(), i = (i + usize(1)), {
+    whole := lx.b.place_of(t.late(i).binding);
+    place := lx.b.project(whole, Step.DerefRef(is_mut : true));
+    lends.push(try(_lend_to_guard(lx, place, Reason.GuardLend, &t.at)));
+  });
+  .Ok(lends)
+});
+/// Lend to the guards, in `lends`, the matched `place` and what each arm reads
+/// again on the way to it: the place of each reference and raw pointer that the
+/// path goes through, and each local that holds an index. A hidden local or a
+/// temporary needs no lend, since no guard names it.
+_lend_scrutinee :: (fn(lx : &mut Lower, place : PlaceId, node : &AstExpr, lends : &mut ArrayList(LocalId), requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())), ensures(match(&r, .Ok(_) => (lends.len() > old(lends.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
+  path := lx.b.body.places(usize(place));
+  (mut(on_the_way) : PlaceId) = lx.b.place_of(path.local);
+  (mut(i) : u32) = u32(0);
+  while(i < path.step_count, i = (i + u32(1)), {
+    step := lx.b.body.steps(usize(path.first_step + i));
+    read_again := match(
+      step,
+      .Field(_) => Option(PlaceId).None,
+      .Payload(..) => Option(PlaceId).None,
+      .Index(at) => Option(PlaceId).Some(lx.b.place_of(at)),
+      .DerefRef(_) => Option(PlaceId).Some(on_the_way),
+      .DerefOwn(_) => Option(PlaceId).None,
+      .DerefRaw => Option(PlaceId).Some(on_the_way)
+    );
+    match(
+      read_again,
+      .Some(p) => if(!_is_its_own(&lx.*, p), lends.push(try(_lend_to_guard(lx, p, Reason.GuardPath, node)))),
+      .None => ()
+    );
+    on_the_way = lx.b.project(on_the_way, step);
+  });
+  lends.push(try(_lend_to_guard(lx, place, Reason.GuardLend, node)));
+  .Ok(())
+});
 /// The rest of an arm whose tests held, in the innermost open region, an
 /// `arm`: the bindings, the guard, the parts dropped at entry, the body with
 /// its value and the drops of its list, and the jump to the match's end.
-/// Where the guard fails the moved parts go back to the scrutinee.
+/// Where the guard fails the moved parts go back to the scrutinee, and where
+/// it holds the `&mut` bindings begin.
 _run_arm :: (
-  fn(lx : &mut Lower, t : &mut _Try, arm : &Arm, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, t : &mut _Try, arm : &Arm, all : &_Arms, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   try(_pass(lx, t, arm, all.scrut, _Pass.Declare));
   try(_pass(lx, t, arm, all.scrut, _Pass.Bind));
@@ -813,8 +914,27 @@ _run_arm :: (
     &guard,
     .Some(g) => {
       try(_pass(lx, t, arm, all.scrut, _Pass.Enter));
+      lends := try(_lends_of_guard(lx, t, all));
       operand := try(_test_operand(lx, g));
+      if(!lx.reachable, {
+        // The guard leaves the match: no arm begins.
+        for(&t.late, b => drop_activations(lx, &b.*.refs));
+      });
+      for(&lends, l => {
+        whole := lx.b.place_of(l.*);
+        p := lx.synth_prov(g, Reason.GuardLend);
+        _r := lx.emit(Stmt.Read(place : whole), p);
+      });
       _enter_if(lx, t, g, operand);
+      if(lx.reachable, {
+        (mut(i) : usize) = usize(0);
+        while(i < t.late.len(), i = (i + usize(1)), {
+          whole := lx.b.place_of(t.late(i).binding);
+          lx.patch(t.late(i).at);
+          p := lx.synth_prov(g, Reason.GuardLend);
+          _r := lx.emit(Stmt.Read(place : whole), p);
+        });
+      });
     },
     .None => try(_pass(lx, t, arm, all.scrut, _Pass.Enter))
   );
@@ -841,7 +961,7 @@ _run_arm :: (
 /// Try one arm: its region, its tests, and the arm itself. A failed test or
 /// guard reaches the statement after the region.
 _try_arm :: (
-  fn(lx : &mut Lower, arm : &Arm, is_last : bool, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
+  fn(lx : &mut Lower, arm : &Arm, is_last : bool, all : &_Arms, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
 )({
   depth := lx.depth();
   fail := lx.forward_target();
@@ -970,7 +1090,7 @@ _switch_of :: (
 /// `d = discriminant(p)`, one `branch` on it, and an `arm` region for each
 /// arm some variant enters.
 _run_switch :: (
-  fn(lx : &mut Lower, node : &AstExpr, arms : &ArrayList(Arm), by : &_Switch, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
+  fn(lx : &mut Lower, node : &AstExpr, arms : &ArrayList(Arm), by : &_Switch, all : &_Arms, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
 )({
   d := _discriminant(lx, by.at, node);
   mut(entries) := ArrayList(Label).with_capacity(arms.len());
@@ -1064,6 +1184,24 @@ _scrutinee :: (
     true => lower_place(lx, subject)
   )
 });
+/// Whether `place` is a whole local that the lowering made, which no guard can
+/// name.
+_is_its_own :: (fn(lx : &Lower, place : PlaceId, requires(usize(place) < lx.b.body.places.len()), ensures(!its || (lx.b.body.places(usize(place)).step_count == u32(0)))) -> (its : bool))({
+  at := lx.b.body.places(usize(place));
+  (at.step_count == u32(0)) && match(lx.b.body.locals(usize(at.local)).kind, .Hidden => true, .Temp => true, _ => false)
+});
+/// Whether some arm has a guard, and the scrutinee at `place` is not a value that
+/// the match holds by itself, which no guard can name.
+_guard_can_reach :: (fn(lx : &Lower, arms : &ArrayList(Arm), place : PlaceId, requires(usize(place) < lx.b.body.places.len()), ensures(!r || !arms.is_empty())) -> (r : bool))({
+  its_own := _is_its_own(lx, place);
+  (mut(i) : usize) = usize(0);
+  while(!its_own && (i < arms.len()), i = (i + usize(1)), {
+    if(_guard_of(lx, &arms(i)).is_some(), {
+      return(true);
+    });
+  });
+  false
+});
 /// Whether the enum type `ty` holds nothing but compile-time numbers, types and
 /// the like (`Option(comptime_int)`): it has no C type, and a binding of a
 /// payload is a compile-time value.
@@ -1123,16 +1261,18 @@ lower_match :: (
     end := lx.forward_target();
     _arms := lx.open_region(RegionKind.Block, node);
     owes := ((arms.len() > usize(1)) && (lookup_match_mode(ast_expr_id(node)) == MATCH_MODE_CONSUME) && match(scrut, .Some(place) => has_drop_glue(&try(_type_at(&lx.*, place, node))), .None => false));
-    all := _Arms(scrut : scrut, owes : owes, want : want_of(home), outside : outside, end : end);
+    mut(lends) := ArrayList(LocalId).new();
+    match(scrut, .Some(place) => if(_guard_can_reach(&lx.*, &arms, place), try(_lend_scrutinee(lx, place, &subject, &mut lends))), .None => ());
+    all := _Arms(scrut : scrut, owes : owes, lends : lends, want : want_of(home), outside : outside, end : end);
     by := match(scrut, .Some(place) => try(_switch_of(lx, &arms, place, node)), .None => Option(_Switch).None);
     match(
       &by,
-      .Some(found) => try(_run_switch(lx, node, &arms, found, all)),
+      .Some(found) => try(_run_switch(lx, node, &arms, found, &all)),
       .None => {
         (mut(i) : usize) = usize(0);
         while(i < arms.len(), i = (i + usize(1)), {
           is_last := (((i + usize(1)) == arms.len()) && _guard_of(&lx.*, &arms(i)).is_none());
-          try(_try_arm(lx, &arms(i), is_last, all));
+          try(_try_arm(lx, &arms(i), is_last, &all));
         });
       }
     );

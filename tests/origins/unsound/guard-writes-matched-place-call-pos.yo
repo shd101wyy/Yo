@@ -1,0 +1,22 @@
+// expect: accept
+// The guard lends the place with `&`, and the body writes through its `&mut` binding.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+big :: (fn(r : &N) -> bool)(match(r, .A(_) => true, .O(b) => (b.*.* > i32(9))));
+f :: (fn(r : &mut N) -> i32)(
+  match(
+    r,
+    .A(_) => i32(0),
+    (.O(_) && big(r)) => i32(1),
+    .O(b) => {
+      b.* = Box.new(i32(8));
+      b.*.*
+    }
+  )
+);
+main :: (fn() -> unit)({
+  mut(e) := N.O(Box.new(i32(7)));
+  println(f(&mut e));
+});
+export(main);

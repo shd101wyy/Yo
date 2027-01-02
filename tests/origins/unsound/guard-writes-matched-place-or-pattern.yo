@@ -1,0 +1,23 @@
+// expect: E0911
+// An or-pattern with a guard: the alternatives of the next arm would read the old variant.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+M :: enum(A(n : usize), K(k : u8, v : usize), Z);
+f :: (fn(r : &mut M) -> usize)(
+  match(
+    r,
+    .Z => usize(3),
+    (
+      (.A(_) | .K(_, _)) && {
+        r.* = .Z;
+        false
+      }
+    ) => usize(1),
+    (.A(v) | .K(_, v)) => v.*
+  )
+);
+main :: (fn() -> unit)({
+  mut(e) := M.K(u8(1), usize(9));
+  println(f(&mut e));
+});
+export(main);

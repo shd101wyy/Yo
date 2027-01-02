@@ -208,6 +208,28 @@ the earlier arms match only together, such as `.Some(_)` after `.Some(true)`
 and `.Some(false)`, is a warning. A trailing `_` or binding arm is always
 accepted. How the bindings hold the matched value is the next section's.
 
+A guard may read the matched value and the arm's bindings, and may not write,
+move or lend them with `&mut` (E0911): the arms after it rely on what the
+patterns before it found. Nor may it point a matched reference elsewhere: in
+`match(r, …)` a guard with `r = &other` is E0911. The body of an arm runs when its guard has held, and
+may write the matched place:
+
+```yo
+Slot :: enum(Empty, Full(n : i32));
+
+take_big :: (fn(s : &mut Slot) -> i32)(
+  match(
+    s,
+    (.Full(n) && (n.* > i32(9))) => {
+      big := n.*;
+      s.* = .Empty; // in the body, not in the guard
+      big
+    },
+    _ => i32(0)
+  )
+);
+```
+
 Inside an `io.async` arm that awaits, every pattern form works: the arm's
 tests and bindings run on the state machine's initial pass and the body keeps
 the ordinary suspension/resume machinery.

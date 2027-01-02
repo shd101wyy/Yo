@@ -1,0 +1,26 @@
+// expect: E0911
+// A function that the guard calls points the matched reference elsewhere.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+N :: enum(A(n : usize), O(b : Box(i32)));
+set :: (fn(generic(q : Origin), r : &mut&(N, q), to : &(N, q)) -> unit)({
+  r.* = to;
+});
+main :: (fn() -> unit)({
+  a := N.O(Box.new(i32(7)));
+  b0 := N.A(usize(5));
+  mut(r) := &a;
+  k := match(
+    r,
+    .A(_) => i32(0),
+    (
+      .O(_) && {
+        set(&mut r, &b0);
+        false
+      }
+    ) => i32(1),
+    .O(b) => b.*.*
+  );
+  println(&k);
+});
+export(main);

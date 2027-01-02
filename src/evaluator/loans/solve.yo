@@ -1014,6 +1014,28 @@ _live_loans :: (fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), ensure
   });
   on.members()
 });
+/// An access of the place that the first `from` steps of `loan` make reaches
+/// the place that its first `end` steps make: a storage access stops at a
+/// `deref-ref`, and a deep one at a `deref-ref(&)`.
+_reaches :: (fn(body : &Body, loan : PlaceId, from : u32, end : u32, deep : bool, requires(usize(loan) < body.places.len()), ensures((from < end) || reached)) -> (reached : bool))({
+  q := body.places(usize(loan));
+  (mut(i) : u32) = from;
+  while(i < end, i = (i + u32(1)), {
+    apart := match(
+      body.steps(usize(q.first_step + i)),
+      .Field(_) => false,
+      .Payload(..) => false,
+      .Index(_) => false,
+      .DerefRef(is_mut) => (!deep || !is_mut),
+      .DerefOwn(_) => false,
+      .DerefRaw => false
+    );
+    if(apart, {
+      return(false);
+    });
+  });
+  true
+});
 /// An access at `access` overlaps a loan of `loan`, both in normal form
 /// (§5.3). When the loan's place is a prefix of the access's: always. When
 /// the access's is a proper prefix of the loan's, with `rest` the loan's
@@ -1061,23 +1083,58 @@ _overlaps :: (
       parted = true;
     });
   });
-  i = rest;
-  while(i < end, i = (i + u32(1)), {
-    apart := match(
-      body.steps(usize(q.first_step + i)),
-      .Field(_) => false,
-      .Payload(..) => false,
-      .Index(_) => false,
-      .DerefRef(is_mut) => (!deep || !is_mut),
-      .DerefOwn(_) => false,
-      .DerefRaw => false
-    );
-    if(apart, {
-      return(false);
+  _reaches(body, loan, rest, end, deep)
+});
+/// An access at `access` overlaps a shallow loan of `loan` (§5.3): it is of the
+/// lent place or of what contains it. An access that goes on through the lent
+/// place, or parts from its path, leaves the reference in that place as it is.
+/// The paths are compared whole, past a handle too: a write beside the lent
+/// place in one `Box` leaves it as it is as well. The fields of one union are
+/// one storage.
+_overlaps_shallow :: (
+  fn(
+    body : &Body,
+    t : &_Tables,
+    access : PlaceId,
+    deep : bool,
+    loan : PlaceId,
+    requires((usize(access) < body.places.len()) && (usize(loan) < body.places.len())),
+    ensures(!over || (body.places(usize(access)).local == body.places(usize(loan)).local))
+  ) -> (over : bool)
+)({
+  p := body.places(usize(access));
+  q := body.places(usize(loan));
+  if(p.local != q.local, {
+    return(false);
+  });
+  common := if(p.step_count < q.step_count, p.step_count, q.step_count);
+  (mut(i) : u32) = u32(0);
+  while(i < common, i = (i + u32(1)), {
+    a := usize(p.first_step + i);
+    b := usize(q.first_step + i);
+    if(!_same_step(body.steps(a), body.steps(b)), {
+      if(!(t.union_step.get(a) && t.union_step.get(b)), {
+        return(false);
+      });
+      return(_reaches(body, loan, i, q.step_count, deep));
     });
   });
-  true
+  (p.step_count <= q.step_count) && _reaches(body, loan, p.step_count, q.step_count, deep)
 });
+/// An access at `access` overlaps the loan `loan`, as its depth asks.
+_overlaps_loan :: (
+  fn(
+    body : &Body,
+    t : &_Tables,
+    access : PlaceId,
+    deep : bool,
+    loan : &Loan,
+    requires((usize(access) < body.places.len()) && (usize(loan.place) < body.places.len())),
+    ensures(!over || (body.places(usize(access)).local == body.places(usize(loan.place)).local))
+  ) -> (over : bool)
+)(
+  if(loan.shallow, _overlaps_shallow(body, t, access, deep, loan.place), _overlaps(body, t, access, deep, loan.place))
+);
 /// How an access touches its place: `writes`, a `&` loan conflicts with it
 /// (C1); `deep`, its depth (§5.3). An access through a raw pointer reads
 /// the pointer. A two-phase `&mut` operand's `ref` is judged as a `ref(&)`
@@ -1955,7 +2012,7 @@ _judge_before :: (
           strong := (loan.is_mut && !_reserved(loan, s));
           // A `drop` that stops short of the reference the loan is through.
           stops := (match(access.kind, .Drop(_) => true, _ => false) && facts.spared.contains(&Spared(stmt : s, loan : loans(k))));
-          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep && !stops, loan.place), {
+          if(!its_own && (touch.writes || strong) && _overlaps_loan(body, t, access.place, touch.deep && !stops, &loan), {
             if(!(ends_storage && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
               code := _conflict_code(body, facts, t, held, &classes, locals, s, loans(k));
               // The program wrote nothing where a scope ends: the entry is
@@ -1988,7 +2045,7 @@ _judge_before :: (
         place := facts.loans(usize(activated)).place;
         (mut(k) : usize) = usize(0);
         while(k < during_loans.len(), k = (k + usize(1)), {
-          if((during_loans(k) != activated) && _overlaps(body, t, place, true, facts.loans(usize(during_loans(k))).place), {
+          if((during_loans(k) != activated) && _overlaps_loan(body, t, place, true, &facts.loans(usize(during_loans(k)))), {
             code := _conflict_code(body, facts, t, held, &classes, locals, s, during_loans(k));
             _note(out, s, Rule.C2, code);
             if(out.keep, {

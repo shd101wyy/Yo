@@ -1,0 +1,15 @@
+// expect: E0911
+// The guard writes through the `&mut` binding of its own arm what a later arm looks at.
+// issues/fixed/2027-01-02-a-guard-writes-the-place-that-its-match-looks-at.md
+{ println } :: import("std/fmt");
+M :: enum(A(n : usize), K(k : u8, v : usize), Z);
+bump :: (fn(n : &mut u8) -> bool)({
+  n.* = u8(5);
+  false
+});
+f :: (fn(r : &mut M) -> i32)(match(&mut r.*, .Z => i32(0), .A(_) => i32(0), (.K(k, _) && bump(k)) => i32(1), .K(u8(1), _) => i32(2), .K(_, _) => i32(3)));
+main :: (fn() -> unit)({
+  mut(e) := M.K(u8(1), usize(2));
+  println(f(&mut e));
+});
+export(main);
