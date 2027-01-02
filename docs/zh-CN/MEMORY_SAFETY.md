@@ -393,6 +393,12 @@ error: the unsafe functions of 1 module(s) rose above the unsafe baseline:
   [FUNCTIONS.md](./FUNCTIONS.md#调用能有多深)。
 - **关于不安全代码和 C 的任何事。** 一处错误的 `unsafe(...)`，或一个错误的 C 声明，都可能破坏离它很远的安全代码。std 和依赖
   中的这类代码也包括在内。
+- **两件不要求写 `unsafe(...)`、却同样要小心的事。**
+  - 信号处理器，即 `std/signal` 的 `on_signal`。它会在任意位置打断程序，可能正好在分配内存或写入变量的中途，而它做了什么
+    没有人检查。它只可以设置一个由程序读取的原子标志，不可以做别的：创建 `String` 或写入模块级 `String` 的处理器，
+    可能使同一块内存被释放两次。
+  - `AllocOps` 或 `GlobalAlloc` 的 `impl`，也就是你自己的内存分配器。程序相信它返回的地址。请写成
+    `unsafe(impl(T, AllocOps(...)))`，让读者看得到它。
 - **检查本身没有 bug。** 借用检查器经过测试，但没有被证明。依赖它的程序最好用 `yo test` 测试：它的 AddressSanitizer 运行能看到
   编译器 bug 放过的释放后使用。
 

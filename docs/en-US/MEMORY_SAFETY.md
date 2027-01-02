@@ -435,6 +435,13 @@ beside each block, and its report at exit never changes the exit status.
   deep a call can go.
 - **Anything about unsafe code and C.** One wrong `unsafe(...)`, or one wrong C declaration, can break safe code
   far away from it. That includes the code in std and in your dependencies.
+- **Two things that ask for no `unsafe(...)` and need the same care.**
+  - A signal handler, `on_signal` of `std/signal`. It interrupts the program at any point, in the middle of an
+    allocation or of a write to a variable, and nothing checks what it does. It may set an atomic flag that the
+    program reads, and nothing else: one that builds a `String`, or writes a module-level `String`, can free
+    memory twice.
+  - An `impl` of `AllocOps` or `GlobalAlloc`, a memory allocator of your own. The program trusts the addresses that
+    it returns. Write it as `unsafe(impl(T, AllocOps(...)))`, which marks it for a reader.
 - **That the checks have no bug.** The borrow checker is tested, not proved. Programs that lean on it are best
   tested with `yo test`, whose AddressSanitizer run sees a use after free that a compiler bug let through.
 
