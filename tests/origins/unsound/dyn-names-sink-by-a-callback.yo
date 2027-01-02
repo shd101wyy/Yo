@@ -1,0 +1,44 @@
+// expect: E0923
+// As dyn-names-sink, and a function that the member is given gives it
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+SinkR :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &Self, v : T) -> unit)));
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Sink(Option(&(i32, q)))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+Frm :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(from : (fn(self : &mut Self, f : &Dyn(Fn() -> T)) -> unit)));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Frm(Option(&(i32, q)))(
+    from : (
+      (self, f) -> {
+        self.o = f();
+      }
+    )
+  )
+);
+feed :: (fn(generic(q : Origin), s : &mut Dyn(Frm(Option(&(i32, q)))), v : &(i32, q)) -> unit)({
+  g := (() => Option(&(i32, q)).Some(v));
+  s.from(dyn(&g));
+});
+main :: (fn() -> unit)({
+  mut(s) := Last(static)(o : .None);
+  {
+    y := Box.new(i32(7));
+    feed(dyn(&mut s), &y.*);
+  };
+  match(s.o, .Some(p) => println(`${p.*}`), .None => println("none"));
+});
+export(main);

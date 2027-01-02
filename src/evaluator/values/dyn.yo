@@ -38,10 +38,10 @@
 { generate_expr_from_code } :: import("../../parser.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ type_implements_trait_bool, extract_fn_trait_from_type, function_value_slot_mismatch } :: import("../trait-checking.yo");
+{ type_implements_trait_bool, extract_fn_trait_from_type, function_value_slot_mismatch, function_value_origin_mismatch } :: import("../trait-checking.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
-{ E_TYPE_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_DYN_UNCALLABLE, E_BORROW_ESCAPES, E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
+{ E_TYPE_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_DYN_UNCALLABLE, E_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
 { evaluate_comptime_fn_call } :: import("../calls/comptime-fn.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { attach_temp_variable_to_expr, transfer_value_into, reject_second_class_escape, judge_capture_fnmut_at_fn_slot } :: import("../utils.yo");
@@ -453,6 +453,24 @@ _require_dyn_traits_implemented :: (
         (dfn_is_fn && type_implements_trait_bool(fv_payload.clone(), &dfn_req, env)) => Option(String).None,
         dfn_is_fn => match(function_value_slot_mismatch(dyn_type, &fv_payload, false), .Some(dfn_m) => Option(String).Some(dfn_m), .None => Option(String).Some(String.from(""))),
         true => function_value_slot_mismatch(dyn_type, &fv_payload, false)
+      );
+      // Its origins too: a call through the `Dyn` passes what the `Dyn`'s signature says.
+      match(
+        function_value_origin_mismatch(dyn_type, &fv_payload),
+        .Some(dfn_o) => try(
+          raise_flow_violation(
+            with_code(
+              format_error_message_with_help(
+                token,
+                `This function cannot be behind a \`${type_to_string(dyn_type.clone())}\`: ${dfn_o}`,
+                Option(String).Some(String.from("write the origins of the `Dyn`'s signature as the function has them"))
+              ),
+              E_ORIGIN_MISMATCH
+            ),
+            ctx
+          )
+        ),
+        .None => ()
       );
       match(
         dfn_note,

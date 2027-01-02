@@ -1,0 +1,46 @@
+// expect: E0923
+// What comes in under one origin goes out under another: the impl has one for both.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
+Get :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(get : (fn(self : &Self) -> T)));
+K :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : &(i32, q)));
+impl(generic(q : Origin), K(q), Get(&(i32, q))(get : (self -> &self.r.*)));
+KO :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : Option(&(i32, q))));
+impl(generic(q : Origin), KO(q), Get(Option(&(i32, q)))(get : (self -> self.r)));
+It :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(l : &(ArrayList(i32), q), i : usize));
+impl(
+  generic(q : Origin),
+  It(q),
+  Iterator(
+    Item : &(i32, q),
+    next : (
+      self -> {
+        i := self.i;
+        self.i = (i + usize(1));
+        if(i < self.l.len(), Option(&(i32, q)).Some(&self.l.*(i)), .None)
+      }
+    )
+  )
+);
+mk :: (fn() -> ArrayList(i32))({
+  mut(l) := ArrayList(i32).new();
+  l.push(i32(1));
+  l.push(i32(2));
+  l
+});
+Cv :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Trait))(trait(cv : (fn(self : &Self, v : A) -> B)));
+Z :: struct(n : i32);
+impl(generic(q : Origin), Z, Cv(&(i32, q), &(i32, q))(cv : ((self, v) -> v)));
+p :: (fn(generic(q : Origin, r : Origin), s : &Dyn(Cv(&(i32, q), &(i32, r))), v : &(i32, q), w : &(i32, r)) -> &(i32, r))(s.cv(v));
+main :: (fn() -> unit)({
+  z := Z(n : i32(1));
+  zero := i32(0);
+  mut(r) := &zero;
+  {
+    y := Box.new(i32(7));
+    r = p(dyn(&z), &y.*, &zero);
+  };
+  println(`${r.*}`);
+});
+export(main);

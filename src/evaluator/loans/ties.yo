@@ -14,7 +14,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
-{ sig_params, sig_result } :: import("../../yir/place-type.yo");
+{ sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { type_key } :: import("../../types/type-key.yo");
 { PositionKind, TypeWalk, TypeView, TypeBinding, TypePositions, Position, VariableSlot, VariableFlow, BoundFlow, bound_flows, AssociatedOrigin, ShapeError, type_view, positions, relate, bind_from_instance, bindings_by_instance, associated_origins, said_of, taken_associated, variables_of_signature, variables_in, written_by, function_of, one_with } :: import("./relate.yo");
 /// An impl of a trait for a type, as it is written: the type it is for and the trait,
@@ -50,16 +50,21 @@ _slots_in :: (fn(table : &TypePositions, ensures(slots.len() == table.positions.
 /// The slot that stands for the origin parameter `name` of an impl, as one of a type
 /// variable does for it.
 _origin_slot :: (fn(name : &String, ensures(slot.at == usize(0))) -> (slot : VariableSlot))(VariableSlot(id : `'${name}`, at : usize(0), name : name.clone()));
-/// `_slots_in` the type that an impl is for, where an origin parameter has a slot as well.
-_slots_of_impl :: (fn(table : &TypePositions, ensures(slots.len() == table.positions.len())) -> (slots : _Slots))({
-  slots := _slots_in(table);
+/// The slots at each position of a type that an impl writes: the one of a variable, or
+/// one for each origin parameter of the impl that stands there (`&(T, (p, q))` has two).
+_SlotsOfImpl :: ArrayList(ArrayList(VariableSlot));
+_slots_of_impl :: (fn(table : &TypePositions, ensures(slots.len() == table.positions.len())) -> (slots : _SlotsOfImpl))({
+  slots := _SlotsOfImpl.new();
   (i : usize) = usize(0);
   while(i < table.positions.len(), i = (i + usize(1)), {
     p := table.positions(i).clone();
-    names := if(slots(i).is_none() && !p.per_call, _names_at(&p).unwrap_or(ArrayList(String).new()), ArrayList(String).new());
-    if(names.len() == usize(1), {
-      slots(i) = .Some(_origin_slot(&names(usize(0))));
-    });
+    at := ArrayList(VariableSlot).new();
+    if(!p.per_call, match(
+      &p.variable,
+      .Some(x) => at.push(x.clone()),
+      .None => for(&_names_at(&p).unwrap_or(ArrayList(String).new()), n => at.push(_origin_slot(n)))
+    ));
+    slots.push(at);
   });
   slots
 });
@@ -697,15 +702,16 @@ _ties_of_impl :: (
   (a : usize) = usize(0);
   while(a < count, a = (a + usize(1)), {
     // An impl whose type has not the positions of `ty` says nothing of one.
-    all := if(own.len() == count, match(&own(a), .Some(from) => _reached(&e, from), .None => ArrayList(VariableSlot).new()), ArrayList(VariableSlot).new());
+    mut(all) := ArrayList(VariableSlot).new();
+    if(own.len() == count, for(own(a).iter(), from => for(&_reached(&e, from), x => if(!all.contains(x), all.push(x.*.clone())))));
     (b : usize) = usize(0);
     while(b < count, b = (b + usize(1)), {
-      tied := if(own.len() == count, match(&own(b), .Some(into) => all.contains(into), .None => false), true);
+      tied := if(own.len() == count, own(b).iter().any({ &all }(into) => all.*.contains(into)), true);
       tie := Tie(from : .Some(a), into : .Some(b));
       if((a != b) && tied && !ties.contains(&tie), ties.push(tie));
     });
     given := Tie(from : .None, into : .Some(a));
-    is_given := if(own.len() == count, match(&own(a), .Some(x) => any.contains(x), .None => false), !any.is_empty());
+    is_given := if(own.len() == count, own(a).iter().any({ &any }(x) => any.*.contains(x)), !any.is_empty());
     if(is_given && !ties.contains(&given), ties.push(given));
     ends := Tie(from : .Some(a), into : .None);
     if(all.iter().any({ &e }(x) => e.into_static.contains(x)) && !ties.contains(&ends), ties.push(ends));
@@ -722,6 +728,9 @@ _static_by_members :: (
 )({
   asked := match(trait_ty, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
   given := match(&impl_.trait_, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
+  if(in_dyn && try(_takes_by_associated(w, trait_ty)), {
+    e.any_into_static = true;
+  });
   (m : usize) = usize(0);
   while((m < asked.len()) && (m < given.len()), m = (m + usize(1)), {
     (wants, gives) := (sig_params(&asked(m)), sig_params(&given(m)));
@@ -731,6 +740,7 @@ _static_by_members :: (
       try(_static_between(w, &wants(k), &gives(k), true, bindings, e));
       try(_any_between(w, &wants(k), &gives(k), in_dyn, &kept, bindings, e));
     });
+    if(in_dyn, try(_any_by_member(w, &asked(m), &given(m), &kept, bindings, e)));
     match(
       (sig_result(&asked(m)), sig_result(&given(m))),
       (.Some(want), .Some(give)) => try(_static_between(w, &want, &give, false, bindings, e)),
@@ -753,7 +763,7 @@ _static_by_associated :: (
   });
   .Ok(())
 });
-/// Which variables of the impl stand in `give`, a slot of a member as the impl has it,
+/// Which variables and origin parameters of the impl stand in `give`, a slot of a member as the impl has it,
 /// where the bound's slot `want` says `static`. An argument (`is_param`) is the
 /// caller's, so only one that is written through is held to it. An impl of the trait
 /// for other arguments is not the one that meets the bound, and says nothing.
@@ -765,24 +775,28 @@ _static_between :: (
     return(.Ok(()));
   });
   given := TypeView(ty : Rc.clone(give.*), bindings : bindings.clone());
-  slots := _slots_in(&try(positions(w, &given)));
+  slots := _slots_of_impl(&try(positions(w, &given)));
   pairs := match(relate(w, &given, &type_view(want), false), .Ok(found) => found, .Err(_) => return(.Ok(())));
-  for(&pairs, p => if((p.b < wanted.positions.len()) && (p.a < slots.len()) && is_static_origin(&wanted.positions(p.b).origin) && (!is_param || (p.invariant && !p.hidden)), _ends_nowhere(e, &slots(p.a))));
+  for(&pairs, p => if((p.b < wanted.positions.len()) && (p.a < slots.len()) && is_static_origin(&wanted.positions(p.b).origin) && (!is_param || (p.invariant && !p.hidden)), for(slots(p.a).iter(), x => _ends_nowhere(e, &Option(VariableSlot).Some(x.*.clone())))));
   .Ok(())
 });
-/// The variables of the impl for `self_` that its member `member` can store in: through
-/// a `&mut Self` all of them, and through a `&Self` those that stand in a cell.
+/// The variables and the origin parameters of the impl for `self_` that its member
+/// `member` can store in: through a `&mut Self` all of them, and through a `&Self` those
+/// that stand in a cell.
 _kept_by :: (
   fn(w : &mut TypeWalk, self_ : &TypeValue, member : &TypeValue, bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(kept) => (kept.is_empty() || !sig_params(member).is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(VariableSlot), ShapeError))
 )({
   mut(kept) := ArrayList(VariableSlot).new();
-  has_receiver := match(member, Rc(.Func({ meta })) => (meta.*.*.param_labels.get(usize(0)) == Option(String).Some(String.from("self"))), _ => false);
-  if(!has_receiver, {
+  if(!_has_receiver(member), {
     return(.Ok(kept));
   });
   is_mut := match(sig_params(member).get(usize(0)), .Some(slot) => match(slot, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false), .None => false);
   table := try(positions(w, &TypeView(ty : Rc.clone(self_.*), bindings : bindings.clone())));
-  for(&table.positions, p => match(&p.variable, .Some(x) => if((is_mut || p.invariant) && !kept.contains(x), kept.push(x.clone())), .None => ()));
+  slots := _slots_of_impl(&table);
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    if(is_mut || table.positions(i).invariant, for(slots(i).iter(), x => if(!kept.contains(x), kept.push(x.*.clone()))));
+  });
   .Ok(kept)
 });
 /// The origin at `p`, a position in a slot of a bound's member, is another one at each
@@ -836,8 +850,8 @@ takes_a_named_origin :: (
   .Ok(false)
 });
 /// What comes in where the bound's slot `want` takes any origin, and the impl's slot
-/// `give` has one of its own: a variable that the member can store in (`kept`), or
-/// `static`.
+/// `give` has one of its own: a variable or an origin parameter that the member can store
+/// in (`kept`), or `static`.
 _any_between :: (
   fn(w : &mut TypeWalk, want : &TypeValue, give : &TypeValue, in_dyn : bool, kept : &ArrayList(VariableSlot), bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.from_any.len() >= old(e.from_any.len()))) -> Result(unit, ShapeError)
 )({
@@ -847,24 +861,401 @@ _any_between :: (
   });
   given := TypeView(ty : Rc.clone(give.*), bindings : bindings.clone());
   table := try(positions(w, &given));
+  slots := _slots_of_impl(&table);
   pairs := match(relate(w, &given, &type_view(want), false), .Ok(found) => found, .Err(_) => return(.Ok(())));
   for(
     &pairs,
     p => if((p.b < wanted.positions.len()) && (p.a < table.positions.len()) && _is_any(&wanted.positions(p.b), in_dyn), {
-      match(
-        &table.positions(p.a).variable,
-        .Some(x) => if(kept.contains(x), _holds_any(e, x)),
-        .None => if(is_static_origin(&table.positions(p.a).origin), {
-          e.any_into_static = true;
-        })
-      );
+      for(slots(p.a).iter(), x => if(kept.contains(x), _holds_any(e, x)));
+      if(is_static_origin(&table.positions(p.a).origin), {
+        e.any_into_static = true;
+      });
     })
   );
   .Ok(())
+});
+/// What a place in the slots of a member says of its origin, as a `Dyn` of the trait keeps
+/// it: that it is `static`, and which other places have the same one. A member behind a
+/// `Dyn` is called with any origin that leaves the two as they are, so that is what the
+/// value behind it has to keep to (`plans/backlog/LOAN_FACTS_PASS.md` §6.3b).
+_Mark :: struct(
+  /// The parameter it is in; `.None` in the result.
+  param : Option(usize),
+  is_static : bool,
+  /// Bound at each call of a function that the slot takes: it says nothing.
+  per_call : bool,
+  /// The variables and the origin parameters that stand there.
+  slots : ArrayList(VariableSlot),
+  /// The parameters that it names: `&(T, a)`.
+  labels : ArrayList(usize),
+  /// What the caller gives comes in there, and what the member gives goes out.
+  takes : bool,
+  gives : bool
+);
+derive(_Mark, Clone);
+/// The marks of each slot of a member, its receiver left out.
+_Marks :: ArrayList(ArrayList(_Mark));
+_member_sigs :: (fn(trait_ty : &TypeValue, ensures(match(trait_ty, Rc(.Unit) => sigs.is_empty(), _ => true))) -> (sigs : ArrayList(TypeValue)))(
+  match(
+    trait_ty,
+    Rc(.TraitT({ body })) => body.field_types(),
+    Rc(.FnTraitT({ base_name : _ })) => {
+      one := ArrayList(TypeValue).new();
+      one.push(Rc.clone(trait_ty));
+      one
+    },
+    _ => ArrayList(TypeValue).new()
+  )
+);
+/// The traits that a slot of type `ty` says of what it hides, also behind a reference.
+_hidden_traits :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Unit) => traits.is_empty(), _ => true))) -> (traits : ArrayList(TypeValue)))(
+  match(
+    step_base(ty),
+    Rc(.Reference(to, _, _)) => recur(&to),
+    Rc(.DynT({ required_trait_types })) => required_trait_types.*.items.clone(),
+    _ => impl_bounds(ty)
+  )
+);
+/// The marks of `ty`, a slot of a member whose parameters are `labels`. What a function or a
+/// trait object that the slot takes has in its own slots goes both ways here (`depth`).
+_mark_slot :: (
+  fn(w : &mut TypeWalk, ty : &TypeValue, param : Option(usize), labels : &ArrayList(String), bindings : &ArrayList(TypeBinding), depth : usize, marks : &mut ArrayList(_Mark), ensures(marks.len() >= old(marks.len()))) -> Result(unit, ShapeError)
+)({
+  table := try(positions(w, &TypeView(ty : Rc.clone(ty), bindings : bindings.clone())));
+  for(&table.positions, p => {
+    both := ((depth > usize(0)) || p.*.invariant || p.*.shared);
+    (mut(slots) : ArrayList(VariableSlot)) = ArrayList(VariableSlot).new();
+    (mut(named) : ArrayList(usize)) = ArrayList(usize).new();
+    match(
+      &p.*.variable,
+      .Some(x) => slots.push(x.clone()),
+      .None => for(
+        &_names_at(p).unwrap_or(ArrayList(String).new()),
+        n => match(labels.index_of(n), .Some(k) => if(depth == usize(0), named.push(k)), .None => slots.push(_origin_slot(n)))
+      )
+    );
+    marks.push(
+      _Mark(
+        param : param,
+        is_static : is_static_origin(&p.*.origin),
+        per_call : p.*.per_call,
+        slots : slots,
+        labels : named,
+        takes : (both || param.is_some()),
+        gives : (both || param.is_none())
+      )
+    );
+  });
+  if(depth < usize(4), {
+    for(&_hidden_traits(ty), t => for(&_member_sigs(t), sig => {
+      inner := _labels_of(sig);
+      slots := _slots_after_self(sig, true);
+      for(&slots, x => try(recur(w, x, param, &inner, bindings, depth + usize(1), marks)));
+    }));
+  });
+  .Ok(())
+});
+/// The slots of `sig`, the parameters and the result, without the receiver of a member
+/// `of_trait`.
+_slots_after_self :: (fn(sig : &TypeValue, of_trait : bool, ensures(slots.len() <= (sig_params(sig).len() + usize(1)))) -> (slots : ArrayList(TypeValue)))({
+  all := _all_slots(sig);
+  first := if(of_trait && _has_receiver(sig), usize(1), usize(0));
+  slots := ArrayList(TypeValue).new();
+  for(first .. all.len(), k => slots.push(Rc.clone(all(k))));
+  slots
+});
+_has_receiver :: (fn(sig : &TypeValue, ensures(!yes || match(sig, Rc(.Func({ meta : _ })) => true, _ => false)) ) -> (yes : bool))(
+  match(sig, Rc(.Func({ meta })) => (meta.*.*.param_labels.get(usize(0)) == Option(String).Some(String.from("self"))), _ => false)
+);
+_marks_of :: (fn(w : &mut TypeWalk, sig : &TypeValue, bindings : &ArrayList(TypeBinding), of_trait : bool, ensures(match(&r, .Ok(marks) => (marks.len() <= (sig_params(sig).len() + usize(1))), .Err(_) => true))) -> (r : Result(_Marks, ShapeError)))({
+  labels := _labels_of(sig);
+  slots := _slots_after_self(sig, of_trait);
+  first := if(of_trait && _has_receiver(sig), usize(1), usize(0));
+  has_result := sig_result(sig).is_some();
+  all := _Marks.new();
+  (k : usize) = usize(0);
+  while(k < slots.len(), k = (k + usize(1)), {
+    mut(marks) := ArrayList(_Mark).new();
+    is_result := (has_result && ((k + usize(1)) == slots.len()));
+    try(_mark_slot(w, &slots(k), if(is_result, Option(usize).None, Option(usize).Some(k + first)), &labels, bindings, usize(0), &mut marks));
+    all.push(marks);
+  });
+  .Ok(all)
+});
+/// Whether two places of one member have one origin. An elided one in the result has what
+/// every parameter has (O2).
+_one_origin :: (fn(a : &_Mark, b : &_Mark, ensures(!(a.is_static && b.is_static) || yes)) -> (yes : bool))({
+  by_label := (fn(x : &_Mark, y : &_Mark) -> bool)(match(y.param, .Some(k) => x.labels.contains(&k), .None => false));
+  elided := (fn(x : &_Mark, y : &_Mark) -> bool)(x.param.is_none() && !x.is_static && x.slots.is_empty() && x.labels.is_empty() && y.param.is_some());
+  (a.is_static && b.is_static) || a.slots.iter().any({ b }(x) => b.*.slots.contains(x)) || by_label(a, b) || by_label(b, a) || elided(a, b) || elided(b, a)
+});
+/// Whether what comes in at one of the two places can go out at the other.
+_meet :: (fn(a : &_Mark, b : &_Mark, ensures(yes == ((a.takes && b.gives) || (a.gives && b.takes)))) -> (yes : bool))((a.takes && b.gives) || (a.gives && b.takes));
+/// The marks at the same places of two forms of one member, slot by slot. `.None` where a
+/// slot of the two has not as many: of one that says `Self` or an associated type of it
+/// nothing is compared.
+_side_by_side :: (fn(a : &_Marks, b : &_Marks, ensures(r.is_none() || (a.len() == b.len()))) -> (r : Option(ArrayList(Tuple(_Mark, _Mark)))))({
+  if(a.len() != b.len(), {
+    return(.None);
+  });
+  pairs := ArrayList(Tuple(_Mark, _Mark)).new();
+  (k : usize) = usize(0);
+  while(k < a.len(), k = (k + usize(1)), {
+    if(a(k).len() != b(k).len(), {
+      open := (a(k).iter().any(m => m.slots.iter().any(x => _is_self(x))) || b(k).iter().any(m => m.slots.iter().any(x => _is_self(x))));
+      if(!open, {
+        return(.None);
+      });
+      continue;
+    });
+    (i : usize) = usize(0);
+    while(i < a(k).len(), i = (i + usize(1)), if(!a(k)(i).per_call && !b(k)(i).per_call, pairs.push((a(k)(i).clone(), b(k)(i).clone()))));
+  });
+  .Some(pairs)
+});
+_is_self :: (fn(slot : &VariableSlot, ensures(!yes || !slot.name.is_empty())) -> (yes : bool))((slot.name == "Self") || slot.name.starts_with("Self."));
+/// Whether a member as `from` says it does for one as `into` says it, where a value that
+/// has the first goes to where the second is wanted: the same places are `static`, and
+/// those that can reach each other have one origin in both or in none. What gives an
+/// origin that nothing names gives what the value holds, which a name does not say.
+_says_the_same :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayList(TypeBinding), into : &TypeValue, into_bindings : &ArrayList(TypeBinding), of_trait : bool, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  a := try(_marks_of(w, from, from_bindings, of_trait));
+  b := try(_marks_of(w, into, into_bindings, of_trait));
+  pairs := match(_side_by_side(&a, &b), .Some(ps) => ps, .None => return(.Ok(false)));
+  (i : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    (x, y) := pairs(i).clone();
+    unsaid := (fn(m : &_Mark) -> bool)(!m.is_static && m.slots.is_empty() && m.labels.is_empty());
+    if(((x.is_static != y.is_static) && !(x.is_static && !x.takes)) || (x.gives && unsaid(&x) && !unsaid(&y)), {
+      return(.Ok(false));
+    });
+    (j : usize) = (i + usize(1));
+    while(j < pairs.len(), j = (j + usize(1)), {
+      (u, v) := pairs(j).clone();
+      if(_meet(&x, &u) && (_one_origin(&x, &u) != _one_origin(&y, &v)), {
+        return(.Ok(false));
+      });
+    });
+  });
+  .Ok(true)
+});
+/// `traits` and those that they are bounded by.
+with_supertraits :: (fn(traits : &ArrayList(TypeValue), ensures(all.len() >= traits.len())) -> (all : ArrayList(TypeValue)))({
+  all := traits.clone();
+  (t : usize) = usize(0);
+  while(t < all.len(), t = (t + usize(1)), {
+    above := match(&all(t), Rc(.TraitT({ body })) => body.self_constraints(), _ => ArrayList(TypeValue).new());
+    for(&above, x => if(!_has(&all, x), all.push(Rc.clone(x))));
+  });
+  all
+});
+/// The one of `traits` that is `t`, whatever origins it says.
+_same_trait :: (fn(traits : &ArrayList(TypeValue), t : &TypeValue, ensures(found.is_none() || !traits.is_empty())) -> (found : Option(TypeValue)))({
+  key := type_key(t);
+  for(
+    traits,
+    x => if(type_key(x) == key, {
+      return(.Some(Rc.clone(x)));
+    })
+  );
+  labels := (fn(of_ : &TypeValue) -> ArrayList(String))(match(of_, Rc(.TraitT({ body })) => body.field_labels(), Rc(.FnTraitT({ base_name })) => {
+    one := ArrayList(String).new();
+    one.push(base_name.clone());
+    one
+  }, _ => ArrayList(String).new()));
+  own := labels(t);
+  for(
+    traits,
+    x => if(!own.is_empty() && (labels(x) == own), {
+      return(.Some(Rc.clone(x)));
+    })
+  );
+  .None
+});
+/// Whether a value that has the traits `from` does where one that has the traits `into` is
+/// wanted, by what the members of both say (`_says_the_same`). False for a trait of `into`
+/// that is not in `from` and has a place.
+_traits_fit :: (fn(w : &mut TypeWalk, from : &ArrayList(TypeValue), from_bindings : &ArrayList(TypeBinding), into : &ArrayList(TypeValue), into_bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (yes.* || !into.is_empty()), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  have := with_supertraits(from);
+  want := with_supertraits(into);
+  (t : usize) = usize(0);
+  while(t < want.len(), t = (t + usize(1)), {
+    theirs := _member_sigs(&want(t));
+    ours := match(_same_trait(&have, &want(t)), .Some(x) => _member_sigs(&x), .None => ArrayList(TypeValue).new());
+    (m : usize) = usize(0);
+    while(m < theirs.len(), m = (m + usize(1)), {
+      fits := if(ours.len() == theirs.len(), (try(_says_the_same(w, &ours(m), from_bindings, &theirs(m), into_bindings, true)) && try(_slots_fit(w, &ours(m), from_bindings, &theirs(m), into_bindings, depth, true))), {
+        marks := try(_marks_of(w, &theirs(m), into_bindings, true));
+        marks.iter().all(slot => slot.is_empty())
+      });
+      if(!fits, {
+        return(.Ok(false));
+      });
+    });
+  });
+  .Ok(true)
+});
+_type_of_variable :: (fn(ty : &TypeValue, bindings : &ArrayList(TypeBinding), ensures(match(ty, Rc(.Unit) => match(&t, Rc(.Unit) => true, _ => false), _ => true))) -> (t : TypeValue))({
+  own := step_base(ty);
+  match(&own, Rc(.SomeT({ id })) => for(bindings, b => if(b.*.id == id.*, match(&b.*.ty, .Some(is_) => return(step_base(is_)), .None => ()))), _ => ());
+  own
+});
+/// Whether the types at the same slots of two members or functions say the same of the
+/// functions and the `Dyn`s in them.
+_slots_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayList(TypeBinding), into : &TypeValue, into_bindings : &ArrayList(TypeBinding), depth : usize, of_trait : bool, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  f := _slots_after_self(from, of_trait);
+  g := _slots_after_self(into, of_trait);
+  (i : usize) = usize(0);
+  while((f.len() == g.len()) && (i < f.len()), i = (i + usize(1)), if(!try(_dyns_fit(w, &f(i), from_bindings, &g(i), into_bindings, depth, true)), {
+    return(.Ok(false));
+  }));
+  .Ok(f.len() == g.len())
+});
+/// Whether each `Dyn` in the type of `from` says the same as the one at its place in that of
+/// `into`, and each function type in the slots of another one or of a `Dyn`. Neither has a
+/// position for the origins that its members name, so nothing follows one of them from the
+/// first to the second. The function type that is the value's own is not compared.
+dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeView, into : &TypeView, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))(_dyns_fit(w, &from.ty, &from.bindings, &into.ty, &into.bindings, usize(0), false));
+_dyns_fit :: (fn(w : &mut TypeWalk, from : &TypeValue, from_bindings : &ArrayList(TypeBinding), into : &TypeValue, into_bindings : &ArrayList(TypeBinding), depth : usize, in_slot : bool, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(64))), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  // No type that is written is as deep.
+  if(depth > usize(64), {
+    return(.Ok(false));
+  });
+  a := _type_of_variable(from, from_bindings);
+  b := _type_of_variable(into, into_bindings);
+  (as_, bs) := match(
+    (Rc.clone(a), Rc.clone(b)),
+    (Rc(.DynT({ required_trait_types : x })), Rc(.DynT({ required_trait_types : y }))) => return(_traits_fit(w, &x.*.items, from_bindings, &y.*.items, into_bindings, depth + usize(1))),
+    (Rc(.Reference(x, _, _)), Rc(.Reference(y, _, _))) => return(recur(w, &x, from_bindings, &y, into_bindings, depth + usize(1), in_slot)),
+    (Rc(.SliceT(x)), Rc(.SliceT(y))) => return(recur(w, &x, from_bindings, &y, into_bindings, depth + usize(1), in_slot)),
+    (Rc(.Array({ element : x })), Rc(.Array({ element : y }))) => return(recur(w, &x, from_bindings, &y, into_bindings, depth + usize(1), in_slot)),
+    (Rc(.Tuple(_, x)), Rc(.Tuple(_, y))) => (Rc.clone(x), Rc.clone(y)),
+    (Rc(.Struct({ type_arguments : x })), Rc(.Struct({ type_arguments : y }))) => (Rc.clone(x), Rc.clone(y)),
+    (Rc(.EnumT({ type_arguments : x })), Rc(.EnumT({ type_arguments : y }))) => (Rc.clone(x), Rc.clone(y)),
+    _ => {
+      (f, g) := match((function_of(&a), function_of(&b)), (.Some(x), .Some(y)) => (x, y), _ => return(.Ok(true)));
+      if(in_slot && !try(_says_the_same(w, &f, from_bindings, &g, into_bindings, false)), {
+        return(.Ok(false));
+      });
+      return(_slots_fit(w, &f, from_bindings, &g, into_bindings, depth + usize(1), false));
+    }
+  );
+  (i : usize) = usize(0);
+  while((i < as_.len()) && (i < bs.len()), i = (i + usize(1)), if(!try(recur(w, &as_(i), from_bindings, &bs(i), into_bindings, depth + usize(1), in_slot)), {
+    return(.Ok(false));
+  }));
+  .Ok(true)
+});
+/// Whether the function or closure `given` may be called as the function type or trait `asked`
+/// says, which is what a `Dyn` of a function trait does: it ties no two places that the trait leaves independent where one can reach the other,
+/// takes no `static` where the trait takes any, and gives one where the trait says so.
+function_fits :: (fn(w : &mut TypeWalk, given : &TypeValue, asked : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  none := ArrayList(TypeBinding).new();
+  have := try(_marks_of(w, given, &none, false));
+  want := try(_marks_of(w, asked, &none, false));
+  pairs := match(_side_by_side(&want, &have), .Some(ps) => ps, .None => return(.Ok(false)));
+  (i : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    (asks, has) := pairs(i).clone();
+    if((has.is_static && asks.takes && !asks.is_static) || (asks.is_static && asks.gives && !has.is_static), {
+      return(.Ok(false));
+    });
+    (j : usize) = (i + usize(1));
+    while(j < pairs.len(), j = (j + usize(1)), {
+      (other, its) := pairs(j).clone();
+      if(_meet(&asks, &other) && _one_origin(&has, &its) && !_one_origin(&asks, &other), {
+        return(.Ok(false));
+      });
+    });
+  });
+  _slots_fit(w, given, &none, asked, &none, usize(0), false)
+});
+/// Whether a value of type `ty` may be behind a `Dyn` of the traits `traits` by what is known
+/// of it: an `Impl(...)` or a type variable whose type nobody knows has its bounds alone, and
+/// an origin that one of them names is the one that it stands for and no other. A function
+/// has its signature (`function_fits`).
+hidden_fits :: (fn(w : &mut TypeWalk, ty : &TypeValue, traits : &ArrayList(TypeValue), ensures(match(&r, .Ok(yes) => (yes.* || match(ty, Rc(.Unit) => false, _ => true)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  own := step_base(ty);
+  match(
+    function_of(ty),
+    .Some(f) => {
+      for(traits, t => if(match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), return(function_fits(w, &f, t))));
+    },
+    .None => ()
+  );
+  if(match(&own, Rc(.SomeT({ id : _ })) => false, _ => true), {
+    return(.Ok(true));
+  });
+  none := ArrayList(TypeValue).new();
+  no_bindings := ArrayList(TypeBinding).new();
+  bounds := _bounds_of(&own, &none, &none);
+  if(!try(_traits_fit(w, &bounds, &no_bindings, traits, &no_bindings, usize(0))), {
+    return(.Ok(false));
+  });
+  for(&with_supertraits(traits), t => match(_same_trait(&bounds, t), .Some(b) => for(&_member_sigs(&b), sig => {
+    marks := try(_marks_of(w, sig, &no_bindings, true));
+    if(marks.iter().any(slot => slot.iter().any(m => (!m.per_call && !m.slots.is_empty() && !m.slots.iter().any(x => _is_self(x))))), {
+      return(.Ok(false));
+    });
+  }), .None => ()));
+  .Ok(true)
+});
+/// What a member of a `Dyn`, `ask` as the `Dyn` has it and `give` as the impl, may be called
+/// with: any origin at the places that `ask` does not call `static`, the same one where it
+/// says so. So the impl may tie no two places more, nor have `static` where one comes in;
+/// what comes in where it has a parameter of its own that the receiver keeps (`kept`) comes to
+/// be in the value, and what goes out through a parameter must not end.
+_any_by_member :: (
+  fn(w : &mut TypeWalk, ask : &TypeValue, give : &TypeValue, kept : &ArrayList(VariableSlot), bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
+)({
+  want := try(_marks_of(w, ask, &ArrayList(TypeBinding).new(), true));
+  have := try(_marks_of(w, give, bindings, true));
+  pairs := match(_side_by_side(&want, &have), .Some(ps) => ps, .None => {
+    e.any_into_static = true;
+    return(.Ok(()));
+  });
+  (i : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    (asks, has) := pairs(i).clone();
+    if(asks.takes && !asks.is_static, {
+      if(has.is_static, {
+        e.any_into_static = true;
+      });
+      for(&has.slots, x => if(kept.contains(x), _holds_any(e, x)));
+    });
+    if(asks.gives && (asks.is_static || asks.param.is_some()), for(&has.slots, x => _ends_nowhere(e, &Option(VariableSlot).Some(x.*.clone()))));
+    (j : usize) = (i + usize(1));
+    while(j < pairs.len(), j = (j + usize(1)), {
+      (other, its) := pairs(j).clone();
+      if(_meet(&asks, &other) && _one_origin(&has, &its) && !_one_origin(&asks, &other), {
+        e.any_into_static = true;
+      });
+    });
+  });
+  .Ok(())
+});
+/// Whether a `Dyn` of `trait_ty` is asked to give an associated type a borrow comes in with:
+/// what comes in and goes out by one name is not compared for those.
+_takes_by_associated :: (fn(w : &mut TypeWalk, trait_ty : &TypeValue, ensures(match(trait_ty, Rc(.TraitT({ id : _ })) => true, _ => match(&r, .Ok(yes) => !yes.*, .Err(_) => true)))) -> (r : Result(bool, ShapeError)))({
+  said := match(trait_ty, Rc(.TraitT({ assoc_constraint_types })) => assoc_constraint_types.*.*.items.clone(), _ => return(.Ok(false)));
+  (holds : bool) = false;
+  for(&said, t => if(try(positions(w, &type_view(t))).positions.iter().any(p => !is_static_origin(&p.origin)), {
+    holds = true;
+  }));
+  if(!holds, {
+    return(.Ok(false));
+  });
+  for(&_member_sigs(trait_ty), sig => {
+    marks := try(_marks_of(w, sig, &ArrayList(TypeBinding).new(), true));
+    if(marks.iter().any(slot => slot.iter().any(m => (m.param.is_some() && !m.per_call))), {
+      return(.Ok(true));
+    });
+  });
+  .Ok(false)
 });
 _all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -> (slots : ArrayList(TypeValue)))({
   mut(slots) := sig_params(f);
   match(sig_result(f), .Some(r) => slots.push(r), .None => ());
   slots
 });
-export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of, gives_a_named_origin, takes_a_named_origin);
+export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of, gives_a_named_origin, takes_a_named_origin, with_supertraits, dyns_fit, hidden_fits, function_fits);

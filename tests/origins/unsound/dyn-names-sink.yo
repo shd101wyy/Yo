@@ -1,0 +1,28 @@
+// expect: E0923
+// A call through a `&mut Dyn` stores what has an origin that the `Dyn` names. The impl has an origin parameter of its own there, which the receiver holds: any origin may come in, and nothing of the value may keep it.
+{ println } :: import("std/fmt");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Sink(Option(&(i32, q)))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+
+feed :: (fn(generic(q : Origin), s : &mut Dyn(Sink(Option(&(i32, q)))), v : Option(&(i32, q))) -> unit)(s.take(v));
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(s) := Last(x)(o : .None);
+  {
+    y := Box.new(i32(7));
+    feed(dyn(&mut s), .Some(&y.*));
+  };
+  match(s.o, .Some(p) => println(`${p.*}`), .None => ());
+});
+export(main);

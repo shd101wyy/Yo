@@ -1,0 +1,45 @@
+// expect: E0923
+// A `Dyn` whose trait says that two places have one origin goes where the two are independent: the member stores the one in the other.
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+SinkR :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &Self, v : T) -> unit)));
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Sink(Option(&(i32, q)))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+Put :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Trait))(trait(put : (fn(self : &Self, a : &mut A, b : B) -> unit)));
+Cp :: struct(z : i32);
+impl(
+  generic(q : Origin),
+  Cp,
+  Put(Option(&(i32, q)), Option(&(i32, q)))(
+    put : (
+      (self, a, b) -> {
+        a.* = b;
+      }
+    )
+  )
+);
+p2 :: (fn(generic(q : Origin, r : Origin), s : &Dyn(Put(Option(&(i32, q)), Option(&(i32, r)))), a : &mut Option(&(i32, q)), b : Option(&(i32, r))) -> unit)(s.put(a, b));
+p1 :: (fn(generic(q : Origin, r : Origin), s : &Dyn(Put(Option(&(i32, q)), Option(&(i32, q)))), a : &mut Option(&(i32, q)), b : Option(&(i32, r))) -> unit)(p2(s, a, b));
+main :: (fn() -> unit)({
+  c := Cp(z : i32(1));
+  x := i32(3);
+  mut(o) := Option(&i32).Some(&x);
+  {
+    y := Box.new(i32(7));
+    p1(dyn(&c), &mut o, .Some(&y.*));
+  };
+  match(o, .Some(p) => println(`${p.*}`), .None => ());
+});
+export(main);

@@ -921,6 +921,29 @@ type in `V` says are `static`; through a `&mut V` a store would reach the value 
 positions has to be `static`, and through a `&V` each one in a cell or in what may hide one (2027-01-02; `_downcast`; rows
 `dyn-mut-downcast-store`, `dyn-ref-downcast-*`, `dyn-downcast-*`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
 
+**§6.3b The origins that the trait of a `Dyn` names** (2027-01-02). `Dyn(Sink(Option(&(i32, q))))` has no position for `q`,
+so no fact follows it through the `Dyn`. What the type says is read as: the members do for EVERY origin at the places that
+its arguments name, as long as the places with one name have one origin and the `static` ones are `static`. Three
+questions make that true.
+
+- *Which places may a call write, and is each tied to the value?* A place is an input where a parameter has it, an output
+  where the result has it, and both behind a `&mut`, in a cell, and in the slots of a function or a trait object that a
+  parameter is. What comes in at an input may come to be in each variable and origin parameter of the impl that stands
+  there and that the receiver keeps (`_kept_by`): that one is given "any origin", which nothing that lives on can hold.
+  Where the impl says `static` and the `Dyn` does not, it is refused. What goes out through a parameter, and what the
+  result gives under a name, has to be `static` in the value; what an elided result gives is held by the reference to the
+  `Dyn` (§6.3a).
+- *At `dyn(...)`* (`_any_by_member`, `hidden_fits`, `loans/ties.yo`): also, where what comes in at one place can go out at
+  another and the impl gives both one origin, the `Dyn` has to. An `Impl(...)` or a type variable whose type is not
+  known has its bounds alone: they must say the same, and name no origin. A function or a closure goes through the check of
+  every function slot (`function_value_origin_mismatch`, E0923).
+- *From one `Dyn` to another* (`dyns_fit`, asked by `_carry`, so at each argument, result, binding, field and upcast, and
+  for a `Dyn` inside another type): the places of each member say the same in both, by the same two questions.
+  A `Dyn` over `q` goes where one over `r` is wanted, for both stand for every origin.
+- *At `downcast`*: §6.3a.
+
+Where the two sides have not the same places, the answer is no. Each refusal is an E0923. Rows: `dyn-names-*`.
+
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
 the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6

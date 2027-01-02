@@ -1,0 +1,42 @@
+// expect: E0923
+// As dyn-names-sink, and the member takes an associated type that the `Dyn` fixes
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+SinkR :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &Self, v : T) -> unit)));
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(i32, q))));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Sink(Option(&(i32, q)))(
+    take : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+Tk :: trait(Item : Type, take_in : (fn(self : &mut Self, v : Self.Item) -> unit));
+impl(
+  generic(q : Origin),
+  Last(q),
+  Tk(
+    Item : Option(&(i32, q)),
+    take_in : (
+      (self, v) -> {
+        self.o = v;
+      }
+    )
+  )
+);
+feed :: (fn(generic(q : Origin), s : &mut Dyn(Tk(Item :: Option(&(i32, q)))), v : Option(&(i32, q))) -> unit)(s.take_in(v));
+main :: (fn() -> unit)({
+  mut(s) := Last(static)(o : .None);
+  {
+    y := Box.new(i32(7));
+    feed(dyn(&mut s), .Some(&y.*));
+  };
+  match(s.o, .Some(p) => println(`${p.*}`), .None => println("none"));
+});
+export(main);

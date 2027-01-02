@@ -25,7 +25,7 @@
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text, keeps_nothing_at, ends_never_at, literal_origins, is_captured_closure, can_be_filled } :: import("./relate.yo");
-{ impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of, impl_stores, gives_a_named_origin, takes_a_named_origin } :: import("./ties.yo");
+{ impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of, impl_stores, gives_a_named_origin, takes_a_named_origin, with_supertraits, dyns_fit, hidden_fits } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
@@ -401,6 +401,10 @@ _carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, e
     return(.Ok(()));
   });
   pairs := match(relate(&mut d.walk, &from.view, &into.view, false), .Ok(ps) => ps, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  // A `Dyn` says of its members which places have one origin, and no position does.
+  if(!match(dyns_fit(&mut d.walk, &from.view, &into.view), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(stmt, .Shape(e))))), {
+    _any_into(d, STATIC_VAR, stmt);
+  });
   (mut(i) : usize) = usize(0);
   while(i < pairs.len(), i = (i + usize(1)), {
     p := pairs(i);
@@ -480,9 +484,15 @@ _erase :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId
   whole := step_base(&into.view.ty);
   is_dyn := (fn(ty : &TypeValue) -> bool)(match(ty, Rc(.DynT({ required_trait_types : _ })) => true, _ => false));
   behind := if(is_dyn(&whole), whole, step_base(&try(_part_value(d, into, TypeStep.Pointee, stmt)).view.ty));
-  traits := match(&behind, Rc(.DynT({ required_trait_types })) => required_trait_types.*.*.items.clone(), _ => return(.Ok(())));
+  traits := match(&behind, Rc(.DynT({ required_trait_types })) => with_supertraits(&required_trait_types.*.*.items), _ => return(.Ok(())));
   held := try(_part_value(d, operand, TypeStep.Pointee, stmt));
-  try(_met_by(d, &held, &traits, true, stmt));
+  known := try(_unhidden(d, &held, stmt));
+  try(_met_by(d, &known, &traits, true, stmt));
+  // The bounds of an `Impl(...)` say the signature of a closure, and its record does not.
+  shown := if(function_of(&held.view.ty).is_some(), Rc.clone(held.view.ty), Rc.clone(known.view.ty));
+  if(!match(hidden_fits(&mut d.walk, &shown, &traits), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(stmt, .Shape(e))))), {
+    _any_into(d, STATIC_VAR, stmt);
+  });
   if(!match(&step_base(&into.view.ty), Rc(.Reference(..)) => true, _ => false) || is_dyn(&step_base(&held.view.ty)), {
     return(.Ok(()));
   });

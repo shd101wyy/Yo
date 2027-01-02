@@ -1,0 +1,60 @@
+// expect: accept
+// A `Dyn` over an origin: of a value that keeps nothing of it, of one whose origin is another than the trait's, passed on as it is and over another origin, with a result of the argument's origin, and of a function that ties what the `Dyn` ties
+{ println } :: import("std/fmt");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+Put :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Trait))(trait(put : (fn(self : &Self, a : &mut A, b : B) -> unit)));
+Id :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(id : (fn(self : &Self, v : T) -> T)));
+Sum :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(first : &(i32, q), n : i32));
+impl(
+  generic(q : Origin, p : Origin),
+  Sum(q),
+  Sink(Option(&(i32, p)))(
+    take : (
+      (self, v) -> match(
+        v,
+        .Some(x) => {
+          self.n = (self.n + x.* + self.first.*);
+        },
+        .None => ()
+      )
+    )
+  )
+);
+Cp :: struct(z : i32);
+impl(
+  generic(q : Origin),
+  Cp,
+  Put(Option(&(i32, q)), Option(&(i32, q)))(
+    put : (
+      (self, a, b) -> {
+        a.* = b;
+      }
+    )
+  )
+);
+impl(generic(q : Origin), Cp, Id(&(i32, q))(id : ((self, v) -> v)));
+feed :: (fn(generic(q : Origin), s : &mut Dyn(Sink(Option(&(i32, q)))), v : Option(&(i32, q))) -> unit)(s.take(v));
+put_in :: (fn(generic(q : Origin), s : &Dyn(Put(Option(&(i32, q)), Option(&(i32, q)))), a : &mut Option(&(i32, q)), b : Option(&(i32, q))) -> unit)(s.put(a, b));
+pass_on :: (fn(generic(r : Origin), s : &Dyn(Put(Option(&(i32, r)), Option(&(i32, r)))), a : &mut Option(&(i32, r)), b : Option(&(i32, r))) -> unit)(put_in(s, a, b));
+same :: (fn(generic(q : Origin), s : &Dyn(Id(&(i32, q))), v : &(i32, q)) -> &(i32, q))(s.id(v));
+putf :: (fn(generic(q : Origin), a : &mut Option(&(i32, q)), b : Option(&(i32, q))) -> unit)({
+  a.* = b;
+});
+by_fn :: (fn(generic(q : Origin), f : &Dyn(Fn(a : &mut Option(&(i32, q)), b : Option(&(i32, q))) -> unit), a : &mut Option(&(i32, q)), b : Option(&(i32, q))) -> unit)(f(a, b));
+main :: (fn() -> unit)({
+  x := i32(5);
+  y := i32(7);
+  mut(s) := Sum(x)(first : &x, n : i32(0));
+  {
+    z := i32(1);
+    feed(dyn(&mut s), .Some(&z));
+  };
+  println(&s.n);
+  c := Cp(z : i32(1));
+  mut(o) := Option(&i32).Some(&x);
+  pass_on(dyn(&c), &mut o, .Some(&y));
+  println(same(dyn(&c), &y));
+  by_fn(dyn(&putf), &mut o, .Some(&x));
+  match(o, .Some(p) => println(p), .None => ());
+});
+export(main);
