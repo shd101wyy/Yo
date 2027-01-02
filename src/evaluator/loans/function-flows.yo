@@ -17,7 +17,7 @@
 { TypeValue, SharedList, no_labels, t_origin_spelled_names, origins_in_order } :: import("../../types/definitions.yo");
 { type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { TypeWalk, TypeStep, ShapeError, part, type_view, function_of } :: import("./relate.yo");
-{ function_fits_with } :: import("./ties.yo");
+{ function_fits, function_fits_with } :: import("./ties.yo");
 /// Statement `stmt` puts a function of type `given` where one of type `asked` is wanted, and
 /// a call as `asked` says it is not safe for `given`.
 FunctionFlow :: struct(stmt : StmtId, given : TypeValue, asked : TypeValue);
@@ -60,58 +60,51 @@ _is_of_body :: (fn(body : &Body, name : &String, ensures(!is_it || !body.signatu
   );
   false
 });
-/// Adds the origin names that `ty` declares, if it is a function, and those of the functions in its slots.
-_declared :: (fn(ty : &TypeValue, names : &mut ArrayList(String), depth : u32, ensures(names.len() >= old(names.len()))) -> unit)({
-  if(depth > _MAX_DEPTH, {
-    return();
-  });
-  own := step_base(ty);
-  next := (depth + u32(1));
-  match(
-    &own,
-    Rc(.Reference(to, _, _)) => return(recur(to, names, next)),
-    Rc(.SliceT(element)) => return(recur(element, names, next)),
-    Rc(.Array({ element })) => return(recur(element, names, next)),
-    Rc(.Tuple({ field_types })) => for(&field_types.*.*.items, t => recur(t, names, next)),
-    Rc(.Struct({ type_arguments })) => for(&type_arguments.*.*.items, t => recur(t, names, next)),
-    Rc(.EnumT({ type_arguments })) => for(&type_arguments.*.*.items, t => recur(t, names, next)),
-    _ => ()
+/// `name` is a variable of `body`.
+_is_local :: (fn(body : &Body, name : &String, ensures(!is_it || !body.locals.is_empty())) -> (is_it : bool))({
+  for(
+    &body.locals,
+    l => if(match(&l.*.name, .Some(n) => (n.* == name.*), .None => false), {
+      return(true);
+    })
   );
-  sig := match(function_of(&own), .Some(f) => f, .None => return());
-  (labels, origins) := match(
-    &sig,
+  false
+});
+/// The names in the slots of `sig` that it declares nowhere and `body` neither, where one of them
+/// is no variable either. The member of an instance has them (`_Slot(a).put` over
+/// `generic(p : Origin), _Slot(p)`): its `Self` names the place `a` and its other slots the
+/// binder `p`, and the two are one origin. No type that a program writes has one.
+_loose_names :: (fn(body : &Body, sig : &TypeValue, ensures(names.is_empty() || !_origins_of(sig).is_empty())) -> (names : ArrayList(String)))({
+  (labels, own) := match(
+    sig,
     Rc(.Func({ meta })) => (Rc.clone(meta.*.*.param_labels), match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels())),
     Rc(.FnTraitT({ call_param_labels })) => (Rc.clone(call_param_labels), no_labels()),
     _ => (no_labels(), no_labels())
   );
-  for(&labels.*.items, n => names.push(n.clone()));
-  for(&origins.*.items, n => names.push(n.clone()));
-  params := sig_params(&sig);
-  for(&params, t => recur(t, names, next));
-  match(sig_result(&sig), .Some(t) => recur(&t, names, next), .None => ());
-});
-/// The names in `sig` that nothing in it declares and `body` neither. The member of an
-/// instance has some (`_Slot(a).put` over `generic(p : Origin), _Slot(p)`): its `Self` names the place
-/// `a` and its other slots the binder `p`, and the two are one origin.
-_loose_names :: (fn(body : &Body, sig : &TypeValue, ensures(names.is_empty() || !_origins_of(sig).is_empty())) -> (names : ArrayList(String)))({
-  mut(declared) := ArrayList(String).new();
-  _declared(sig, &mut declared, u32(0));
   mut(names) := ArrayList(String).new();
+  (mut(is_loose) : bool) = false;
   origins := _origins_of(sig);
   for(
     &origins,
     o => match(
       t_origin_spelled_names(o),
-      .Some(spelled) => for(&spelled.*.items, n => if(!declared.contains(n) && !_is_of_body(body, n) && !names.contains(n), names.push(n.clone()))),
+      .Some(spelled) => for(
+        &spelled.*.items,
+        n => if((n.* != "static") && !labels.*.items.contains(n) && !own.*.items.contains(n) && !_is_of_body(body, n) && !names.contains(n), {
+          is_loose = (is_loose || !_is_local(body, n));
+          names.push(n.clone());
+        })
+      ),
       .None => ()
     )
   );
-  names
+  if(is_loose, names, ArrayList(String).new())
 });
 /// Whether `asked` is `given` with other names, one for each: the type that a binding takes
-/// from its value. A name of `given` may stay beside its new name only where `asked` declares
-/// neither (`_loose_names`), which no written type does. `both`: the names are the same ones.
-_same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, both : bool, ensures(!same || (_origins_of(given).len() == _origins_of(asked).len()))) -> (same : bool))({
+/// from its value. A name of `given` may stay beside its new name only
+/// where both are loose in `asked` and the one that stays is no variable: then it is the binder of an instance.
+/// Function types in the slots are not compared (`_same_in_slots`).
+_same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, ensures(!same || (_origins_of(given).len() == _origins_of(asked).len()))) -> (same : bool))({
   a := _origins_of(given);
   b := _origins_of(asked);
   if((a.len() != b.len()) || (sig_params(given).len() != sig_params(asked).len()), {
@@ -123,18 +116,15 @@ _same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, both
   (mut(i) : usize) = usize(0);
   while(i < a.len(), i = (i + usize(1)), {
     (x, y) := match((t_origin_spelled_names(&a(i)), t_origin_spelled_names(&b(i))), (.Some(x), .Some(y)) => (x, y), (.None, .None) => continue, _ => return(false));
-    if((x.len() != y.len()) || (x.len() > usize(1)), {
+    if((x.len() != usize(1)) || (y.len() != usize(1)), {
       return(false);
-    });
-    if(x.len() == usize(0), {
-      continue;
     });
     (n, m) := (x.*.items(usize(0)).clone(), y.*.items(usize(0)).clone());
     if(n == m, {
       stays.push(n);
       continue;
     });
-    if(both, {
+    if((n == "static") || (m == "static"), {
       return(false);
     });
     match(
@@ -155,11 +145,50 @@ _same_function :: (fn(body : &Body, given : &TypeValue, asked : &TypeValue, both
   loose := _loose_names(body, asked);
   (mut(k) : usize) = usize(0);
   while(k < from.len(), k = (k + usize(1)), {
-    if(stays.contains(&into(k)) || (stays.contains(&from(k)) && (!loose.contains(&from(k)) || !loose.contains(&into(k)))), {
+    (old_name, new_name) := (from(k).clone(), into(k).clone());
+    if(stays.contains(&new_name) || (stays.contains(&old_name) && (_is_local(body, &old_name) || !loose.contains(&old_name) || !loose.contains(&new_name))), {
       return(false);
     });
   });
   true
+});
+/// The functions in the slots of `given` and `asked` fit each other both ways.
+_same_in_slots :: (fn(w : &mut TypeWalk, body : &Body, given : &TypeValue, asked : &TypeValue, depth : u32, ensures(match(&r, .Ok(same) => (!same.* || (sig_params(given).len() == sig_params(asked).len())), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  mut(from) := sig_params(given);
+  mut(into) := sig_params(asked);
+  if(from.len() != into.len(), {
+    return(.Ok(false));
+  });
+  match(
+    (sig_result(given), sig_result(asked)),
+    (.Some(x), .Some(y)) => {
+      from.push(x);
+      into.push(y);
+    },
+    (.None, .None) => (),
+    _ => return(.Ok(false))
+  );
+  mut(found) := ArrayList(FunctionFlow).new();
+  (mut(i) : usize) = usize(0);
+  while(i < from.len(), i = (i + usize(1)), {
+    if(_holds_function(&from(i), u32(0)) != _holds_function(&into(i), u32(0)), {
+      return(.Ok(false));
+    });
+    try(_compare(w, body, &from(i), &into(i), true, depth + u32(1), StmtId(0), &mut found));
+  });
+  .Ok(found.is_empty())
+});
+/// Whether the function type `given` may be called as `asked` says.
+_fits :: (fn(w : &mut TypeWalk, body : &Body, given : &TypeValue, asked : &TypeValue, depth : u32, ensures(match(&r, .Ok(_) => true, .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  loose := _loose_names(body, given);
+  plain := try(function_fits(w, given, asked));
+  if(loose.is_empty(), {
+    return(.Ok(plain));
+  });
+  if(_same_function(body, given, asked) && (plain || try(_same_in_slots(w, body, given, asked, depth))), {
+    return(.Ok(true));
+  });
+  function_fits_with(w, given, asked, &loose)
 });
 /// Statement `stmt` moves a value of type `given` to a place of type `asked`. `both`: the
 /// place may be written through what is stored, so the two types have to fit each other
@@ -185,10 +214,7 @@ _compare :: (fn(w : &mut TypeWalk, body : &Body, given : &TypeValue, asked : &Ty
       if(!type_has_no_open_some(&f) || !type_has_no_open_some(&g), {
         return(.Ok(()));
       });
-      if(_same_function(body, &f, &g, both), {
-        return(.Ok(()));
-      });
-      if(!try(function_fits_with(w, &f, &g, &_loose_names(body, &f))) || (both && !try(function_fits_with(w, &g, &f, &_loose_names(body, &g)))), {
+      if(!try(_fits(w, body, &f, &g, depth)) || (both && !try(_fits(w, body, &g, &f, depth))), {
         found.push(FunctionFlow(stmt : stmt, given : Rc.clone(f), asked : Rc.clone(g)));
       });
       return(.Ok(()));
