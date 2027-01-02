@@ -1040,17 +1040,18 @@ _named :: (
     declared := if(of_bound.is_some(), Option(usize).None, _label_at(&c.declared, &name));
     param := cond(of_bound.is_some() => of_bound, (is_result || in_bound) => _label_at(&c.labels, &name), true => Option(usize).None);
     outer := if(in_scope, _body_origin(body, &name), Option(usize).None);
-    earlier := if(is_result || in_bound || declared.is_some(), Option(usize).None, _earlier_param(c, &name));
+    earlier := if(in_bound || declared.is_some(), Option(usize).None, _earlier_param(c, &name));
     match(
       earlier,
-      .Some(k) => {
+      .Some(k) => if(!is_result || c.foreign.contains(&name), {
         // One origin in every slot, and what the parameter holds is in it: the callee
-        // may put that, or a borrow of what it points at, in any place of the origin.
+        // may put that, or a borrow of what it points at, in any place of the origin, and
+        // return what another parameter holds of it.
         v := _foreign_var(d, c, &name, false);
         held := c.params(k).clone();
         for(&held, vs => _flows_into(d, vs, v, c.stmt));
         _add_var(&mut vars, v);
-      },
+      }),
       .None => ()
     );
     match(
