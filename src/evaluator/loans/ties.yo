@@ -679,19 +679,17 @@ _ties_of_impl :: (
   mut(bindings) := try(bindings_by_instance(&slots, &insts));
   // One that only a bound writes is known by nothing yet.
   (i : usize) = usize(0);
-  while(i < all_met.len(), i = (i + usize(1)), {
-    if(one_with(&all_met(i), &all_met, &bindings).is_none(), {
-      id := _id_of(&all_met(i));
-      if(!id.is_empty(), bindings.push(TypeBinding(id : id.clone(), ty : .None, as_ : id, whole : false)));
-    });
+  while(i < met.len(), i = (i + usize(1)), _open(&mut bindings, &met(i), &met));
+  // What a bound alone writes is what the members are called with.
+  mut(called) := bindings.clone();
+  i = usize(0);
+  while(i < all_met.len(), i = (i + usize(1)), _open(&mut called, &all_met(i), &all_met));
+  for(&_member_pairs(impl_, trait_ty), p => {
+    called = try(bind_from_instance(called, &_slots_after_self(&p.*.0, true), &_slots_after_self(&p.*.1, true)));
   });
-  // What is behind a `Dyn` is called with the arguments of the `Dyn`'s trait.
-  if(
-    in_dyn,
-    for(&_member_pairs(impl_, trait_ty), p => {
-      bindings = try(bind_from_instance(bindings, &_slots_after_self(&p.*.0, true), &_slots_after_self(&p.*.1, true)));
-    })
-  );
+  if(in_dyn, {
+    bindings = called.clone();
+  });
   // A function that is one of the parts says what its bound's types are.
   i = usize(0);
   while(i < met.len(), i = (i + usize(1)), {
@@ -710,8 +708,8 @@ _ties_of_impl :: (
   said := try(associated_origins(w, &slots, &bindings));
   mut(e) := try(_variable_edges(w, impls, &met, &bindings, &said, &impl_.bounded, &impl_.traits, asked));
   // What a bound alone writes ties no two parts of `ty`, but a member may keep it in one.
-  taken := try(_variable_edges(w, impls, &all_met, &bindings, &said, &impl_.bounded, &impl_.traits, asked));
-  try(_static_by_members(w, impl_, trait_ty, in_dyn, &bindings, &taken, &mut e));
+  taken := try(_variable_edges(w, impls, &all_met, &called, &said, &impl_.bounded, &impl_.traits, asked));
+  try(_static_by_members(w, impl_, trait_ty, in_dyn, &bindings, &called, &taken, &mut e));
   try(_static_by_associated(w, ty, trait_ty, &bindings, &mut e));
   if(e.any_into_static && !ties.contains(&Tie(from : .None, into : .None)), ties.push(Tie(from : .None, into : .None)));
   if(e.flows.is_empty() && e.into_static.is_empty() && e.from_any.is_empty(), {
@@ -739,6 +737,11 @@ _ties_of_impl :: (
     if(all.iter().any({ &e }(x) => e.into_static.contains(x)) && !ties.contains(&ends), ties.push(ends));
   });
   .Ok(())
+});
+/// Enter the variable `v`, of a type that is not known, where `bindings` has none of it.
+_open :: (fn(bindings : &mut ArrayList(TypeBinding), v : &TypeValue, met : &ArrayList(TypeValue), ensures(bindings.len() >= old(bindings.len()))) -> unit)({
+  id := _id_of(v);
+  if(!id.is_empty() && one_with(v, met, bindings).is_none(), bindings.push(TypeBinding(id : id.clone(), ty : .None, as_ : id, whole : false)));
 });
 /// The members of the trait as `impl_` has it, each with the one that `trait_ty` asks for.
 _member_pairs :: (
@@ -833,7 +836,7 @@ _has_id :: (fn(types : &ArrayList(TypeValue), id : &String, ensures(!yes || !typ
 /// bound reads it, and an argument comes from there: with `S <: Sink(&str)` each call
 /// gives another reference, and an impl of `Sink(T)` for `K(T)` may keep it as its `T`.
 _static_by_members :: (
-  fn(w : &mut TypeWalk, impl_ : &ImplWritten, trait_ty : &TypeValue, in_dyn : bool, bindings : &ArrayList(TypeBinding), taken : &VariableEdges, e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
+  fn(w : &mut TypeWalk, impl_ : &ImplWritten, trait_ty : &TypeValue, in_dyn : bool, bindings : &ArrayList(TypeBinding), called : &ArrayList(TypeBinding), taken : &VariableEdges, e : &mut VariableEdges, ensures(e.into_static.len() >= old(e.into_static.len()))) -> Result(unit, ShapeError)
 )({
   asked := match(trait_ty, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
   given := match(&impl_.trait_, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
@@ -844,7 +847,7 @@ _static_by_members :: (
     (k : usize) = usize(0);
     while((wants.len() == gives.len()) && (k < wants.len()), k = (k + usize(1)), {
       try(_static_between(w, &wants(k), &gives(k), true, bindings, e));
-      try(_any_between(w, &wants(k), &gives(k), in_dyn, &kept, bindings, taken, e));
+      try(_any_between(w, &wants(k), &gives(k), in_dyn, &kept, called, taken, e));
     });
     if(in_dyn, try(_any_by_member(w, &asked(m), &given(m), &kept, is_gen_struct_type(&impl_.self_), bindings, taken, e)));
     match(
