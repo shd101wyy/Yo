@@ -3435,7 +3435,7 @@ _is_allocator_trait :: (fn(trait_ty : &TypeValue, ensures(!r || match(trait_ty, 
 /// race (THREAD_SAFETY Phase A). The trait's written name decides nothing: a
 /// generic header and an alias reach the same check
 /// (issues/fixed/2026-11-25-a-generic-or-aliased-send-impl-skips-the-allow-unsafe-gate.md).
-_throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, site : &AstExpr, env : &Environment) -> Result(unit, AnyError))({
+_throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, site : &AstExpr, env : &Environment, std_path : &String) -> Result(unit, AnyError))({
   tt := match(trait_ty, .Some(t) => Rc.clone(t), .None => return(.Ok(())));
   if(_resolved_trait_is(&tt, "Sized", env), {
     return(.Err(dyn(Box.new(format_error_message(tok, String.from(_SIZED_IS_DERIVED))))));
@@ -3471,6 +3471,23 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
   // An allocator's impl may stand inside `unsafe(...)`. Required from v0.3.1 on
   // (issues/2027-01-02-an-allocator-written-without-unsafe-can-hand-out-any-memory.md).
   _wrapped := (_is_allocator_trait(&tt) && unsafe_claim_is_written(tok));
+  // `Box.clone` takes the block that `clone_into` was given for a value, so an
+  // impl promises that it wrote one. The prelude's own two are not asked.
+  if(_resolved_trait_is(&tt, "CloneInto", env) && !is_prelude_or_generated_file(Option(String).Some(tok.*.*.module_path.*.clone()), std_path) && !unsafe_claim_gate(tok, site), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            raw_operation_error(
+              tok,
+              &`An impl of 'CloneInto'`,
+              &`'clone_into' is given uninitialized memory, and 'Box.clone' uses it as a value afterwards: the impl promises that it wrote one, which the compiler cannot check. Implement 'Clone' instead, and the prelude gives 'CloneInto'. For a type without a size, write 'unsafe(impl(T, CloneInto(...)))', with a '// SAFETY:' comment.`
+            )
+          )
+        )
+      )
+    );
+  });
   is_send := _resolved_trait_is(&tt, "Send", env);
   if((is_send || _resolved_trait_is(&tt, "Sync", env)) && !unsafe_claim_gate(tok, site), {
     (trait_name : String) = if(is_send, String.from("Send"), String.from("Sync"));
@@ -11416,7 +11433,7 @@ evaluate_module_value :: (
         });
         try(_throw_if_deref_impl_outside_prelude(&g_trait_ty_opt, &receiver_type_pattern, &mf_expr, ast_expr_token(&mf_expr), &forall_env, ctx));
         try(_throw_if_acyclic_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env));
-        try(_throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), expr, &forall_env));
+        try(_throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), expr, &forall_env, &ctx.std_path));
         match(
           check_rule_t(&mf_expr, type_exposes_raw_pointer(&receiver_type_pattern, &ArrayList(TypeValue).new()), &type_to_string(&receiver_type_pattern)),
           .Some(rt_err) => return(.Err(dyn(Box.new(rt_err)))),
@@ -12021,7 +12038,7 @@ evaluate_module_value :: (
           });
           try(_throw_if_deref_impl_outside_prelude(&current_trait_ty, &receiver_ty, &field_expr, ast_expr_token(&field_expr), &local_env, ctx));
           try(_throw_if_acyclic_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env));
-          try(_throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), expr, &local_env));
+          try(_throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), expr, &local_env, &ctx.std_path));
           match(
             check_rule_t(&field_expr, type_exposes_raw_pointer(&receiver_ty, &ArrayList(TypeValue).new()), &type_to_string(&receiver_ty)),
             .Some(rt_err) => return(.Err(dyn(Box.new(rt_err)))),
