@@ -16,6 +16,7 @@
 { EvalValue } :: import("../value.yo");
 { TargetInfo, Os, is_target_wasm } :: import("../target.yo");
 { scope_release_report, ExprInfoTable, ExprInfoPages, get_global_asm_texts, first_global_asm_at, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
+{ HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
@@ -38,7 +39,7 @@
 { types_in_bodies } :: import("./yir/switch.yo");
 { Backend, backend_for, llvm_has_target } :: import("../backend.yo");
 { token_position } :: import("../yir/body.yo");
-{ c_half, ir_module_symbols, ir_own_symbols, name_symbols_as_written, rename_ir_symbols } :: import("./llvm/driver.yo");
+{ c_half, ir_module_symbols, ir_own_symbols, keep_ir_own, name_symbols_as_written, rename_ir_symbols } :: import("./llvm/driver.yo");
 { CProbe, HeaderCall, is_foreign, learn_from_headers } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
 { set_panic_std_root } :: import("./exprs/panic.yo");
@@ -46,7 +47,7 @@
 { preregister_async_block_types, TaskPrinter, generate_deferred_async_blocks } :: import("./exprs/async.yo");
 { StepPrinter, preregister_gen_frames, generate_deferred_gen_steps, emit_gen_function_declarations } :: import("./exprs/gen.yo");
 { lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task, begin_emit_report, print_emit_report, functions_are_written } :: import("./yir/switch.yo");
-{ assemble_chunks, library_names } :: import("./chunk-assembly.yo");
+{ assemble_chunks, library_names, names_in_units } :: import("./chunk-assembly.yo");
 { registered_func_type_count } :: import("../function-value.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -772,12 +773,13 @@ static Slice_uint8_t_u42_ __yo_args;
       );
     });
     outside := ir_module_symbols();
+    mut(exports) := ArrayList(String).new();
+    for(ctx.base.exported_function_labels.values(), label => {
+      exports.push(c_symbol_name(label));
+    });
+    mut(names) := HashMap(String, String).new();
     if(is_library, {
-      mut(exports) := ArrayList(String).new();
-      for(ctx.base.exported_function_labels.values(), label => {
-        exports.push(c_symbol_name(label));
-      });
-      names := library_names(
+      names = library_names(
         &ctx.base.emitter.declarations,
         &ctx.base.emitter.code,
         &ctx.base.chunk_globals,
@@ -804,6 +806,23 @@ static Slice_uint8_t_u42_ __yo_args;
       ctx.base.chunk_by_module,
       .Some(chunk_name_base.clone()),
       &outside
+    );
+    match(
+      &outside,
+      .Some(symbols) => {
+        // The C says the names as they were before a library's were changed.
+        mut(seen) := HashSet(String).new();
+        for(names_in_units(&asm2.chunks, symbols, &names), name => {
+          seen.insert(names.get(&name).cloned().unwrap_or(name));
+          ()
+        });
+        for(&exports, name => {
+          seen.insert(name.clone());
+          ()
+        });
+        keep_ir_own(&seen);
+      },
+      .None => ()
     );
     chunk_parts_out.push(asm2.header_text.clone());
     (ci2 : usize) = usize(0);

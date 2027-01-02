@@ -99,6 +99,8 @@ jobs:
           import json, os, re
           platforms, parts = (os.environ[n].replace(',', ' ').split() for n in ('PLATFORMS', 'PARTS'))
           asked = platforms if 'suite' in parts else []
+          # On macOS the debugger and the example projects are steps of the suite's jobs: without `suite` these jobs run the two alone.
+          native = asked or [p for p in platforms if p.startswith('macos') and {'debug', 'examples'} & set(parts)]
           TARGETS = {
               'linux-x64-musl': 'x86_64-unknown-linux-musl',
               'macos-arm64': 'aarch64-apple-darwin',
@@ -125,7 +127,7 @@ jobs:
               'twins': [{'label': 'compilers'}, {'label': 'bundled', 'cc': 'bundled'}],
               'memory': [{'label': 'peak'}],
               # zig on x64 alone: LLVM_BACKEND §7.2, item 5. With `bundled` a program is for -gnullvm, what a Windows build is without `--cc`: all of the suite runs with it.
-              'clangs': [{'label': cc, 'cc': cc, 'shard': 1} for cc in ('18.1.8', '22.1.8', '23.1.5', 'zig')]
+              'clangs': [{'label': cc, 'cc': cc, 'shard': 1} for cc in ('17.0.6', '22.1.8', '23.1.5', 'zig')]
                       + [{'label': f'bundled-{i}', 'cc': 'bundled', 'shard': i} for i in range(4)],
               'repeat': [{'label': f'{name}-O{o}', 'files': files, 'optimize': o} for name, files in (('threads', THREADS), ('tasks', TASKS), ('io', IO)) for o in (0, 2)],
               'checks': numbered(4),
@@ -140,8 +142,8 @@ jobs:
           if unknown:
               raise SystemExit(f'::error::unknown platforms: {unknown}')
           rows = lambda xs: json.dumps({'include': xs or [{'none': True}]})
-          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in TARGETS if p in asked + windows]))
-          print('native=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p], 'shard': i, 'shards': NATIVE[p][1]} for p in asked if p in NATIVE for i in range(NATIVE[p][1])]))
+          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in TARGETS if p in asked + native + windows]))
+          print('native=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p], 'shard': i, 'shards': NATIVE[p][1]} for p in native if p in NATIVE for i in range(NATIVE[p][1])]))
           print('linux=' + rows([{'platform': p, 'os': LINUX[p], 'shard': i} for p in asked if p in LINUX for i in range(4)]))
           if windows:
               chips = [{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p]} for p in windows]
@@ -333,7 +335,7 @@ jobs:
   suite-native:
     name: suite (${{ matrix.platform }}) shard ${{ matrix.shard }}/${{ matrix.shards }}
     needs: [plan, cross-emit]
-    if: ${{ !cancelled() && contains(inputs.parts, 'suite') }}
+    if: ${{ !cancelled() && (contains(inputs.parts, 'suite') || contains(inputs.platforms, 'macos') && (contains(inputs.parts, 'debug') || contains(inputs.parts, 'examples'))) }}
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 240
     strategy:
@@ -368,7 +370,7 @@ jobs:
           fi
           clang --version | head -1
       - name: The language suite, and std on shard 0
-        if: ${{ !matrix.none }}
+        if: ${{ !matrix.none && contains(inputs.parts, 'suite') }}
         shell: bash
         env:
           YO_BACKEND: ${{ inputs.backend }}

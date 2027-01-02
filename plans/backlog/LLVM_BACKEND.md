@@ -274,6 +274,7 @@ nothing to IR). So:
 | `noreturn`, `cold` on the panic entry | its definition | the first printer |
 | `uwtable` on every definition, on Windows | the x64 and the arm64 ABI: the system walks a stack through these tables, and takes a function without one for a function without a frame (M: 3 frames found of 26 on x64, §9). `llvm-body.test.yo` checks that each definition has it | the Windows probe, v0.2.97 |
 | `sanitize_address`, `sanitize_thread` | the build's flag | the first printer |
+| `"frame-pointer"="all"` or `"non-leaf"` on every definition, on macOS and in a sanitizer's build | what clang gives C there. `-fno-omit-frame-pointer` does nothing to IR, and a stack is walked by the frame pointers: without them the caller of a fault was missing from AddressSanitizer's report on macOS arm64 (M: run 53230709751). `llvm-body.test.yo` | the macOS rehearsal, v0.2.100 |
 | `zeroext`, `signext`, `sret`, `byval` | the C ABI, checked by §3.4's oracle | the first printer |
 
 Everything in §3.7 becomes such a row when its time comes.

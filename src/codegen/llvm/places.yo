@@ -21,7 +21,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { hash_one } :: import("std/hash");
-{ Abi, TargetInfo, get_current_target, is_target_windows } :: import("../../target.yo");
+{ Abi, Arch, TargetInfo, get_current_target, is_target_windows, is_target_macos } :: import("../../target.yo");
 { Sanitizer, sanitizer_asked } :: import("../../sanitizer.yo");
 { TypeValue, TypeValueNode, SharedList, get_struct_field_comptime_flags, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
 { cell_handle_view, get_adopted_extern_c_type, is_bool_type, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
@@ -32,7 +32,7 @@
 { Body, ConstId, Place, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ IrType, I1, I8, IrValue, IrBlock, MetaId, BinaryOp, IntCompare, SwitchCase, Slot, FnAttr, Writer } :: import("./writer.yo");
+{ IrType, I1, I8, IrValue, IrBlock, MetaId, BinaryOp, IntCompare, SwitchCase, Slot, FnAttr, FramePointers, Writer } :: import("./writer.yo");
 { scalar_ir_type, plain } :: import("./abi-parts.yo");
 // ---------------------------------------------------------------------------
 // The printer
@@ -178,6 +178,16 @@ impl(
     w.sanitizer = sanitizer_asked();
     // The report of a sanitizer has the callers of the place it names.
     w.unwind_tables = (is_target_windows(&target) || (w.sanitizer != Sanitizer.None));
+    // A sanitizer walks the stack of an allocation and of a release by the
+    // frame pointers, and on macOS that of the fault too; C is compiled with
+    // `-fno-omit-frame-pointer` then. Apple's ABI has them in every build:
+    // what clang gives C there is given here.
+    w.frame_pointers = cond(
+      (w.sanitizer != Sanitizer.None) => FramePointers.All,
+      !is_target_macos(&target) => FramePointers.None,
+      (target.arch == Arch.Aarch64) => FramePointers.NonLeaf,
+      true => FramePointers.All
+    );
     w.codeview = (target.abi == Option(Abi).Some(Abi.Msvc));
     Self(
       w : w,

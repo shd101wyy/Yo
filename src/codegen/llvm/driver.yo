@@ -19,6 +19,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
 { replace } :: import("std/mem");
@@ -170,6 +171,11 @@ rename_ir_symbols :: (fn(names : &HashMap(String, String), ensures(ir_module_sym
     }
   ))
 );
+/// `outside` are the symbols that the C of the program names and those it is
+/// used by: what else the module defines is its own (`Writer.keep_own`).
+keep_ir_own :: (fn(outside : &HashSet(String), ensures(ir_module_symbols().is_some() == old(ir_module_symbols().is_some()))) -> unit)(
+  g_module.with_mut({ outside }(m) => match(m, .None => (), .Some(p) => p.w.keep_own(outside)))
+);
 /// Give the module's symbols the names that `emitter`, which has written all
 /// the C, gave them: a temporary's name in one is not the one it was made with.
 name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len() == old(emitter.code.len()))) -> unit)({
@@ -199,4 +205,4 @@ take_ir_units :: (fn(asked : usize, most : usize, by_module : bool, ensures(matc
   .Some(split_module(replace(&mut p.w, Writer.new()), &ids, n, by_module))
 });
 export(FrameType, FrameFn, print_frame_fn, print_task_fn);
-export(print_as_ir, c_half, ir_module_symbols, ir_own_symbols, rename_ir_symbols, name_symbols_as_written, take_ir_units, unit_text);
+export(print_as_ir, c_half, ir_module_symbols, ir_own_symbols, rename_ir_symbols, keep_ir_own, name_symbols_as_written, take_ir_units, unit_text);
