@@ -25,13 +25,17 @@ program, and leaked what such a call wrote: with `a.* = .Some(…)` LeakSanitize
 
 ## Cause
 
-A variant without a payload is a constant, whose one object is read-only, so the builder lends `&mut` a copy of it
-(`_written_through`, `src/evaluator/yir-build/calls.yo`). A constant of a type with drop glue is in a temporary already, one that
-the evaluator minted and whose drop it scheduled. That temporary was copied too. The call wrote to the copy, which nothing
-drops: rule V8. A type with no drop glue (`Option(i32)`) was right.
+The evaluator mints a temporary for the value of a call and schedules its drop. A constant has neither: the builder puts one with
+drop glue in a temporary of its own where the `&mut` needs a place, and nothing drops what the call then writes there.
+
+For a variant without a payload the builder also lent a copy of that temporary (`_written_through`,
+`src/evaluator/yir-build/calls.yo`, which is there for the one read-only object of a constant that owns nothing). Rule V8 knows
+that a local which was given `.None` holds nothing, and did not know it of the copy: that was the error. The leak was older.
 
 ## Fix
 
-What is in a temporary of its own is lent as it is, and the scheduled drop releases what the call wrote there.
+- What is in a temporary of its own is lent as it is.
+- The builder knows the temporaries that hold a constant it lent `&mut` (`Lower.lent_constants`). Each is dropped at the end of its
+  statement, or where its region ends or is left before that.
 
 Tests: `tests/mut-of-a-constant.test.yo`.
