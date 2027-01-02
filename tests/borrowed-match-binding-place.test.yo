@@ -341,6 +341,29 @@ test("a mut binding of a borrowed match copies nothing that is not Copy", {
     "a value that the match owns is moved"
   );
 });
+_Lends :: enum(M(m : &mut i32), N);
+_through :: (fn(e : _Lends, flag : bool) -> i32)({
+  mut(z) := _Plain(n : i32(5));
+  match(
+    e,
+    .M(mut(m)) => {
+      m.* = i32(9);
+      if(flag, {
+        m = &mut z.n;
+      });
+      m.* = (m.* + i32(1));
+    },
+    .N => ()
+  );
+  z.n
+});
+test("a mut binding of a `&mut` payload that the match owns", {
+  mut(n) := i32(1);
+  assert(_through(_Lends.M(m : &mut n), true) == i32(6), "the name points at the local");
+  assert(n == i32(9), "written before the name is pointed elsewhere");
+  assert(_through(_Lends.M(m : &mut n), false) == i32(5), "the local is not written");
+  assert(n == i32(10), "written through the payload");
+});
 _PS :: struct(s : String);
 test("a mut binding of a borrowed match cannot release data its owner holds", {
   comptime_expect_error({

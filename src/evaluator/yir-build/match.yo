@@ -571,8 +571,10 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
       // A `str` part is lent: a copy of it would hold no loan.
       is_unsized_str_type(&part_ty) => lent,
       !type_requires_explicit_copy(&part_ty) => _How.Copy,
-      (is_mut_binding(&v.*.*.token, &v.*.*.name) && (!v.*.*.is_owning_the_rc_value() || _is_lent(&lx.b.body, part))) => return(.Err(lx.fault("match-mut-copy", `\`${v.*.*.name}\` copies a \`${type_to_string_for_message(&part_ty)}\`, which is not Copy, out of a borrow`, node))),
-      v.*.*.is_owning_the_rc_value() => _How.Move,
+      (is_mut_binding(&v.*.*.token, &v.*.*.name) && _is_lent(&lx.b.body, part)) => return(.Err(lx.fault("match-mut-copy", `\`${v.*.*.name}\` copies a \`${type_to_string_for_message(&part_ty)}\`, which is not Copy, out of a borrow`, node))),
+      // A `mut(name)` over a `&mut` of the value that the match owns: the name may
+      // be pointed elsewhere, so it has the reference itself.
+      (v.*.*.is_owning_the_rc_value() || is_mut_binding(&v.*.*.token, &v.*.*.name)) => _How.Move,
       true => lent
     )
   )
