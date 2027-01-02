@@ -4028,19 +4028,23 @@ export(record_module_level_init_expr, get_module_level_init_exprs, take_module_l
 /// level of a module and codegen those in the functions that it emits; one call
 /// is recorded once, however often its function is specialized, because a second
 /// copy defines its symbols again.
-GlobalAsm :: struct(site : String, text : String);
-derive(GlobalAsm, Clone, Eq(GlobalAsm));
+GlobalAsm :: struct(at : Token, site : String, text : String);
+derive(GlobalAsm, Clone);
 (g_global_asms : RefCell(ArrayList(GlobalAsm))) = RefCell(ArrayList(GlobalAsm)).new(ArrayList(GlobalAsm).new());
 record_global_asm :: (fn(tok : &Token, text : &String) -> unit)({
-  entry := GlobalAsm(site : `${tok.*.*.module_path.*}:${tok.*.*.row}:${tok.*.*.column}`, text : text.clone());
-  g_global_asms.with_mut({ entry }(xs) => if(!xs.contains(&entry), {
+  entry := GlobalAsm(at : tok.*.clone(), site : `${tok.*.*.module_path.*}:${tok.*.*.row}:${tok.*.*.column}`, text : text.clone());
+  g_global_asms.with_mut({ entry }(xs) => if(!xs.iter().any({ &entry }(known) => ((known.site == entry.site) && (known.text == entry.text))), {
     xs.push(entry);
   }));
 });
 get_global_asm_texts :: (fn(ensures(r.len() == g_global_asms.with(xs => xs.len()))) -> (r : ArrayList(String)))(
   g_global_asms.with(xs => xs.iter().map(g => g.text.clone()).collect(ArrayList(String)))
 );
-export(record_global_asm, get_global_asm_texts);
+/// Where the first of them is written.
+first_global_asm_at :: (fn(ensures(at.is_none() == g_global_asms.with(xs => xs.is_empty()))) -> (at : Option(Token)))(
+  g_global_asms.with(xs => xs.first().map(g => g.at.clone()))
+);
+export(record_global_asm, get_global_asm_texts, first_global_asm_at);
 export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_entry_count);
 _amr_comparable :: (fn(left : &Token, right : &Token) -> bool)(
   tokens_of_one_source(left, right) && (left.*.*.input == right.*.*.input)

@@ -5,6 +5,7 @@
 //! operand is held in a C local of its own, since a constraint may want an
 //! object (`m`) and an output is written before its place is. The LLVM printer
 //! (`src/codegen/llvm/asm.yo`) reads the same constraints.
+{ Token } :: import("../../token.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Arch, get_current_target, is_target_wasm } :: import("../../target.yo");
@@ -105,8 +106,8 @@ _hold :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : &AsmOper
 _is_immediate :: (fn(op : &AsmOperand, constraint : &String, given : Option(Operand), ensures(!r || (op.direction == AsmDirection.In))) -> (r : bool))(
   (op.direction == AsmDirection.In) && match(given, .Some(.Const(_)) => true, _ => false) && ((constraint.* == "i") || match(&op.place, .Raw(_) => (constraint.* != "m"), _ => false))
 );
-/// Write the `asm` whose row `template` names.
-asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+/// Write the `asm` whose row `template` names, written at `at`.
+asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool, at : &Token, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
   target := get_current_target();
   if(is_target_wasm(&target), {
     p.line("__yo_abort(); // inline assembly is not supported on WebAssembly");
@@ -164,8 +165,9 @@ asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, templ
       clobbers.push_str(`${if(clobbers.is_empty(), "", ", ")}"${name}"`.as_str());
     });
   });
-  if(block.options.intel_syntax, {
-    _told := n.use_intel_syntax();
+  // A template without an instruction means the same in both.
+  if(is_x86(arch) && !text.trim().is_empty(), {
+    _told := n.asm_dialect(at, block.options.intel_syntax);
   });
   p.line(`__asm__${if(block.options.pure, "", " __volatile__")} (${c_string_literal(&text)} : ${written} : ${read} : ${clobbers});`.as_str());
   if(noreturn, {
