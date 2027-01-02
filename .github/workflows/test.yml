@@ -478,7 +478,7 @@ jobs:
         run: bash scripts/check-yir-records.sh
 
   vscode-extension:
-    name: VS Code extension (package + Marketplace dry-run)
+    name: VS Code extension (package)
     needs: [changes, tree-hygiene]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
@@ -496,9 +496,6 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Install vsce
-        run: npm install -g @vscode/vsce
-
       # npm-only by contract: package-lock.json is committed and there is no
       # bun.lock here (AGENTS.md's toolchain rule). Syntax-only as of P2.5
       # blocker B2 (user decision 2026-08-18): no build step — the extension
@@ -509,14 +506,12 @@ jobs:
           npm ci
           npm run package
 
-      - name: Publish extension to Visual Studio Marketplace
-        id: create_vsix
-        uses: HaaLeo/publish-vscode-extension@v2
-        with:
-          dryRun: true
-          pat: ${{ secrets.VS_MARKETPLACE_TOKEN }}
-          packagePath: ./vscode-extension
-          registryUrl: https://marketplace.visualstudio.com
+      # release.yml publishes with the same vsce and no stored token. Nothing
+      # is published here, so this job gets no credential.
+      - name: The packaged vsce knows trusted publishing
+        run: |
+          cd vscode-extension
+          npx --no-install vsce publish --help | grep -q -- --oidc
 
   # The release's documentation-website step, rehearsed on every PR.
   #
