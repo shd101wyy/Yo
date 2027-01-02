@@ -227,6 +227,10 @@ A type implements a trait at most once, in the whole program. Each of these is e
   share `H(i32, i32)`. One generic impl overlaps itself in the same way: `From(X)` and `From(Y)` for
   `Either(X, Y)` are one impl twice for `Either(i32, i32)`.
 
+A type may implement a generic trait once for each argument: `impl(P, Tag(i32)(...))` beside `impl(P, Tag(bool)(...))`.
+A `Dyn(Tag(bool))`, a bound `S <: Tag(bool)` and `(P <: Tag(bool)).tag(&p)` each call the member of the second. Two
+impls that differ only in an origin are the same impl twice (E0612).
+
 A trait impl stands in the module that declares the trait, in the one that declares the type, or in the one
 that declares a type argument of either. Anywhere else it is error E0643:
 

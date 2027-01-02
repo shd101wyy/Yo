@@ -1,0 +1,103 @@
+//! Which impl answers, where a type has one generic trait for several arguments, or two
+//! traits with a member of one name: the one of the trait that is asked, with its arguments.
+//! Asked by a `Dyn` (from a reference, in a `Box`, after an `upcast`), by a bound in a generic
+//! body, and by `(T <: Trait).member`. The impls stand in both orders.
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+/// A member that does not mention the argument: nothing but the trait tells the impls apart.
+Tag :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(tag : (fn(self : &Self) -> i32)));
+Other :: trait(other : (fn(self : &Self) -> i32));
+by :: (fn(generic(S : Type, A : Type), s : &S, _a : A, where(S <: Tag(A))) -> i32)(s.tag());
+by_cast :: (fn(generic(S : Type, A : Type), s : &S, _a : A, where(S <: Tag(A))) -> i32)((S <: Tag(A)).tag(s));
+by_ref :: (fn(generic(S : Type), s : &S, where(S <: Tag(&(i32, static)))) -> i32)(s.tag());
+by_long_ref :: (fn(generic(S : Type), s : &S, where(S <: Tag(&(i64, static)))) -> i32)(s.tag());
+// Two impls without a binder.
+Plain :: struct(n : i32);
+impl(Plain, Tag(i32)(tag : (self -> i32(1))));
+impl(Plain, Tag(bool)(tag : (self -> i32(2))));
+test("two impls without a binder", {
+  p := Plain(i32(0));
+  (a : &Dyn(Tag(i32))) = dyn(&p);
+  (b : &Dyn(Tag(bool))) = dyn(&p);
+  assert((a.tag() == i32(1)) && (b.tag() == i32(2)), "a `Dyn`");
+  assert((by(&p, i32(0)) == i32(1)) && (by(&p, true) == i32(2)), "a bound");
+  assert((by_cast(&p, i32(0)) == i32(1)) && (by_cast(&p, true) == i32(2)), "a bound, by name");
+  assert(((Plain <: Tag(i32)).tag(&p) == i32(1)) && ((Plain <: Tag(bool)).tag(&p) == i32(2)), "by name");
+});
+// One without a binder and one over an origin, and the same in the other order.
+First :: struct(n : i32);
+impl(First, Tag(i32)(tag : (self -> i32(1))));
+impl(generic(q : Origin), First, Tag(&(i32, q))(tag : (self -> i32(2))));
+impl(First, Other(other : (self -> i32(9))));
+Last :: struct(n : i32);
+impl(generic(q : Origin), Last, Tag(&(i32, q))(tag : (self -> i32(2))));
+impl(Last, Tag(i32)(tag : (self -> i32(1))));
+impl(Last, Other(other : (self -> i32(9))));
+test("one impl without a binder and one over an origin", {
+  f := First(i32(0));
+  l := Last(i32(0));
+  (fv : &Dyn(Tag(i32))) = dyn(&f);
+  (fr : &Dyn(Tag(&(i32, static)))) = dyn(&f);
+  (lv : &Dyn(Tag(i32))) = dyn(&l);
+  (lr : &Dyn(Tag(&(i32, static)))) = dyn(&l);
+  assert((fv.tag() == i32(1)) && (fr.tag() == i32(2)), "a `Dyn`");
+  assert((lv.tag() == i32(1)) && (lr.tag() == i32(2)), "a `Dyn`, in the other order");
+  assert((by(&f, i32(0)) == i32(1)) && (by_ref(&f) == i32(2)), "a bound");
+  assert((by(&l, i32(0)) == i32(1)) && (by_ref(&l) == i32(2)), "a bound, in the other order");
+  (fb : Box(Dyn(Tag(&(i32, static))))) = dyn(Box.new(First(i32(0))));
+  (lb : Box(Dyn(Tag(&(i32, static))))) = dyn(Box.new(Last(i32(0))));
+  assert((fb.*.tag() == i32(2)) && (lb.*.tag() == i32(2)), "in a `Box`");
+  (two : Box(Dyn(Other, Tag(&(i32, static))))) = dyn(Box.new(First(i32(0))));
+  assert((two.*.other() == i32(9)) && (two.*.tag() == i32(2)), "beside another trait");
+  one := upcast(two, Dyn(Tag(&(i32, static))));
+  assert(one.*.tag() == i32(2), "after an `upcast`");
+  assert((First <: Tag(&(i32, static))).tag(&f) == i32(2), "by name");
+});
+// Two over an origin.
+Refs :: struct(n : i32);
+impl(generic(q : Origin), Refs, Tag(&(i32, q))(tag : (self -> i32(1))));
+impl(generic(q : Origin), Refs, Tag(&(i64, q))(tag : (self -> i32(2))));
+test("two impls over an origin", {
+  r := Refs(i32(0));
+  (a : &Dyn(Tag(&(i32, static)))) = dyn(&r);
+  (b : &Dyn(Tag(&(i64, static)))) = dyn(&r);
+  assert((a.tag() == i32(1)) && (b.tag() == i32(2)), "a `Dyn`");
+  assert((by_ref(&r) == i32(1)) && (by_long_ref(&r) == i32(2)), "a bound");
+});
+// What a wrong member would read: an `i32` as a `String`.
+Len :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(len_of : (fn(self : &Self, v : T) -> usize)));
+Measure :: struct(n : usize);
+impl(Measure, Len(&(String, static))(len_of : ((self, v) -> v.len())));
+impl(generic(q : Origin), Measure, Len(&(i32, q))(len_of : ((self, v) -> usize(v.*))));
+len_in :: (fn(generic(q : Origin), s : &Dyn(Len(&(i32, q))), v : &(i32, q)) -> usize)(s.len_of(v));
+len_by :: (fn(generic(q : Origin, S : Type), s : &S, v : &(i32, q), where(S <: Len(&(i32, q)))) -> usize)(s.len_of(v));
+test("the member gets the argument of its own trait", {
+  s := Measure(usize(0));
+  x := i32(3);
+  assert(len_in(dyn(&s), &x) == usize(3), "a `Dyn`");
+  assert(len_by(&s, &x) == usize(3), "a bound");
+});
+// Two traits with a member of one name, one of them by an impl for every `W(T)`.
+Na :: trait(name : (fn(self : &Self) -> i32));
+Nb :: trait(name : (fn(self : &Self) -> i32));
+W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(W(i32), Na(name : (self -> i32(1))));
+impl(generic(T : Type), W(T), Nb(name : (self -> i32(2))));
+na :: (fn(generic(S : Type), s : &S, where(S <: Na)) -> i32)(s.name());
+nb :: (fn(generic(S : Type), s : &S, where(S <: Nb)) -> i32)(s.name());
+// A `clone` that is not `Clone`'s.
+Copies :: trait(clone : (fn(self : &Self) -> i32));
+impl(generic(T : Type), where(T <: Clone), W(T), Clone(clone : (self -> W(T)(v : self.v.clone()))));
+impl(W(i32), Copies(clone : (self -> i32(7))));
+test("two traits with a member of one name", {
+  w := W(i32)(v : i32(5));
+  (a : &Dyn(Na)) = dyn(&w);
+  (b : &Dyn(Nb)) = dyn(&w);
+  assert((a.name() == i32(1)) && (b.name() == i32(2)), "a `Dyn`");
+  assert((na(&w) == i32(1)) && (nb(&w) == i32(2)), "a bound");
+  (c : &Dyn(Copies)) = dyn(&w);
+  assert(c.clone() == i32(7), "`Copies`");
+  (d : Box(Dyn(Na, Clone))) = dyn(Box.new(W(i32)(v : i32(5))));
+  e := d.clone();
+  assert(e.*.name() == i32(1), "the clone of a `Box` of a `Dyn`");
+});
