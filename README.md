@@ -6,7 +6,7 @@
 
 https://shd101wyy.github.io/Yo
 
-**Written by models. Checked by the compiler. Read by people.**
+**Written by models. Checked by the compiler. Auditable by people.**
 
 Yo is a compiled systems language designed for LLMs to write safe, correct and
 fast programs, and for people to read them. It compiles through LLVM or C to

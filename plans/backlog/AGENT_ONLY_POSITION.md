@@ -313,6 +313,9 @@ Change them in one docs PR when the maintainer adopts §1. The earliest natural 
 | Today | Written by models. Checked by the compiler. Read by people. | 模型来写，编译器来查，人来读。 |
 | Proposed | Written by models. Checked by the compiler. Auditable by people. | 模型来写，编译器来查，人可审计。 |
 
+> **Adopted 2027-01-02** (the maintainer left the choice to the coordinator): the README has the proposed slogan from v0.3.0 on, as the
+> maintainer's site and blog had it already. "When" below no longer holds.
+
 - **When:** in the PR that changes PHILOSOPHY, not before. "Read by people" stays true while a person reads; changing it alone would announce a position the project has not adopted.
 - **Why "auditable":** "read by" claims a review step people no longer are. "Auditable" claims a property the project can keep: source, spec, reports and C that a person can inspect. It is true today.
 - **"By people", not "by anyone":** the three clauses name three parties, and the third is the one the reader worries about.
