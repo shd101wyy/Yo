@@ -321,7 +321,9 @@ A `Dyn` has no ownership of its own; its pointer's applies:
   be in them later: one whose borrow is in a cell or behind a `&mut`, a generator, and, for `&mut Dyn(T)`, one with
   borrows of two origins. Take a `&Impl(T)` or `&mut Impl(T)` parameter there.
   `downcast(d, V)` through a `&mut Dyn(T)` is refused (E0912, E0923) where `V` holds a borrow: a type id has no origin, so
-  nothing says how long a borrow that is stored there must live. Through a `&Dyn(T)` it gives a view that is only read.
+  nothing says how long a borrow that is stored there must live. Through a `&Dyn(T)` it is refused where `V` holds a
+  borrow in a cell (`Cell`, `RefCell`, `Mutex`), which a `&` can write too, or in what may hide a cell. Every other
+  borrow of `V` can be read through it.
 
 ```yo
 { println } :: import("std/fmt");

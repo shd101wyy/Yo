@@ -1,0 +1,18 @@
+// expect: E0923
+// As dyn-ref-downcast-cell-store, and a generic function gives the view
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Tr :: trait(go : (fn(self : &Self) -> unit));
+E :: struct(c : Cell(Option(&i32)));
+impl(E, Tr(go : ((self) -> match(self.c.get(), .Some(x) => println(x), .None => ()))));
+view :: (fn(generic(p : Origin), comptime(T) : Type, d : &(Dyn(Tr), p)) -> Option(&(T, p)))(downcast(d, T));
+main :: (fn() -> unit)({
+  v := E(c : Cell(Option(&i32)).new(.None));
+  {
+    y := Box.new(i32(7));
+    (d : &Dyn(Tr)) = dyn(&v);
+    match(view(E, d), .Some(h) => h.c.set(.Some(&y.*)), .None => ());
+  };
+  v.go();
+});
+export(main);

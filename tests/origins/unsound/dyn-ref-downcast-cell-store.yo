@@ -1,0 +1,17 @@
+// expect: E0923
+// A `&V` out of a `&Dyn` writes a cell of V: what is stored there comes to be in the value behind the `Dyn`, and a type id has no origin. So what is in a cell of V is `static`, as through a `&mut Dyn` (dyn-mut-downcast-store).
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Tr :: trait(go : (fn(self : &Self) -> unit));
+E :: struct(c : Cell(Option(&i32)));
+impl(E, Tr(go : ((self) -> match(self.c.get(), .Some(x) => println(x), .None => ()))));
+put :: (fn(d : &Dyn(Tr), y : &i32) -> unit)(match(downcast(d, E), .Some(h) => h.c.set(.Some(y)), .None => ()));
+main :: (fn() -> unit)({
+  v := E(c : Cell(Option(&i32)).new(.None));
+  {
+    y := Box.new(i32(7));
+    put(dyn(&v), &y.*);
+  };
+  v.go();
+});
+export(main);

@@ -918,7 +918,8 @@ behind a `Dyn` holds what the closure holds (§6.3): the reference's position, a
 there only what is `static`, not the loan of its box (`_held_by_lent_dyn`). A downcast reads a type id, which has no origin
 in it, so `downcast(d, V)` gives a view whose positions hold what the reference's does, but for those that the definition of a
 type in `V` says are `static`; through a `&mut V` a store would reach the value behind the `Dyn`, so there each of those
-positions has to be `static` (`_downcast`; rows `dyn-mut-downcast-store`, `dyn-downcast-*`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
+positions has to be `static`, and through a `&V` each one in a cell or in what may hide one (2027-01-02; `_downcast`; rows
+`dyn-mut-downcast-store`, `dyn-ref-downcast-*`, `dyn-downcast-*`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
 
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
