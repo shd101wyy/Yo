@@ -35,6 +35,10 @@ LP64 targets. The `longlong` impl in the same file passes a `long long` and is
 correct. `std/time/duration.yo:147` and `std/testing/bench.yo:63` pass `i64`
 to `%lld` the same way.
 
+**2027-01-02: fixed** (GitHub #3251, the same of `u64` and `%llu`). Each value is converted to the type that its
+conversion names, in `std/fmt/display.yo`, `std/time/duration.yo`, `std/testing/bench.yo` and `StringBuilder.write_hex`.
+Test: `tests/cli-cases/compile-prints-every-integer-without-a-format-warning`, with `-Werror=format`.
+
 ## Fix
 
 Convert to `longlong` before the call (`_snprintf_into("%lld", longlong,

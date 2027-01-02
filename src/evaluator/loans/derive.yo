@@ -2243,15 +2243,24 @@ _suspend :: (
       .None => .Ok(())
     ),
     .Yield => {
+      given := match(&held, .Some(v) => v.clone(), .None => return(.Ok(())));
+      table := match(positions(&mut d.walk, &given.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
       (mut(i) : usize) = usize(0);
-      while(i < from.len(), i = (i + usize(1)), {
-        match(
-          d.facts.vars(usize(from(i))).owner,
-          .Static => (),
-          .Named(_) => (),
-          .Position(..) => return(.Err(_fault(stmt, .UnnamedYield))),
-          .Made(..) => return(.Err(_fault(stmt, .UnnamedYield)))
-        );
+      while((i < table.positions.len()) && (i < given.at.len()), i = (i + usize(1)), {
+        // What a function takes or gives at each call has no origin yet.
+        if(!table.positions(i).per_call, {
+          of := given.at(i).clone();
+          for(
+            &of,
+            v => match(
+              d.facts.vars(usize(v.*)).owner,
+              .Static => (),
+              .Named(_) => (),
+              .Position(..) => return(.Err(_fault(stmt, .UnnamedYield))),
+              .Made(..) => return(.Err(_fault(stmt, .UnnamedYield)))
+            )
+          );
+        });
       });
       .Ok(())
     }
