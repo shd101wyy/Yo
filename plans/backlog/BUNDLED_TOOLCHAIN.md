@@ -1,7 +1,7 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
 **Status: DECIDED 2026-12-25; stages S0, S1 and S3 are done: on a Linux and on a Windows host the bundled toolchain is the default.** The archives of these
-four hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed with them on Linux (run
+four hosts are published (release `toolchain-22.1.8-4`, 2027-01-02) and pinned in `yo`. G-T passed with them on Linux (run
 52981205157 on 1d4a7e535a: 28 jobs, Debian and Alpine, x86_64 and aarch64) and on Windows (run 52998380797 on 970b522715: ten
 jobs, x86_64 and arm64). macOS (S2) is the default in v0.2.100: its archives are published, and no `yo` pins them yet. The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
@@ -597,6 +597,10 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
   `src/main.yo` with the toolchain at `-O2` in 745 to 1,212 s, of which the C is 490 to 886 s.
 - The first runs of G-T were red on three faults outside the toolchain: `Command.current_dir` in a static program, a leak
   of an aborted `UnixListener.accept`, and a test that expected an aligned buffer. All are fixed.
+- musl gives a thread 128 KiB of stack unless the executable says more, and lld's threads need more for ThinLTO
+  ([issue](../../issues/fixed/2027-01-02-the-bundled-linker-dies-on-a-long-loop.md)). `yo-cc` has 8 MiB for it from 22.1.8-4, whose
+  Linux archives are those of 22.1.8-3 with that one field changed (`scripts/toolchain/thread-stacks.py`, run 53268851079). The id is one
+  for all hosts, so the macOS and Windows archives are the same files under the new name.
 - `yo toolchain install` over the network, x86_64: 13 to 15 s, direct and through a proxy. A download that is cut off is
   refused and leaves nothing behind.
 

@@ -7,7 +7,6 @@ run-name: ${{ (github.event_name == 'schedule' || inputs.archives_run == 'publis
 #
 # `hosts: windows` builds the Windows archives alone, on Linux, by the `yo-cc` and with the Linux libraries of the published
 # Linux archive. `hosts: macos` builds the macOS archives alone. Their Linux libraries are those of the published Linux archive.
-# `hosts: thread-stacks` makes the next Linux archives from the published ones, by scripts/toolchain/thread-stacks.py.
 # The account runs five macOS jobs at once and native.yml takes five: start this when no verdict on develop is waited for.
 #
 # Building it is started by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
@@ -27,7 +26,7 @@ on:
       hosts:
         description: "The hosts whose toolchain is built"
         type: choice
-        options: [linux, macos, windows, thread-stacks]
+        options: [linux, macos, windows]
         default: linux
       yo_cc_run:
         description: "Take yo-cc from this earlier run (its id) and build the rest. Empty: build it."
@@ -89,7 +88,7 @@ jobs:
 
   yo-cc:
     name: yo-cc for ${{ matrix.triple }}
-    if: github.event_name != 'schedule' && !contains(fromJSON('["macos", "windows", "thread-stacks"]'), inputs.hosts) && inputs.yo_cc_run == '' && inputs.archives_run == ''
+    if: github.event_name != 'schedule' && !contains(fromJSON('["macos", "windows"]'), inputs.hosts) && inputs.yo_cc_run == '' && inputs.archives_run == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     strategy:
@@ -155,7 +154,7 @@ jobs:
   archives:
     name: The C library of every target, and one archive for each host
     needs: yo-cc
-    if: ${{ !cancelled() && !contains(fromJSON('["macos", "windows", "thread-stacks"]'), inputs.hosts) && inputs.archives_run == '' && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
+    if: ${{ !cancelled() && !contains(fromJSON('["macos", "windows"]'), inputs.hosts) && inputs.archives_run == '' && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -267,101 +266,10 @@ jobs:
           python3 -I scripts/toolchain/object-formats.py "$RUNNER_TEMP"/proof/out-debian-stable-slim/free* | tee -a "$RUNNER_TEMP/proof.log"
           { echo '```'; grep -E '^(ok|fact|time|machine|peak|format)' "$RUNNER_TEMP/proof.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  thread-stacks:
-    name: The published Linux archives with 8 MiB for a thread of yo-cc
-    if: inputs.hosts == 'thread-stacks' && inputs.archives_run == ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - name: Repack
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id=$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)
-          next=${id%-*}-$((${id##*-} + 1))
-          for host in x86_64 aarch64; do
-            read -r _ triple sha _ < <(grep "^host $host-unknown-linux-musl " toolchain.lock)
-            gh release download "toolchain-$id" -p "yo-toolchain-$id-$triple.tar.xz" -D "$RUNNER_TEMP/published"
-            python3 -I scripts/toolchain/thread-stacks.py "$RUNNER_TEMP/published/yo-toolchain-$id-$triple.tar.xz" "$sha" "$next" "$RUNNER_TEMP/out" > "$host.txt" &
-          done
-          failed=0
-          wait -n || failed=1
-          wait -n || failed=1
-          { echo "### The archives of $next, as \`host\` lines of toolchain.lock"; echo '```'; cat x86_64.txt aarch64.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-          exit $failed
-      - uses: actions/upload-artifact@v4
-        with:
-          name: toolchain-archives
-          path: ${{ runner.temp }}/out/*.tar.xz
-          compression-level: 0
-          retention-days: 90
-
-  thread-stacks-prove:
-    name: A loop of 200 steps (${{ matrix.os }})
-    needs: thread-stacks
-    if: ${{ !cancelled() && needs.thread-stacks.result == 'success' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - id: seed
-        run: |
-          echo "version=$(sed -n 's/^  SEED_VERSION: *//p' .github/workflows/test.yml | head -1)" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/install-seed
-        with:
-          version: ${{ steps.seed.outputs.version }}
-      - uses: actions/download-artifact@v8
-        if: runner.os == 'Linux'
-        with:
-          name: toolchain-archives
-          path: archives
-      - name: Link it from LLVM's IR and from C in two units
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          links() {
-            yo compile loop.yo --cc bundled --backend llvm --optimize 2 -o loop-llvm.exe > llvm.log 2>&1 &&
-              yo compile loop.yo --cc bundled --backend c --emit-chunks 2 --optimize 2 -o loop-c.exe > c.log 2>&1
-          }
-          cp tests/cli-cases/a-loop-of-200-steps-links-with-thinlto/fixture/main.yo loop.yo
-          if [ "$RUNNER_OS" = macOS ]; then
-            id=$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)
-            read -r _ triple sha _ < <(grep '^host aarch64-apple-darwin ' toolchain.lock)
-            gh release download "toolchain-$id" -p "yo-toolchain-$id-$triple.tar.xz" -O tc.tar.xz
-            echo "$sha  tc.tar.xz" | shasum -a 256 -c -
-            mkdir tc
-            tar xf tc.tar.xz -C tc --strip-components=1
-            export YO_TOOLCHAIN_DIR=$PWD/tc
-          else
-            yo toolchain install
-          fi
-          if [ "$RUNNER_OS" = Linux ]; then
-            # The published toolchain fails, or this proves nothing.
-            if links; then echo "::error::the published toolchain links it"; exit 1; fi
-            grep -i 'segmentation fault' llvm.log
-            echo "ok: $(uname -m): the linker of the published toolchain dies" | tee -a "$GITHUB_STEP_SUMMARY"
-            mkdir tc
-            tar xf archives/yo-toolchain-*-"$(uname -m)"-unknown-linux-musl.tar.xz -C tc --strip-components=1
-            python3 -I scripts/toolchain/thread-stacks.py --check tc/bin/yo-cc | tee -a "$GITHUB_STEP_SUMMARY"
-            python3 -I scripts/toolchain/assemble.py --check "tc" | tee -a "$GITHUB_STEP_SUMMARY"
-            export YO_TOOLCHAIN_DIR=$PWD/tc
-          fi
-          links || { cat llvm.log c.log; exit 1; }
-          for p in loop-llvm loop-c; do
-            got=$(./$p.exe | tr -d '\r')
-            [ "$got" = -1913057280 ] || { echo "::error::$p printed $got"; exit 1; }
-            echo "ok: $RUNNER_OS $(uname -m): $p links and prints $got" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
-
   yo:
     name: A static yo of this commit (${{ matrix.arch }})
     needs: tip
-    if: ${{ !cancelled() && (needs.tip.outputs.gate == 'true' || (needs.tip.result == 'skipped' && inputs.gate && !contains(fromJSON('["macos", "windows", "thread-stacks"]'), inputs.hosts))) }}
+    if: ${{ !cancelled() && (needs.tip.outputs.gate == 'true' || (needs.tip.result == 'skipped' && inputs.gate && !contains(fromJSON('["macos", "windows"]'), inputs.hosts))) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
