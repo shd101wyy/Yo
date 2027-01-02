@@ -232,7 +232,7 @@ unsafe(impl(_StackFallbackKind, Sync()));
 /// A bump allocator over a buffer lent for the allocator's whole life, with
 /// a fallback allocator for what the buffer cannot serve. See the module
 /// notes.
-StackFallbackAllocator :: struct(buf : &mut [u8], ticket : usize);
+StackFallbackAllocator :: struct(_buf : &mut [u8], _ticket : usize);
 impl(
   StackFallbackAllocator,
   /// An allocator over `buf`, taking from `fallback` what `buf` cannot
@@ -249,18 +249,18 @@ impl(
       r.* = _Record(base : __yo_slice_ptr(buf), len : __yo_slice_len(buf), top : usize(0), fallback : fallback)
     );
     t := unsafe(registry.open((*void)(r)));
-    StackFallbackAllocator(buf : buf, ticket : t)
+    StackFallbackAllocator(_buf : buf, _ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    unsafe(Allocator.from_raw((*_StackFallbackKind)(registry.ctx_of(self.ticket).unwrap())))
+    unsafe(Allocator.from_raw((*_StackFallbackKind)(registry.ctx_of(self._ticket).unwrap())))
   ),
   /// The buffer's length in bytes.
   capacity : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(_record(s).*.len);
     unsafe(registry.leave(s));
     n
@@ -268,7 +268,7 @@ impl(
   /// Bytes of the buffer in use: the bump offset, alignment padding and owner
   /// prefixes included. Blocks the fallback allocator served are not in it.
   used_bytes : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(_record(s).*.top);
     unsafe(registry.leave(s));
     n
@@ -276,7 +276,7 @@ impl(
   /// Blocks placed in this allocator and not yet freed, from the buffer and
   /// from the fallback allocator alike.
   live_blocks : (fn(self : &Self) -> usize)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     n := unsafe(registry.live_of(s));
     unsafe(registry.leave(s));
     n
@@ -285,7 +285,7 @@ impl(
   /// is live, whichever of the two served it. `Allocator` values made before
   /// the reset stay valid.
   reset : (fn(self : &mut Self) -> unit)({
-    s := registry.enter(self.ticket, _STALE_ALLOC);
+    s := registry.enter(self._ticket, _STALE_ALLOC);
     unsafe(registry.require_empty(s, "StackFallbackAllocator.reset", "the reset"));
     r := unsafe(_record(s));
     unsafe(r.*.top = usize(0));
@@ -295,7 +295,7 @@ impl(
   /// `Allocator` value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      r := registry.close(self.ticket, "StackFallbackAllocator dropped");
+      r := registry.close(self._ticket, "StackFallbackAllocator dropped");
       unsafe(GlobalAllocator.free(.Some(r)));
     })
   )

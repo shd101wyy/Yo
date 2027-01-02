@@ -2,6 +2,8 @@
 { String } :: import("std/string");
 { unchecked_non_zero } :: import("std/spec/refine");
 { ArrayList } :: import("std/collections/array-list");
+{ AllocOps } :: import("std/allocator");
+{ GlobalAlloc } :: import("std/heap");
 /// The `unsafe(...)` rule of VERDICTS-112 (UA-A): holding a raw pointer is
 /// safe in any file; a raw operation (reading or writing through a pointer,
 /// `addr_of`, `asm`, a union member read, an FFI call, a destroying or
@@ -130,6 +132,45 @@ test("an empty unsafe(...) is E1002", {
   comptime_expect_error({
     x := i32(1);
     unsafe(x + i32(1))
+  }, "wraps no raw operation");
+});
+// ============================================================================
+// An allocator's impl promises that what it returns is its own valid memory,
+// which the compiler does not check, so a wrap around it is no empty one.
+// ============================================================================
+_Refusing :: struct();
+unsafe(
+  impl(
+    _Refusing,
+    AllocOps(
+      alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(.None),
+      realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None),
+      free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(())
+    )
+  )
+);
+_RefusingHeap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(_tag : T));
+unsafe(
+  impl(
+    generic(T : Type),
+    _RefusingHeap(T),
+    GlobalAlloc(
+      alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(.None),
+      realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(.None),
+      free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(())
+    )
+  )
+);
+_refusing :: _Refusing();
+test("an allocator's impl may be written inside unsafe(...)", {
+  a := Allocator.from(&_refusing);
+  assert(a.alloc(usize(8), usize(16)).is_none(), "the wrapped impl is the allocator's");
+  comptime_assert(Type.impls(_RefusingHeap(i32), GlobalAlloc), "a generic impl of GlobalAlloc");
+  // The trait decides, not its name.
+  comptime_expect_error({
+    Named :: trait(go : (fn(self : &Self) -> i32));
+    Mine :: struct(n : i32);
+    unsafe(impl(Mine, Named(go : (self -> self.n))));
   }, "wraps no raw operation");
 });
 // ============================================================================

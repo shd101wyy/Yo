@@ -436,11 +436,15 @@ impl(
           mut(i) := usize(0);
           while(i < keys.len(), i = (i + usize(1)), {
             if(keys(i) == key, {
-              // SAFETY: `i` is bounded by `keys.len()` and the
-              // Object variant invariant says `values.len() ==
-              // keys.len()`, so the buffer is allocated and slot `i` is
-              // live in the Rc-managed values list. (A raw step: a match
-              // binding is not yet a projection root.)
+              // The two lists are fields that a program fills by itself, so
+              // they may differ in length.
+              if(i >= values.len(), {
+                __yo_panic("JsonValue: the key has no value, the Object holds fewer values than keys");
+              });
+              // SAFETY: `i < values.len()`, so the buffer is allocated and
+              // slot `i` is live in the list, which the `&Self` receiver
+              // keeps alive. (A raw step: a match binding is not yet a
+              // projection root.)
               return(unsafe(values.ptr().unwrap().add(i)));
             });
           });
@@ -462,10 +466,9 @@ impl(
           mut(i) := usize(0);
           while(i < keys.len(), i = (i + usize(1)), {
             if(keys(i) == key, {
-              // SAFETY: `i` is bounded by `keys.len()` and the
-              // Object variant invariant says `values.len() ==
-              // keys.len()`, so `&(values(i))` (Index trait) yields a
-              // valid pointer into the Rc-managed values list.
+              // `values(i)` checks `i`, as in `index`.
+              // SAFETY: the value lives in `self`, which the `&mut Self`
+              // receiver keeps alive.
               return(unsafe(addr_of(values(i))));
             });
           });
