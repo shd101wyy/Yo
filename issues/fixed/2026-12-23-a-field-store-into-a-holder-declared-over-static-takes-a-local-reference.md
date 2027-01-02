@@ -2,11 +2,9 @@
 
 **Severity:** S2: a program is accepted that puts a local's reference in a holder whose type says it holds only static values. No unsound program was found.
 
-- Filed: 2026-12-23, from the probes for VERDICTS-135. Status: open; the same on develop 29e52ed805 (2026-12-25). Run on a build of develop 839773d6e6 with the S1 fix of `issues/fixed/2026-12-23-a-field-of-a-second-generic-instance-names-the-first-ones-origin.md`.
+- Filed: 2026-12-23, from the probes for VERDICTS-135. Status: fixed in v0.2.100; the same on develop 29e52ed805 (2026-12-25). Run on a build of develop 839773d6e6 with the S1 fix of `issues/fixed/2026-12-23-a-field-of-a-second-generic-instance-names-the-first-ones-origin.md`.
 
 ## Reproducer
-
-`issues/repros/2026-12-23-a-field-store-into-a-holder-declared-over-static-takes-a-local-reference.yo`:
 
 ```yo
 { println } :: import("std/fmt");
@@ -38,6 +36,8 @@ The last row is the one to try again when that false refusal is fixed.
 
 Not looked into. By the message of the refused forms, the store of a whole value is compared with the declared type of the binding, and the store of a field is not when the origin there is `static`.
 
-## Test
+## Fix
 
-The reproducer as an E0923 row in `tests/origins/unsound/`.
+The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker, which accepted it, is deleted in v0.2.100.
+
+Test: `tests/origins/unsound/static-holder-field-store-of-a-local.yo` (E0912).

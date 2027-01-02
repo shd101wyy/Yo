@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a correct program is rejected, and the message names a `match` or a `for` that the program does not have.
 
-**Status:** open. v0.2.98 refuses it too. Found 2027-01-01 by the forms of [a write through a shared reference](fixed/2027-01-01-a-place-is-written-through-a-shared-reference-that-an-element-holds.md).
+**Status:** fixed (v0.2.100). v0.2.98 refuses it too. Found 2027-01-01 by the forms of [a write through a shared reference](2027-01-01-a-place-is-written-through-a-shared-reference-that-an-element-holds.md).
 
 ## Reproducer
 
@@ -29,4 +29,8 @@ Accepted: the store `t.0.*.n = i32(8)`, the same lend with `t := &mut c` (`set(&
 
 ## Where
 
-The message is made in `src/evaluator/exprs/assignment.yo`, after `_borrowed_root_walk` has given `t` as the borrowed root of the place. The walk should end at the `&mut` reference in `t.0`, whose referent the write reaches. That is read from the code and not tried.
+The message is made in `src/evaluator/exprs/assignment.yo`, after `_borrowed_root_walk` has given `t` as the borrowed root of the place. The walk should end at the `&mut` reference in `t.0`, whose referent the write reaches.
+
+## Fix
+
+`_borrowed_root_walk` asks first whether a step of the place reads the `&mut` reference that a field or a tuple part holds (`_goes_through_mut_reference_field`, `src/evaluator/exprs/assignment.yo`); such a write lands in what the reference refers to, never in a copy. Tests: `tests/origins/accepted/a-lend-through-a-mut-reference-in-a-tuple-part.yo`, and `tests/origins/unsound/mut-reference-in-a-tuple-part-*.yo` for the lends that stay refused.

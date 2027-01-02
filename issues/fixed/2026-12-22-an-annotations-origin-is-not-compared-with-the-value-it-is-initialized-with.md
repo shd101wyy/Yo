@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a binding's declared origin is not checked against its first value; no unsound program is known, because the binding registers what the value holds.
 
-**Status:** OPEN, seen on develop 7c281c71f9.
+**Status:** fixed in v0.2.100; seen on develop 7c281c71f9.
 
 **Found:** 2026-12-22, by lane `array-origins`.
 
@@ -34,3 +34,9 @@ For a value whose type spells no origin, the annotation's is lost: after `(mut(h
 ## Root cause
 
 The initialization compares the two types with origins ignored, as every assignability check does. The binding then takes the value's type, not the annotation's (`nv_value_ty` in `evaluate_assignment`, `src/evaluator/exprs/assignment.yo`; a tuple keeps the declared one). `bind` (`src/evaluator/utils.yo`) registers the value's roots and does not read the annotation's names.
+
+## Fix
+
+The loan-facts pass compares the value with the declared origin and refuses it. The tree borrow checker, which accepted it, is deleted in v0.2.100.
+
+Test: `tests/origins/unsound/an-annotation-over-another-place.yo` (E0923).
