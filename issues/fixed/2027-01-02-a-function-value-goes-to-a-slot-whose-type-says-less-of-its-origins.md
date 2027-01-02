@@ -51,6 +51,10 @@ At the value's own function type a function that ties less than the slot says st
 parameter or a result has to say the same on both sides, up to the names. That refuses some right programs: a function
 that returns a function that ties less than the wanted one says.
 
+The type of an instance's member bound without a type (`f := _Slot(a).put`) names `a` in `self` and leaves the binder
+of its `impl` in the other parameters. Such a name, which neither the signature nor the body declares, is taken for the
+same origin as the others of its kind, so a copy of `f` fits and a type that leaves the two independent does not.
+
 Found beside it: a `yield` of a function value was E1301 in a body that is judged (`_suspend`, `loans/derive.yo`): what a
 function takes at each call was asked for a named origin.
 
