@@ -142,7 +142,12 @@ _datum :: (
   // A string's bytes are written below.
   match(
     &base,
-    Rc(.Reference(pointee, _, _)) => if(!is_unsized_str_type(&step_base(pointee)) && type_is_sized(pointee), {
+    Rc(.Reference(pointee, is_mut, _)) => if(!is_unsized_str_type(&step_base(pointee)) && type_is_sized(pointee), {
+      // There is one object of a constant, and a `&mut` is to an object that
+      // no other reference reaches.
+      if(is_mut.*, {
+        return(.Err(lx.fault("static", String.from("a constant holds a `&mut` to a constant"), &lx.spec.root)));
+      });
       return(_address_of(lx, &match(value, Rc(.LentVal(_, at)) => .Some(Rc.clone(at)), Rc(.PtrVal(_, _, _, at)) => at.clone(), _ => .None), pointee, ty));
     }),
     _ => ()

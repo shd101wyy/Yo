@@ -512,6 +512,12 @@ _lend :: (
   );
   lends.activation = Option(Label).Some(label);
   s := lx.assign(at, Rvalue.Ref(is_mut : true, place : lent, activation : .Some(label)), p);
+  // A constant's temporary has no scheduled drop.
+  holder := lx.b.body.places(usize(place)).local;
+  constant := match(lx.info_opt(node), .Some(info) => match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false), .None => false);
+  if(constant && (lx.b.body.locals(usize(holder)).kind == LocalKind.Temp), {
+    lx.lent_constants.push(holder);
+  });
   if(s != NO_STMT, {
     lends.refs.push(s);
   });

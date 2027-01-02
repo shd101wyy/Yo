@@ -85,7 +85,7 @@
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type, is_unsized_str_type } :: import("../../types/guards.yo");
-{ first_type_visit, type_requires_explicit_copy, kept_some_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ first_type_visit, type_requires_explicit_copy, type_reaches_user_drop, kept_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
   PlaceId,
@@ -120,7 +120,7 @@
   token_position,
   TypeArg
 } :: import("../../yir/body.yo");
-{ place_type, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
+{ place_type, sig_params, sig_result, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { AggregateForm, YirKind, runs_when_known, yir_kind_of_head } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
@@ -538,6 +538,12 @@ Lower :: struct(
   /// scheduled drop of the local drops each of them that still holds a
   /// value: an exit in a later operand (`drops.yo`'s `place_drop`).
   settled : HashMap(LocalId, ArrayList(LocalId)),
+  /// The temporaries that hold a constant a `&mut` lends
+  /// (`f(&mut Option(String).None)`). The evaluator mints a temporary for the
+  /// value of a call, and schedules its drop, and none for a constant; but
+  /// what the `&mut` wrote there is the temporary's to drop
+  /// (`drop_lent_constant`).
+  lent_constants : ArrayList(LocalId),
   /// The body's own `Impl(...)` result carrying its hidden type, which the
   /// builder read from the body (`build.yo`'s `_opened`). The evaluator
   /// registers the function's type with it after the body's hook, and a
@@ -861,6 +867,7 @@ impl(
       pending_slots : ArrayList(TypeValue).new(),
       static_slots : ArrayList(String).new(),
       settled : HashMap(LocalId, ArrayList(LocalId)).new(),
+      lent_constants : ArrayList(LocalId).new(),
       item : Option(LocalId).None,
       resume_arg : Option(LocalId).None,
       own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
@@ -2961,6 +2968,22 @@ impl(
     });
     first
   }),
+  /// Drop the temporary `l` when it holds a constant a `&mut` lent
+  /// (`lent_constants`) and still has a value here.
+  drop_lent_constant : (
+    fn(self : &mut Self, l : LocalId, why : DropWhy, at : Provenance, requires(usize(l) < self.b.body.locals.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
+  )({
+    if(!self.lent_constants.contains(&l) || !self.is_init(l) || !self.reachable, {
+      return(());
+    });
+    held := self.b.body.locals(usize(l)).clone();
+    if(!has_drop_glue(&held.ty), {
+      return(());
+    });
+    of_arm := ((why == DropWhy.Scope) && (self.b.body.regions(usize(held.storage)).kind == RegionKind.Arm));
+    whole := self.b.place_of(l);
+    _s := self.emit(Stmt.Drop(place : whole, why : if(of_arm, DropWhy.ArmEnd, why), uses_origins : type_reaches_user_drop(&held.ty, &self.spec.std_path)), at);
+  }),
   /// The scopes deeper than `depth` end here: each of their live locals
   /// dies, innermost scope first and in a scope the last declared first, and
   /// a local that is dropped dies right after its drop (LOAN_FACTS_PASS
@@ -2985,6 +3008,7 @@ impl(
         ends.push(prov_synth(&at, reason));
       });
     });
+    for(ending.clone().iter(), l => self.drop_lent_constant(l.*, if(reason == Reason.DropExit, DropWhy.Exit, DropWhy.Scope), ends(usize(0)).clone()));
     first := self._end_run();
     mut(targets) := ArrayList(Option(LocalId)).new();
     mut(drops) := ArrayList(Stmt).new();
@@ -3318,7 +3342,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, return_at : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, own_ties : _, member_ties : _, impl_variables : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _, annotation : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, return_at : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, own_ties : _, member_ties : _, impl_variables : _, foreign : _, param_tables : _, param_locals : _, settled : _, lent_constants : _, own_hidden : _, as_built : _, annotation : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
