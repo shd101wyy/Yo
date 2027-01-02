@@ -731,9 +731,6 @@ _static_by_members :: (
 )({
   asked := match(trait_ty, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
   given := match(&impl_.trait_, Rc(.TraitT({ body })) => body.field_types(), _ => return(.Ok(())));
-  if(in_dyn && try(_takes_by_associated(w, trait_ty)), {
-    e.any_into_static = true;
-  });
   (m : usize) = usize(0);
   while((m < asked.len()) && (m < given.len()), m = (m + usize(1)), {
     (wants, gives) := (sig_params(&asked(m)), sig_params(&given(m)));
@@ -1222,6 +1219,12 @@ function_fits :: (fn(w : &mut TypeWalk, given : &TypeValue, asked : &TypeValue, 
 /// an origin that one of them names is the one that it stands for and no other. A function
 /// has its signature (`function_fits`).
 hidden_fits :: (fn(w : &mut TypeWalk, ty : &TypeValue, traits : &ArrayList(TypeValue), ensures(match(&r, .Ok(yes) => (yes.* || match(ty, Rc(.Unit) => false, _ => true)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  for(
+    traits,
+    t => if(try(_takes_by_associated(w, t)), {
+      return(.Ok(false));
+    })
+  );
   own := step_base(ty);
   match(
     function_of(ty),
