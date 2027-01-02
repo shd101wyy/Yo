@@ -835,7 +835,7 @@ _monomorphize_default_fv :: (
 /// generic registry) says the impl exists; the vtable then named a wrapper that
 /// was never emitted
 /// (issues/fixed/dyn-cannot-resolve-a-trait-method-that-comes-from-a-generic-impl.md).
-/// A candidate from the Dyn's own trait is preferred.
+/// A candidate from the Dyn's own trait is preferred. `.None` when no impl has the method.
 _generic_impl_method_for_dyn :: (
   fn(receiver_type : &TypeValue, fname : &String, trait_id : &String, caller_env : &Environment, ctx : &mut EvalContext) -> Result(Option(EvalValue), AnyError)
 )({
@@ -931,7 +931,9 @@ _generic_impl_method_for_dyn :: (
         res := try(try_to_call_function_with_arguments(Option(EvalValue).Some(Rc.clone(fv)), &pc.method_type, &call_expr, &callee_atom, &call_args, caller_env, ctx, true, false, true));
         ctx.expected_type = saved_expected.clone();
         caller_env.pop_frame();
-        .Ok(res.specialized_function_value.clone())
+        // Origins make no instance: an impl that is generic in origins alone is
+        // called as it stands, by its own function.
+        .Ok(.Some(res.specialized_function_value.clone().unwrap_or(Rc.clone(fv))))
       }, .Ok(Option(EvalValue).None)),
       .None => .Ok(Option(EvalValue).None)
     ),
