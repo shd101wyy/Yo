@@ -1841,19 +1841,23 @@ _handed_over :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(classes.is_empty() || _shape(body, s).call || _shape(body, s).drop || _shape(body, s).suspends)) -> (classes : ArrayList(u32))
 )({
   mut(classes) := ArrayList(u32).new();
-  match(
-    &body.stmts(usize(s)),
-    .Assign(_, .Call(..)) => _add_carried(body, facts, t, s, &mut classes),
-    .Suspend(.Await(_), _, _, _) => _add_carried(body, facts, t, s, &mut classes),
-    .Drop(place, _, true) => {
-      l := usize(body.places(usize(place.*)).local);
-      (mut(p) : usize) = usize(facts.first_position(l));
-      while(p < usize(facts.first_position(l + usize(1))), p = (p + usize(1)), {
-        classes.push(t.class_of(usize(facts.position_vars(p))));
+  hands := match(&body.stmts(usize(s)), .Assign(_, .Call(..)) => true, .Suspend(.Await(_), _, _, _) => true, .Drop(_, _, true) => true, _ => false);
+  if(hands, {
+    _add_carried(body, facts, t, s, &mut classes);
+    mut(accesses) := ArrayList(Access).new();
+    stmt_accesses(body, s, &mut accesses);
+    // A `drop` gives the whole value, and what an operand holds may be not known.
+    for(&accesses, a => {
+      whole := match(a.*.kind, .Drop(_) => true, .Copy => true, .Move => true, _ => false);
+      if(whole && _needed_past_operands(body, facts, a.*), {
+        l := usize(body.places(usize(a.*.place)).local);
+        (mut(p) : usize) = usize(facts.first_position(l));
+        while(p < usize(facts.first_position(l + usize(1))), p = (p + usize(1)), {
+          classes.push(t.class_of(usize(facts.position_vars(p))));
+        });
       });
-    },
-    _ => ()
-  );
+    });
+  });
   classes
 });
 /// Whether `loan` is the lend that `s` makes of a global for its own operand
