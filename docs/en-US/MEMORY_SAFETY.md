@@ -64,6 +64,7 @@ A raw pointer (`*(T)`) is a value like any other: any file may name the type, ho
 | Inline assembly | `asm("nop")` | none |
 | Reading a union member | `u.x`, `{ x } := u` | an `enum` with `match`: a union does not record which member was written, and reading another member's bytes as a `bool`, enum or reference is undefined. Constructing a union and writing a member stay legal |
 | Claiming `Send` or `Sync` by hand | `unsafe(impl(T, Send()))` | the compiler derives both from the type's structure |
+| An impl of `CloneInto`: it is given uninitialized memory, and `Box.clone` uses it as a value | `unsafe(impl(T, CloneInto(...)))` | an impl of `Clone`, which gives `CloneInto` |
 
 The principle: **code outside `unsafe(...)` can hold a pointer but never look through it.** So every path from a pointer's origin to a read crosses a marked place, in a function that can vouch for the pointer.
 
@@ -277,6 +278,7 @@ export(main);
 | Taking an address           | `unsafe(addr_of(x))`                                               |
 | Passing a pointer on        | `unsafe(read_at(p, n))`                                            |
 | A `Send` or `Sync` claim    | `unsafe(impl(T, Send()))`                                          |
+| An impl of `CloneInto`      | `unsafe(impl(T, CloneInto(...)))`                                  |
 
 The wrap is a **compile-time marker only** — it lowers to its inner expression at codegen time, so there's no runtime cost. `yo unsafe-report` points at the exact line where unsafety happens, and reviewers grep for `unsafe(` and see every site that can cause undefined behavior.
 

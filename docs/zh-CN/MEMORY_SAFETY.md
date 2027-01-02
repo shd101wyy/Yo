@@ -64,6 +64,7 @@ main :: (fn() -> unit)({
 | 内联汇编 | `asm("nop")` | 无 |
 | 读取 union 成员 | `u.x`、`{ x } := u` | 使用 `enum` 加 `match`：union 不记录最后写入的是哪个成员，把其他成员的字节当作 `bool`、枚举或引用读取是未定义行为。构造 union 和写入成员仍然合法 |
 | 手工声明 `Send` 或 `Sync` | `unsafe(impl(T, Send()))` | 编译器根据类型的结构推导两者 |
+| `CloneInto` 的实现：它得到未初始化的内存，而 `Box.clone` 随后把它当作值使用 | `unsafe(impl(T, CloneInto(...)))` | `Clone` 的实现，它会带来 `CloneInto` |
 
 原则：**`unsafe(...)` 之外的代码可以持有指针，但不能透过它去看。** 因此从指针的产生到一次读取，每条路径都要经过一个被标记的位置，而它所在的函数能够为这个指针担保。
 
@@ -269,6 +270,7 @@ export(main);
 | 取地址              | `unsafe(addr_of(x))`                                               |
 | 把指针传下去        | `unsafe(read_at(p, n))`                                            |
 | 声明 `Send`/`Sync`  | `unsafe(impl(T, Send()))`                                          |
+| 实现 `CloneInto`    | `unsafe(impl(T, CloneInto(...)))`                                  |
 
 这个包装是**纯编译时标记** —— 代码生成时会还原为内部表达式，所以没有运行时开销。`yo unsafe-report` 可以精确地指出 unsafe 操作发生在哪一行，审计者 grep `unsafe(` 就能看到每一个可能触发未定义行为的位置。
 
