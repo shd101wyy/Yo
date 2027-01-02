@@ -24,7 +24,10 @@ run() { # <name of the log> <command ...>
 # macOS has bash 3.2, where "${cc[@]}" of an empty list is an unbound variable.
 cc=(${PROJECT_CC:+--cc "$PROJECT_CC"})
 for p in ${EXAMPLES:-http-server-demo-yo markdown-it-yo markdown-yo raylib-yo tetris-yo}; do
-  [ -d "$dir/$p" ] || git clone -q --depth 1 "https://github.com/shd101wyy/$p" "$dir/$p" || { failed=1; continue; }
+  for wait in 20 60 0; do
+    [ -d "$dir/$p" ] || git clone -q --depth 1 "https://github.com/shd101wyy/$p" "$dir/$p" || sleep $wait
+  done
+  [ -d "$dir/$p" ] || { failed=1; continue; }
   cd "$dir/$p" || exit 2
   run "$p-install" "$yo" install || continue
   # The `install` step of tetris-yo builds it for the web too, with emcc.
