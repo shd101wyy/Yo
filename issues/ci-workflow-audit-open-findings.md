@@ -76,9 +76,9 @@ decision. Line numbers are as of `2914215b0`.
 8. **S3: `install-scripts.yml` `tee` pipes lack pipefail** (~133, run under
    `sh -euc`). Before adding it, check that the Alpine `sh` (busybox ash)
    accepts `set -o pipefail`.
-9. **S3: the vscode-extension dry run receives `VS_MARKETPLACE_TOKEN`**
-   (test.yml ~350), and the global `vsce` install (~338) is unused. Check
-   whether the dry run needs the token at all.
+9. **Fixed 2027-01-02.** The vscode-extension dry run received
+   `VS_MARKETPLACE_TOKEN`. release.yml publishes by Trusted Publishing now, no
+   workflow reads the token, and the dry run and the global `vsce` are gone.
 10. **S3: `choco install llvm -y` is unpinned** (test.yml ~1374,
     release.yml ~708), while the comments name fixed clang versions.
 11. **S3: seed installs used only for `install-deps`** in several jobs

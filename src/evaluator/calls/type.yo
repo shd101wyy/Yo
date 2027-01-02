@@ -55,7 +55,7 @@
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
 { TypeField, positional_field_index, instantiate_field_default } :: import("../types/field.yo");
-{ transfer_value_into, component_lend_require_mut, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrow_place_of, local_borrow_place_text, local_borrow_require_writable, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place, writes_through_a_shared_reference } :: import("../utils.yo");
+{ transfer_value_into, component_lend_require_mut, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, judge_mut_lend_value } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
@@ -485,15 +485,17 @@ try_to_call_type_with_arguments :: (
         .Some(t9w_sbv) => try(reject_write_through_shared_borrow_param(&t9w_sbv, &t9w_what, &ast_expr_token(&actual_arg_expr), ctx)),
         .None => ()
       );
-      match(
-        local_borrow_place_of(&evaluated_arg, &env, ctx),
-        // `&mut r` of a reference binding (`rp : &mut &T`, §7 P3) writes
-        // `r` itself, never its referent, as the declaration form's check
-        // reads it
-        // (issues/fixed/2026-11-14-a-mut-lend-of-a-reference-binding-into-a-mut-ref-ref-field-is-rejected-as-a-write-through-it.md).
-        .Some(t9w_lp) => try(local_borrow_require_writable(&t9w_lp, writes_through_a_shared_reference(&evaluated_arg, &t9w_lp, &env, ctx) && !is_reference_self_place(ast_expr_id(&evaluated_arg)), &t9w_what, &ast_expr_token(&actual_arg_expr), &env, ctx)),
-        .None => ()
-      );
+      if(local_borrows_active(), {
+        match(
+          local_borrow_place_of(&evaluated_arg, &env, ctx),
+          // `&mut r` of a reference binding (`rp : &mut &T`, §7 P3) writes
+          // `r` itself, never its referent, as the declaration form's check
+          // reads it
+          // (issues/fixed/2026-11-14-a-mut-lend-of-a-reference-binding-into-a-mut-ref-ref-field-is-rejected-as-a-write-through-it.md).
+          .Some(t9w_lp) => try(local_borrow_require_writable(&t9w_lp, local_borrow_root_is_shared_reference(&t9w_lp, &env) && !is_reference_self_place(ast_expr_id(&evaluated_arg)), &t9w_what, &ast_expr_token(&actual_arg_expr), ctx)),
+          .None => ()
+        );
+      });
     });
     // A `&mut` reference bound through a `&` borrow (`match(e, .V(r) => …)`
     // with `e : &E`; `derive(Clone)` over a `&mut` payload) is a `&`
@@ -518,6 +520,13 @@ try_to_call_type_with_arguments :: (
             )
           );
         }),
+        .None => ()
+      );
+    });
+    if(t9w_made_mut && loans_active(), {
+      match(
+        local_borrow_place_of(&evaluated_arg, &env, ctx),
+        .Some(ml_lp) => try(access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(&actual_arg_expr), &env, ctx)),
         .None => ()
       );
     });

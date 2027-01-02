@@ -1,0 +1,28 @@
+// expect: E0923
+// A coroutine keeps an argument of `resume` in its frame, and the `Dyn` that it goes behind is called with any origin.
+{ println } :: import("std/fmt");
+last_of :: (fn(generic(q : Origin), none : Option(&(i32, q))) -> Impl(Coroutine(Option(&(i32, q)))(Yield :: i32, Return :: unit)))(
+  coro((first : Option(&(i32, q))) => {
+    mut(last) := first;
+    while(true, {
+      n := match(last, .Some(p) => p.*, .None => i32(0));
+      last = yield(n);
+      yield(match(last, .Some(p) => p.*, .None => i32(0)));
+    });
+  })
+);
+feed :: (fn(generic(q : Origin), c : &mut Dyn(Coroutine(Option(&(i32, q)))(Yield :: i32, Return :: unit)), v : Option(&(i32, q))) -> unit)(
+  match(c.resume(v), .Yielded(n) => println(`${n}`), .Complete(_) => ())
+);
+main :: (fn() -> unit)({
+  x := i32(3);
+  mut(c) := last_of(Option(&i32).Some(&x));
+  feed(dyn(&mut c), .None);
+  {
+    y := Box.new(i32(7));
+    feed(dyn(&mut c), .Some(&y.*));
+  };
+  feed(dyn(&mut c), .None);
+  feed(dyn(&mut c), .None);
+});
+export(main);

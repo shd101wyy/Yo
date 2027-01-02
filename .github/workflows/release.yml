@@ -78,9 +78,11 @@ jobs:
     # a hung job would otherwise hold the release for the 360-min default.
     timeout-minutes: 60
     # The version bump is a direct push through RELEASE_PAT (no PR fallback
-    # any more), so the token needs only contents.
+    # any more), so the token needs only contents. `id-token` is for the
+    # Marketplace: `vsce publish --oidc` exchanges it for a credential of 15 min.
     permissions:
       contents: write
+      id-token: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       sha: ${{ steps.bump_commit.outputs.sha }}
@@ -367,16 +369,19 @@ jobs:
       # "TF10216: Azure DevOps services are currently unavailable" AFTER the
       # version-bump commit was already pushed — every such failure burned a
       # version number.)
+      #
+      # No token is stored. The publisher `shd101wyy` has a Trusted Publishing
+      # policy for this repository and this file's name, `release.yml`, without
+      # an environment: renaming the file, or giving the job an `environment:`,
+      # needs a new policy (marketplace.visualstudio.com/manage, "Trusted
+      # Publishing"). It publishes the .vsix that the step above packaged.
       - name: Publish extension to Visual Studio Marketplace
         id: create_vsix
-        if: steps.ext.outputs.changed == 'true'
+        if: steps.ext.outputs.changed == 'true' && github.ref == 'refs/heads/develop'
         continue-on-error: true
-        uses: HaaLeo/publish-vscode-extension@v2
-        with:
-          dryRun: ${{ github.ref != 'refs/heads/develop' }}
-          pat: ${{ secrets.VS_MARKETPLACE_TOKEN }}
-          packagePath: ./vscode-extension
-          registryUrl: https://marketplace.visualstudio.com
+        run: |
+          cd vscode-extension
+          npx --no-install vsce publish --oidc --packagePath "yolang-${{ steps.version.outputs.version }}.vsix"
 
       - name: Note the skipped Marketplace publish
         if: steps.ext.outputs.changed != 'true'
@@ -386,7 +391,7 @@ jobs:
       - name: Surface a failed Marketplace publish
         if: steps.create_vsix.outcome == 'failure'
         run: |
-          echo "::warning::Marketplace publish FAILED (service outage?). Publish manually when it recovers: cd vscode-extension && vsce publish -p \$VS_MARKETPLACE_TOKEN --packagePath yolang-*.vsix"
+          echo "::warning::Marketplace publish FAILED (service outage, or no active Trusted Publishing policy for release.yml?). The next release tries again. By hand: upload the .vsix of this run at https://marketplace.visualstudio.com/manage/publishers/shd101wyy"
 
       - name: Upload the .vsix as an artifact (manual-publish fallback)
         uses: actions/upload-artifact@v4

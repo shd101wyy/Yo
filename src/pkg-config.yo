@@ -101,6 +101,7 @@ parse_cflags :: (fn(raw : &String) -> PkgConfigResult)({
 /// Parse pkg-config `--libs` output and append into `result`, which it takes
 /// and returns.
 parse_ldflags_into :: (fn(raw : &String, result : PkgConfigResult) -> PkgConfigResult)({
+  mut(out) := result;
   tokens := _split_whitespace(raw.trim().to_string());
   n := tokens.len();
   mut(k) := usize(0);
@@ -109,19 +110,19 @@ parse_ldflags_into :: (fn(raw : &String, result : PkgConfigResult) -> PkgConfigR
     flag := match(flag_opt, .None => String.new(), .Some(p) => p);
     cond(
       flag.starts_with(String.from("-L")) => {
-        result.library_paths.push(flag.substring(usize(2), flag.len()));
+        out.library_paths.push(flag.substring(usize(2), flag.len()));
       },
       flag.starts_with(String.from("-l")) => {
-        result.link_libraries.push(flag.substring(usize(2), flag.len()));
+        out.link_libraries.push(flag.substring(usize(2), flag.len()));
       },
       !flag.is_empty() => {
-        result.ld_flags.push(flag);
+        out.ld_flags.push(flag);
       },
       true => ()
     );
     k = (k + usize(1));
   });
-  result
+  out
 });
 /// Build a fallback PkgConfigResult from user-provided paths when pkg-config fails.
 build_fallback :: (fn(lib : &BuildSystemLibrary) -> PkgConfigResult)({
@@ -151,17 +152,18 @@ build_fallback :: (fn(lib : &BuildSystemLibrary) -> PkgConfigResult)({
 /// Merge explicit defines from the library config into `result`, which it
 /// takes and returns.
 apply_system_library_metadata :: (fn(lib : &BuildSystemLibrary, result : PkgConfigResult) -> PkgConfigResult)({
+  mut(out) := result;
   mut(k) := usize(0);
   n := lib.defines.len();
   while(k < n, {
     def_opt := lib.defines.get(k).cloned();
     def := match(def_opt, .None => String.new(), .Some(p) => p);
     if(!def.is_empty(), {
-      result.defines.push(def);
+      out.defines.push(def);
     });
     k = (k + usize(1));
   });
-  result
+  out
 });
 /// Append all elements from `src` into `dst`.
 _append_all :: (fn(dst : &mut ArrayList(String), src : &ArrayList(String)) -> unit)({

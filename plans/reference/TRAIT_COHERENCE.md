@@ -102,6 +102,10 @@ Widened 2026-12-25 (v0.2.95). One rule decides which impl a member comes from: a
   the member of its bound, or of a supertrait of the bound, in every instance; the type's own member of that name answers
   only through the concrete type. `T.f` keeps the trait that the body's check found (`note_trait_member_site`), and the
   read asks that trait first. Two bounds that declare the function leave it to the call.
+- **The member of the instance** (2027-01-02, v0.2.100). A type may have one generic trait for several arguments, and two
+  traits may have a member of one name. What asks through a trait (the vtable of a `Dyn`, a bound, `(T <: Tr).f`) gets the
+  member of the impl of that trait with its arguments. Origins are no part of this, as they are none of E0612's.
+  `same_trait` (`src/evaluator/types/trait-in-env.yo`) is the one place that decides it; the name alone never does.
 - **A bound over the impl's own parameter** (`where(T <: Eq(T))`) is judged with the parameter substituted, wherever a
   trait predicate asks whether the impl covers a type.
 

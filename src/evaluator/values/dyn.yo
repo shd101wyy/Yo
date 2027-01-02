@@ -34,20 +34,21 @@
 { t_refine_inner, some_t_bounds, TypeValue, TypeValueNode, no_types, no_levels, slot_pointee_at, fn_param_by_value_at, fn_param_mut_ref_flags, no_flags, shared_list, no_labels, t_slot_pointee, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_dyn, t_dyn_payload_wrapper } :: import("../../types/creators.yo");
 { is_dyn_type, is_some_type, is_function_type, is_reference_struct_type, is_boxed_type, is_shared_cell_type_name, cell_handle_view, is_atomic_counted_handle_type, is_pointer_type, can_optimize_as_nullable_pointer, is_unique_box_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ resolve_cell_chain, is_opaque_value_type, is_closure_capture_struct, type_contains_some_type_deep, get_all_some_types, type_is_move_only, move_only_reason, dyn_member_is_method, dyn_member_unsafe_reason, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, is_future_value_type, is_clone_trait_type, type_carries_origin, no_origin_position_error } :: import("../../types/utils.yo");
+{ resolve_cell_chain, capture_struct_signature, is_opaque_value_type, is_closure_capture_struct, type_contains_some_type_deep, get_all_some_types, type_is_move_only, move_only_reason, dyn_member_is_method, dyn_member_unsafe_reason, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, is_future_value_type, is_clone_trait_type, type_carries_origin, no_origin_position_error } :: import("../../types/utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ type_implements_trait_bool, extract_fn_trait_from_type, function_value_slot_mismatch } :: import("../trait-checking.yo");
+{ type_implements_trait_bool, extract_fn_trait_from_type, function_value_slot_mismatch, function_value_origin_mismatch } :: import("../trait-checking.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
-{ E_TYPE_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_DYN_UNCALLABLE, E_BORROW_ESCAPES, E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
+{ E_TYPE_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_DYN_UNCALLABLE, E_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_UNSIZING_A_VALUE, E_AMBIGUOUS_METHOD } :: import("../../diagnostics.yo");
 { evaluate_comptime_fn_call } :: import("../calls/comptime-fn.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { attach_temp_variable_to_expr, transfer_value_into, reject_second_class_escape, judge_capture_fnmut_at_fn_slot } :: import("../utils.yo");
 { closure_identity_of } :: import("../utils/closure.yo");
 { get_type_trait_methods_for_type, type_id_or_empty, get_trait_default } :: import("./type-trait-methods.yo");
-{ find_methods_from_generic_impls, MethodCandidate, candidate_trait_id, _substitute_self_in_method_ty } :: import("./impl.yo");
+{ same_trait } :: import("../types/trait-in-env.yo");
+{ find_trait_methods_from_generic_impls, MethodCandidate, candidates_of_trait, _substitute_self_in_method_ty } :: import("./impl.yo");
 { AnyError } :: import("std/error");
 { _eval_builtin_args } :: import("../builtins/sizeof.yo");
 /// Build the ordered TraitVal evidence for a DynType over a concrete value
@@ -454,6 +455,24 @@ _require_dyn_traits_implemented :: (
         dfn_is_fn => match(function_value_slot_mismatch(dyn_type, &fv_payload, false), .Some(dfn_m) => Option(String).Some(dfn_m), .None => Option(String).Some(String.from(""))),
         true => function_value_slot_mismatch(dyn_type, &fv_payload, false)
       );
+      // Its origins too: a call through the `Dyn` passes what the `Dyn`'s signature says.
+      match(
+        function_value_origin_mismatch(dyn_type, &capture_struct_signature(&fv_payload).unwrap_or(Rc.clone(fv_payload))),
+        .Some(dfn_o) => try(
+          raise_flow_violation(
+            with_code(
+              format_error_message_with_help(
+                token,
+                `This function cannot be behind a \`${type_to_string(dyn_type.clone())}\`: ${dfn_o}`,
+                Option(String).Some(String.from("write the origins of the `Dyn`'s signature as the function has them"))
+              ),
+              E_ORIGIN_MISMATCH
+            ),
+            ctx
+          )
+        ),
+        .None => ()
+      );
       match(
         dfn_note,
         .Some(dfn_n) => try(
@@ -835,23 +854,30 @@ _monomorphize_default_fv :: (
 /// generic registry) says the impl exists; the vtable then named a wrapper that
 /// was never emitted
 /// (issues/fixed/dyn-cannot-resolve-a-trait-method-that-comes-from-a-generic-impl.md).
-/// A candidate from the Dyn's own trait is preferred. `.None` when no impl has the method.
+/// The candidate is of the Dyn's own trait, with its arguments. `.None` when no impl has the
+/// method, and an error when two have.
 _generic_impl_method_for_dyn :: (
-  fn(receiver_type : &TypeValue, fname : &String, trait_id : &String, caller_env : &Environment, ctx : &mut EvalContext) -> Result(Option(EvalValue), AnyError)
+  fn(receiver_type : &TypeValue, fname : &String, trait_ty : &TypeValue, caller_env : &Environment, ctx : &mut EvalContext) -> Result(Option(EvalValue), AnyError)
 )({
-  cands := find_methods_from_generic_impls(receiver_type, fname, caller_env);
-  (picked : Option(MethodCandidate)) = Option(MethodCandidate).None;
-  (ci : usize) = usize(0);
-  while(ci < cands.len(), {
-    match(
-      cands.get(ci).cloned(),
-      .Some(c) => if(c.method_value.is_some() && (picked.is_none() || (candidate_trait_id(&c) == trait_id.*)), {
-        picked = Option(MethodCandidate).Some(c);
-      }),
-      .None => ()
+  cands := candidates_of_trait(&find_trait_methods_from_generic_impls(receiver_type, fname, trait_ty, caller_env), trait_ty);
+  if(cands.len() > usize(1), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                &synthetic_token(fname, &caller_env.module_path().*),
+                &`\`${type_to_string(receiver_type)}\` has \`${fname}\` of the trait \`${type_to_string(trait_ty)}\` by ${cands.len()} impls, so a \`Dyn\` of it has no one member to call.`
+              ),
+              E_AMBIGUOUS_METHOD
+            )
+          )
+        )
+      )
     );
-    ci = (ci + usize(1));
   });
+  (picked : Option(MethodCandidate)) = match(cands.first().cloned(), .Some(c) => if(c.method_value.is_some(), Option(MethodCandidate).Some(c), Option(MethodCandidate).None), .None => Option(MethodCandidate).None);
   // Specialize it exactly as a call would: the full call path binds `self`,
   // infers the impl's binders from the receiver and records the specialization
   // for codegen. The receiver is a synthetic runtime variable of the concrete
@@ -1110,34 +1136,16 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
               while(j < n_fields, {
                 fname := match(fl.get(j).cloned(), .Some(s) => s, .None => String.from(""));
                 field_names.push(fname.clone());
-                // Prefer an entry matching BOTH label and trait id; fall back to
-                // a label-only match (the Dyn(Trait) annotation's trait id can
-                // differ from the impl's source_trait_id across trait-type
-                // instantiations). Read entry.value at most ONCE per entry —
-                // Option(EvalValue) reads MOVE (EvalValue holds reference-
-                // semantics members), so a double read is use-after-move (SIGBUS).
+                // The member of the impl of this very trait, with its arguments: the type may
+                // have the trait for others too, and another trait with a member of that name
+                // (issues/fixed/2027-01-02-a-dyn-calls-the-member-of-another-impl-of-the-same-trait.md).
                 (exact : Option(EvalValue)) = Option(EvalValue).None;
-                (by_label : Option(EvalValue)) = Option(EvalValue).None;
-                (have_exact : bool) = false;
-                ne := entries.len();
-                (k : usize) = usize(0);
-                while((k < ne) && !have_exact, {
-                  match(
-                    entries.get(k).cloned(),
-                    .Some(entry) => if(entry.label == fname, {
-                      is_exact := (entry.source_trait_id == trait_id.*);
-                      ev := entry.value.clone();
-                      if(is_exact, {
-                        exact = ev;
-                        have_exact = true;
-                      }, {
-                        by_label = ev;
-                      });
-                    }),
-                    .None => ()
-                  );
-                  k = (k + usize(1));
-                });
+                for(
+                  &entries,
+                  entry => if(exact.is_none() && (entry.label == fname) && same_trait(&entry.source_trait_id, trait_id), {
+                    exact = entry.value.clone();
+                  })
+                );
                 // Fall back to the trait's `?=` DEFAULT method when the concrete
                 // type implements the trait WITHOUT overriding this method (e.g.
                 // `Error.source ?= (self) -> .None` for a LexerError that omits
@@ -1152,7 +1160,7 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
                 // possible.
                 // The trait's `?=` default func_id — used to detect (and
                 // monomorphize) a generic default whether it was found via the
-                // registry (exact/by_label, because impl.yo fills the raw default
+                // registry (exact, because impl.yo fills the raw default
                 // there) or via the get_trait_default fall-through.
                 default_fid_for_field := match(
                   get_trait_default(trait_id.clone(), fname.clone()),
@@ -1163,16 +1171,12 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
                   exact,
                   .Some(v) => Option(EvalValue).Some(try(_monomorphize_default_fv(&v, default_fid_for_field.clone(), value_type.clone(), caller_env, ctx))),
                   .None => match(
-                    by_label,
-                    .Some(bv) => Option(EvalValue).Some(try(_monomorphize_default_fv(&bv, default_fid_for_field.clone(), value_type.clone(), caller_env, ctx))),
+                    try(_generic_impl_method_for_dyn(&method_lookup_type, &fname, &tt, caller_env, ctx)),
+                    .Some(gv) => Option(EvalValue).Some(gv),
                     .None => match(
-                      try(_generic_impl_method_for_dyn(method_lookup_type.clone(), fname.clone(), trait_id.clone(), caller_env, ctx)),
-                      .Some(gv) => Option(EvalValue).Some(gv),
-                      .None => match(
-                        get_trait_default(trait_id.clone(), fname.clone()),
-                        .Some(default_fv) => Option(EvalValue).Some(try(_monomorphize_default_fv(&default_fv, default_fid_for_field.clone(), value_type.clone(), caller_env, ctx))),
-                        .None => Option(EvalValue).None
-                      )
+                      get_trait_default(trait_id.clone(), fname.clone()),
+                      .Some(default_fv) => Option(EvalValue).Some(try(_monomorphize_default_fv(&default_fv, default_fid_for_field.clone(), value_type.clone(), caller_env, ctx))),
+                      .None => Option(EvalValue).None
                     )
                   )
                 );

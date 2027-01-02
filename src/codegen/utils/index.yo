@@ -44,7 +44,7 @@
   box_future_output
 } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ fn_abi_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
+{ fn_abi_param_is_ptr, fn_value_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 { resolve_struct_shell, t_future_trait_simple } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { get_func_type, get_closure_capture_info, whole_function_of } :: import("../../function-value.yo");
@@ -55,14 +55,14 @@
 { is_std_module_path } :: import("../../evaluator/memory-safety.yo");
 { TargetInfo } :: import("../../target.yo");
 { MemberName, TypeShape, RuntimeStructField, get_runtime_struct_fields, can_optimize_as_simple_enum, some_t_requires_future, future_value_shape, register_named_shape, named_shape } :: import("../../layout/shape.yo");
-// Module-level mirror of `needs_intel_asm_syntax` (the per-run context flag):
-// main.yo builds the C-compiler command AFTER compile_module returns only the
-// C source, so the flag needs an out-of-band channel.
+// Whether the C of the last compile is in Intel syntax: cli.yo builds the
+// C-compiler command AFTER compile_module returns only the C source, so the
+// flag needs an out-of-band channel.
 (mut(g_needs_intel_asm_syntax) : bool) = false;
-mark_needs_intel_asm_syntax :: (fn() -> unit)({
-  g_needs_intel_asm_syntax = true;
-});
 get_needs_intel_asm_syntax :: (fn() -> bool)(g_needs_intel_asm_syntax);
+set_needs_intel_asm_syntax :: (fn(needed : bool, ensures(get_needs_intel_asm_syntax() == needed)) -> unit)({
+  g_needs_intel_asm_syntax = needed;
+});
 // Same out-of-band channel for `uses_parallelism`, needed by the emcc link
 // line (`-pthread -sPTHREAD_POOL_SIZE=4 -sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1`); the per-run
 // context flag (codegen/exprs/async.yo) is mirrored into a module global
@@ -407,8 +407,11 @@ CodeGenContext :: struct(
   io_type : Option(TypeValue),
   /// True when compiling as a library (no main() wrapper).
   is_library : bool,
-  /// True when any asm block uses intel_syntax (`-masm=intel` needed).
-  needs_intel_asm_syntax : bool,
+  /// Where the first x86 `asm` of the C file is that is in Intel syntax, and the
+  /// first in AT&T syntax. A file with both is refused (`check_asm_dialects`,
+  /// codegen-c.yo): one flag, `-masm=intel`, decides how all of it is read.
+  intel_asm_at : Option(Token),
+  att_asm_at : Option(Token),
   /// typeid static declarations: type id → the C static variable name whose
   /// address is the type's runtime id.
   type_id_statics : HashMap(String, String),
@@ -620,7 +623,8 @@ impl(
       debug_async_await : debug_async_await,
       io_type : .None,
       is_library : is_library,
-      needs_intel_asm_syntax : false,
+      intel_asm_at : .None,
+      att_asm_at : .None,
       type_id_statics : HashMap(String, String).new(),
       type_id_static_names : HashSet(String).new(),
       comptime_pointer_statics : HashMap(String, String).new(),
@@ -2407,17 +2411,20 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
     )
   )
 );
-/// Parameter `i`'s C type in a `Dyn` vtable slot or wrapper for the method
-/// type `ft`, by its C ABI (`fn_abi_param_is_ptr`): a `&mut T`, or a `&T` of
-/// a projection (`-> &T`, decision 34), is `T*`; every other parameter its
-/// value type. Decision 43 step 2 (N1c): a `Dyn` call maps from the trait's
-/// signature, projections included.
-dyn_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext) -> String)(
+/// Parameter `i`'s C type in the function of type `ft`, by its C ABI
+/// (`fn_abi_param_is_ptr`): a `&mut T`, or a `&T` of a projection (`-> &T`,
+/// decision 34), is `T*`; every other parameter its value type.
+fn_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
   _param_abi_string(ft, i, &fn_abi_param_is_ptr(ft), context)
+);
+/// Parameter `i`'s C type in the `call` slot and the wrapper of the closure
+/// trait `ft`: by `fn_value_param_is_ptr`, so every `&T` is `T*`.
+dyn_call_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
+  _param_abi_string(ft, i, &fn_value_param_is_ptr(ft), context)
 );
 /// Parameter `i`'s C type in the vtable slot and the wrapper of the method type
 /// `ft`: by `dyn_method_slot_is_ptr`, so every `&T` is `T*`. The method behind
-/// the wrapper may take the value (`dyn_slot_param_abi_string`).
+/// the wrapper may take the value (`fn_param_abi_string`).
 dyn_method_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
   _param_abi_string(ft, i, &dyn_method_slot_is_ptr(ft), context)
 );
@@ -2473,7 +2480,8 @@ export(
   is_unsized_pointee,
   erased_future_result_type_string,
   get_storage_type_string,
-  dyn_slot_param_abi_string,
+  fn_param_abi_string,
+  dyn_call_slot_param_abi_string,
   dyn_method_slot_param_abi_string,
   dyn_slot_result_abi_string,
   dyn_concrete_func_type,
@@ -2491,7 +2499,7 @@ export(
   can_optimize_as_nullable_pointer,
   can_optimize_as_simple_enum,
   get_variable_name_for_codegen_at,
-  mark_needs_intel_asm_syntax,
+  set_needs_intel_asm_syntax,
   mark_uses_parallelism,
   get_uses_parallelism,
   get_needs_intel_asm_syntax,

@@ -20,6 +20,10 @@ new one (`_restart` in `src/cli.yo`, `execve` of the C library). On Windows that
 the first is the one that ended with the violation. Whether the second one watches on is not known: the case prints no line that
 tells. Not a fault of a backend: both compilers do it.
 
+The test runner restarts itself in the same way (`YO_TEST_MAX_RSS_MB`). `test-in-process-rss-valve` ended with 139 on Windows arm64
+after "exec-restarting the runner at file 1 of 2", once, and with 0 the next time in the same job (run 53223112099, 2027-01-02, with
+`YO_BACKEND=c`). Whether it is the same fault is not shown.
+
 ## To do
 
 Run the case on an arm64 runner with the watch's log printed and a dump of the fault. A process that waits for its child would also

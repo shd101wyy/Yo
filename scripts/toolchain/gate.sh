@@ -70,6 +70,12 @@ if [ "${1:-}" = --inside ]; then
       echo "ok: the toolchain's mimalloc is linked"
       yo compile hello.yo --optimize 2 --emit-chunks 2 -o hello-chunks >/dev/null
       is "yo compile --emit-chunks 2, with ThinLTO" "$(./hello-chunks)" "hello 2 16"
+      # A thread of the linker needs more than musl's 128 KiB of stack here.
+      cp /w/tests/cli-cases/a-loop-of-200-steps-links-with-thinlto/fixture/main.yo loop.yo
+      yo compile loop.yo --backend llvm --optimize 2 -o loop-llvm >/dev/null
+      is "a loop of 200 steps, by LLVM" "$(./loop-llvm)" "-1913057280"
+      yo compile loop.yo --backend c --emit-chunks 2 --optimize 2 -o loop-c >/dev/null
+      is "a loop of 200 steps, by C in two units" "$(./loop-c)" "-1913057280"
       yo compile hello.yo --static-library -o libhello >/dev/null
       [ -s libhello.a ] || fail "no libhello.a"
       echo "ok: yo compile --static-library"
@@ -181,6 +187,7 @@ DOCKER
 rm -rf "$WORK/o" "$WORK/toolchain" "$WORK/ssl"
 mkdir -p "$WORK/o" "$WORK/toolchain" "$WORK/ssl/include" "$WORK/ssl/lib"
 tar xf "$ARCHIVE" -C "$WORK/toolchain" --strip-components=1
+python3 -I scripts/toolchain/thread-stacks.py --check "$WORK/toolchain/bin/yo-cc"
 network=none
 if [ -n "${YO_TAG:-}" ]; then network="host -e http_proxy -e https_proxy"; fi
 if [ "$1" = self ]; then

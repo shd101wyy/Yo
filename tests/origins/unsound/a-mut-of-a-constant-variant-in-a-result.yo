@@ -1,0 +1,30 @@
+// expect: E0914
+// Two calls hand out a `&mut` of the one object of `Ty.Z`; a write through one frees what the other reads.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+ss :: (fn(a : &str) -> String)(String.from(a));
+Ty :: enum(N(x : usize, y : usize, z : usize), P(s : String), Z);
+f :: (fn() -> Option(&mut(Ty, static)))(.Some(&mut Ty.Z));
+main :: (fn(io : Io) -> unit)({
+  match(
+    f(),
+    .Some(w) => match(
+      f(),
+      .Some(v) => {
+        w.* = .P(s : ss("a long heap string for the shared constant"));
+        match(
+          w,
+          .P(s) => {
+            r := s.as_str();
+            v.* = .Z;
+            println(r);
+          },
+          _ => ()
+        );
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+});
+export(main);

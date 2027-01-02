@@ -19,8 +19,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 { TokenAndError, YoError, format_error_messages_with_help, with_code } :: import("../../error.yo");
-{ E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
-{ TypeValue, t_origin_spelled_names, SharedList } :: import("../../types/definitions.yo");
+{ E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD, E_WRITE_THROUGH_BORROW, E_RC_PAYLOAD_WRITE, E_IMMUTABLE_BINDING_WRITE } :: import("../../diagnostics.yo");
+{ TypeValue, t_origin_spelled_names, origins_in_order, SharedList } :: import("../../types/definitions.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
 { is_future_value_type } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
@@ -45,9 +45,11 @@
 :: import("../../yir/body.yo");
 { Bits } :: import("../../yir/bits.yo");
 { Graph } :: import("../../yir/graph.yo");
-{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ place_type, step_base, step_type, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { Facts, VarId, LoanId, Atom, Fixed, Trail, STATIC_VAR } :: import("./facts.yo");
 { Rule, Code, Entry } :: import("./solve.yo");
+{ ReadOnlyWrite } :: import("./modes.yo");
+{ FunctionFlow } :: import("./function-flows.yo");
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
@@ -1055,7 +1057,7 @@ _across :: (
       name := _callee_name(body, s);
       // The calls that a `for` writes: the program has the loop alone.
       of_loop := (by_loop && ((at.*.value.* == "for") || match(&name, .Some(f) => ((f.* == "into_iter") || (f.* == "next")), .None => false)));
-      callee := match(name, .Some(f) => `call \`${f}\``, .None => String.from("run this `drop`"));
+      callee := match(name, .Some(f) => `call \`${f}\``, .None => String.from(match(&body.stmts(usize(s)), .Assign(..) => "call this function value", _ => "run this `drop`")));
       mut(r3) := _Draft.new(
         &at,
         if(
@@ -1809,4 +1811,49 @@ explain :: (
   );
   with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
 });
-export(explain, place_of);
+/// The error of a write of what is read-only, or of a `&mut` of it (`modes.yo`).
+explain_read_only_write :: (fn(body : &Body, w : &ReadOnlyWrite, requires((usize(w.stmt) < body.stmts.len()) && (usize(w.place) < body.places.len())), ensures(!found.diagnostics.is_empty())) -> (found : YoError))({
+  (because, repair) := match(
+    w.why,
+    .Reference => ("it is reached through a `&` reference, which is read-only", "take the reference with `&mut` where it is made, or write a copy of the value (`.clone()`)"),
+    .Counted => ("it is in the payload of an `Rc` or an `Arc`, which its handles share, so it is read-only", "hold the value in a `RefCell` or a `Mutex`, or give the handle a new payload"),
+    .Unmarked => ("it is a module-level binding declared without `mut`, so it is immutable", "declare the binding with `mut(...)`, or write a copy of the value (`.clone()`)")
+  );
+  mut(d) := _Draft.new(&_at(body, w.stmt), `Cannot write ${_what(body, w.place)} or lend it with \`&mut\`: ${because}.`);
+  d.repair(String.from(repair));
+  err := format_error_messages_with_help(&d.entries, &d.help);
+  match(w.why, .Reference => with_code(&err, E_WRITE_THROUGH_BORROW), .Counted => with_code(&err, E_RC_PAYLOAD_WRITE), .Unmarked => with_code(&err, E_IMMUTABLE_BINDING_WRITE))
+});
+/// What `given` says of its places that a caller of `asked` does not know: the name that
+/// two of them have, which the text of a type leaves out.
+_tie_of :: (fn(given : &TypeValue, ensures(!why.is_empty())) -> (why : String))({
+  mut(origins) := ArrayList(TypeValue).new();
+  for(&sig_params(given), t => origins_in_order(t, &mut origins, u32(0)));
+  match(sig_result(given), .Some(t) => origins_in_order(&t, &mut origins, u32(0)), .None => ());
+  mut(seen) := ArrayList(String).new();
+  for(
+    &origins,
+    o => match(
+      t_origin_spelled_names(o),
+      .Some(names) => for(&names.*.items, n => {
+        if(seen.contains(n), {
+          return(`two of its places have the one origin \`${n}\``);
+        });
+        seen.push(n.clone());
+      }),
+      .None => ()
+    )
+  );
+  String.from("an origin in it is `static`, or one that the other type does not say")
+});
+/// The error of a function that goes to a place of a type that it does not fit
+/// (`function-flows.yo`).
+explain_function_flow :: (fn(body : &Body, f : &FunctionFlow, requires(usize(f.stmt) < body.stmts.len()), ensures(!found.diagnostics.is_empty())) -> (found : YoError))({
+  mut(d) := _Draft.new(
+    &_at(body, f.stmt),
+    `This function cannot be called as \`${type_to_string_for_message(&f.asked)}\`, the type that it has from here on: in its own type ${_tie_of(&f.given)}. A call through the new type is checked without that, so the function could keep a reference past the end of its place.`
+  );
+  d.repair(String.from("write the origins in the new type as the function has them, or take a function that keeps to the new type"));
+  with_code(&format_error_messages_with_help(&d.entries, &d.help), E_ORIGIN_MISMATCH)
+});
+export(explain, explain_read_only_write, explain_function_flow, place_of);

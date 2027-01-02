@@ -53,11 +53,12 @@ clang -std=c11 -O2 -U_FORTIFY_SOURCE -DMI_BUILD_RELEASE -DMI_MALLOC_OVERRIDE -DM
   -I vendor/mimalloc/include -c vendor/mimalloc/src/static.c -o "$BUILD/mimalloc.o"
 
 . scripts/toolchain/yo-cc-options.sh
+# -z stack-size: what musl gives a thread, 128 KiB without it and 8 MiB at most. lld optimizes ThinLTO's units in threads.
 # shellcheck disable=SC2086 # OPTIONS is a list of options
 cmake -G Ninja -S "$SRC/llvm" -B "$BUILD/llvm" $OPTIONS \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_C_FLAGS=-U_FORTIFY_SOURCE -DCMAKE_CXX_FLAGS=-U_FORTIFY_SOURCE \
-  -DCMAKE_EXE_LINKER_FLAGS="-static $BUILD/mimalloc.o $FASTMEM" \
+  -DCMAKE_EXE_LINKER_FLAGS="-static -Wl,-z,stack-size=8388608 $BUILD/mimalloc.o $FASTMEM" \
   -DLLVM_ENABLE_LLD=ON \
   -DLLVM_DEFAULT_TARGET_TRIPLE=$TRIPLE -DLLVM_HOST_TRIPLE=$TRIPLE \
   -DZLIB_LIBRARY=/usr/lib/libz.a -DZLIB_INCLUDE_DIR=/usr/include \
