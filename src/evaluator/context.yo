@@ -2244,6 +2244,17 @@ set_module_end_fn :: (fn(f : ModuleEndFn) -> unit)({
 });
 /// The error that the finished walk of a module file has, if any.
 judge_module_end :: (fn() -> Option(AnyError))(match(g_module_end_fn, .Some(f) => f(), .None => Option(AnyError).None));
+/// What the end of the program's walk asks: `judge_owed_drops` (values/drop-glue.yo,
+/// whose imports lead back to the walk).
+ProgramEndFn :: (fn(env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError));
+(mut(g_program_end_fn) : Option(ProgramEndFn)) = Option(ProgramEndFn).None;
+set_program_end_fn :: (fn(f : ProgramEndFn, ensures(match(g_program_end_fn, .Some(_) => true, .None => false))) -> unit)({
+  g_program_end_fn = Option(ProgramEndFn).Some(f);
+});
+/// Judge what the finished walk of a program owes; nothing before the slot is set.
+judge_program_end :: (fn(env : &Environment, ctx : &mut EvalContext, ensures(r.is_ok() || match(g_program_end_fn, .Some(_) => true, .None => false))) -> (r : Result(unit, AnyError)))(
+  match(g_program_end_fn, .Some(f) => f(env, ctx), .None => .Ok(()))
+);
 /// What the module walk tells the YIR builder: a statement of a module was
 /// evaluated and, when it initializes a module-level binding, recorded with
 /// its drops. The walk reaches the builder through this slot because the
@@ -5591,6 +5602,8 @@ export(
   judge_module_end,
   outermost_walk_number,
   set_module_statement_fn,
+  set_program_end_fn,
+  judge_program_end,
   module_statement_evaluated,
   set_function_value_marker_fn,
   call_function_value_marker,
