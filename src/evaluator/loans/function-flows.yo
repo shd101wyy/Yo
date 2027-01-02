@@ -224,8 +224,14 @@ function_flows :: (fn(w : &mut TypeWalk, body : &Body, ensures(match(&r, .Ok(fou
   try(_in_constants(w, body, &mut found));
   .Ok(found)
 });
-/// Whether a statement of `body` moves a value that holds a function.
-moves_a_function :: (fn(body : &Body, ensures(!moves || !body.stmts.is_empty())) -> (moves : bool))({
+/// Whether `body` has a function in a constant, or a statement that moves a value that holds one.
+moves_a_function :: (fn(body : &Body, ensures(!moves || !body.stmts.is_empty() || !body.data.is_empty())) -> (moves : bool))({
+  for(
+    &body.data,
+    d => if(match(&d.*.kind, .Func(_) => true, _ => false), {
+      return(true);
+    })
+  );
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
     operands := _moved(body, u32(s));
