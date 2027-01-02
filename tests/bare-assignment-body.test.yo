@@ -1,0 +1,122 @@
+//! An assignment that is a whole body, with no braces: of a loop, of its step, of
+//! an arm. Each moves an owned local and gives it a new value
+//! (issues/fixed/2027-01-02-a-while-whose-bare-body-assigns-what-it-moves-has-no-verdict.md).
+//! As many values are dropped as were made.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+
+(mut(g_made) : i32) = i32(0);
+(mut(g_dropped) : i32) = i32(0);
+
+V :: struct(n : i32, s : String);
+impl(
+  V,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_dropped = (g_dropped + i32(1));
+    })
+  )
+);
+
+make :: (fn(n : i32) -> V)({
+  g_made = (g_made + i32(1));
+  V(n : n, s : String.from("a value, long enough for the heap"))
+});
+/// Takes `v` and gives back another with the next number.
+next :: (fn(v : V) -> V)(make(v.n + i32(1)));
+
+/// The number of values that `run` made and did not drop, or dropped twice.
+unbalanced :: (fn(run : Impl(Fn() -> unit)) -> i32)({
+  made := g_made;
+  dropped := g_dropped;
+  run();
+  g_made - made - (g_dropped - dropped)
+});
+
+test("the body of a loop, with and without a step", {
+  left := unbalanced(() => {
+    mut(v) := make(i32(1));
+    mut(i) := usize(0);
+    while(i < usize(3), i = (i + usize(1)), v = next(v));
+    assert(v.n == i32(4), "with a step");
+    while(v.n < i32(7), v = next(v));
+    assert(v.n == i32(7), "without a step");
+    while(i > usize(9), v = next(v));
+    assert(v.n == i32(7), "a loop that does not run");
+  });
+  assert(left == i32(0), "each value is dropped once");
+});
+test("the step of a loop, and a `continue` that goes to it", {
+  left := unbalanced(() => {
+    mut(v) := make(i32(1));
+    mut(i) := usize(0);
+    while(v.n < i32(4), v = next(v), {
+      i = (i + usize(1));
+      if(i == usize(2), {
+        continue;
+      });
+    });
+    assert((v.n == i32(4)) && (i == usize(3)), "three turns");
+  });
+  assert(left == i32(0), "each value is dropped once");
+});
+test("a loop in a loop, a `for`, and the arms of an `if` and a `match`", {
+  left := unbalanced(() => {
+    mut(v) := make(i32(0));
+    mut(i) := usize(0);
+    while(i < usize(3), i = (i + usize(1)), while(v.n < (i32(i) * i32(4)), v = next(v)));
+    assert(v.n == i32(8), "the inner loop");
+    for(usize(0) .. usize(2), _ => (v = next(v)));
+    assert(v.n == i32(10), "the `for`");
+    while(i > usize(0), i = (i - usize(1)), if(i == usize(1), v = next(v), v = next(next(v))));
+    assert(v.n == i32(15), "the `if`");
+    while(i < usize(3), i = (i + usize(1)), match(i, usize(1) => (v = next(v)), _ => ()));
+    assert(v.n == i32(16), "the `match`");
+  });
+  assert(left == i32(0), "each value is dropped once");
+});
+test("in a closure, over a list, an `Option` and a tuple", {
+  (walk : Impl(Fn(n : i32) -> i32)) = (
+    n => {
+      mut(v) := make(n);
+      while(v.n < i32(4), v = next(v));
+      v.n
+    }
+  );
+  grown :: (fn(xs : ArrayList(V)) -> ArrayList(V))({
+    mut(all) := xs;
+    all.push(make(i32(1)));
+    all
+  });
+  left := unbalanced({ walk }() => {
+    assert((walk(i32(1)) == i32(4)) && (walk(i32(9)) == i32(9)), "the closure");
+    mut(i) := usize(0);
+    mut(xs) := ArrayList(V).new();
+    while(i < usize(3), i = (i + usize(1)), xs = grown(xs));
+    assert(xs.len() == usize(3), "the list");
+    mut(o) := Option(V).Some(make(i32(1)));
+    while(i > usize(0), i = (i - usize(1)), o = match(o, .Some(v) => Option(V).Some(next(v)), .None => .None));
+    assert(match(&o, .Some(v) => (v.n == i32(4)), .None => false), "the `Option`");
+    mut(t) := (make(i32(1)), i32(0));
+    while(
+      i < usize(3),
+      i = (i + usize(1)),
+      t = {
+        (v, n) := t;
+        (next(v), n + i32(1))
+      }
+    );
+    assert((t.0.n == i32(4)) && (t.1 == i32(3)), "the tuple");
+  });
+  assert(left == i32(0), "each value is dropped once");
+});
+test("a variable assigned to itself", {
+  left := unbalanced(() => {
+    mut(v) := make(i32(1));
+    mut(i) := usize(0);
+    while(i < usize(3), i = (i + usize(1)), v = v);
+    assert(v.n == i32(1), "the same value");
+  });
+  assert(left == i32(0), "the value is dropped once");
+});
