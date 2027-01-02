@@ -1,0 +1,32 @@
+// expect: E0911
+// A reference into a `mut` module-level place is given to a `Drop` that reads it: the code that
+// gets it replaces the place by its name and then reads freed memory.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Held :: struct(number : i32, text : String);
+(mut(Shared) : Held) = Held(number : i32(1), text : String.from("the text of a module-level place, on the heap"));
+replace_it :: (fn() -> unit)({
+  Shared = Held(number : i32(2), text : String.from("x"));
+});
+show :: (fn(text : &String) -> unit)({
+  replace_it();
+  println(text);
+});
+View :: struct(text : &String);
+impl(
+  generic(p : Origin),
+  View,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      replace_it();
+      println(self.text);
+    })
+  )
+);
+main :: (fn() -> unit)({
+  r := &Shared.text;
+  {
+    _view := View(text : r);
+  };
+});
+export(main);
