@@ -278,7 +278,10 @@ _statement :: (fn(w : &mut TypeWalk, body : &Body, stmt : StmtId, found : &mut A
       .Use(operand) => _goes_to(w, body, &_function_moved(body, operand.*), &into, stmt, found),
       .Cast(kind, operand, asked) => match(
         _function_moved(body, operand.*),
-        .Some(given) => if((kind.* == CastKind.Unsize) || (kind.* == CastKind.DynUpcast), _compare(w, body, &given, asked, false, u32(0), stmt, found), .Ok(())),
+        .Some(given) => if((kind.* == CastKind.Unsize) || (kind.* == CastKind.DynUpcast), {
+          try(_compare(w, body, &given, asked, false, u32(0), stmt, found));
+          _goes_to(w, body, &Option(TypeValue).Some(Rc.clone(asked)), &into, stmt, found)
+        }, .Ok(())),
         .None => .Ok(())
       ),
       .Aggregate(kind, ty, operands) => {
@@ -290,7 +293,7 @@ _statement :: (fn(w : &mut TypeWalk, body : &Body, stmt : StmtId, found : &mut A
             .None => ()
           );
         });
-        .Ok(())
+        _goes_to(w, body, &Option(TypeValue).Some(Rc.clone(ty)), &into, stmt, found)
       },
       .Call(callee, args) => {
         sig := match(callee_sig(body, callee), .Ok(found_sig) => found_sig, .Err(_) => return(.Ok(())));
