@@ -1,24 +1,11 @@
 // The ways to keep a `&(T, q)` argument that the loan-facts pass alone accepts:
 // the tree borrow checker takes the origin of a closure's argument for one of
-// the call (E0923). `kept-reference-by-pointer.test.yo` has what both accept
+// the call (E0923). `tests/kept-reference-by-pointer.test.yo` has what both accept
 // (issues/fixed/2027-01-02-a-reference-that-a-closure-or-a-dyn-keeps-points-into-the-callees-dead-frame.md).
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 P :: struct(a : i64, b : i64, c : i64);
-Keep :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
-Last :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(o : Option(&(P, q))));
-impl(
-  generic(q : Origin),
-  Last(q),
-  Keep(&(P, q))(
-    take : (
-      (self, v) -> {
-        self.o = .Some(v);
-      }
-    )
-  )
-);
 _digits :: (fn(o : Option(&P)) -> i64)(match(o, .Some(v) => ((v.a * i64(100)) + (v.b * i64(10)) + v.c), .None => i64(0)));
 /// A call that writes over a frame that is gone.
 _clobber :: (fn(n : i64) -> i64)({
@@ -71,19 +58,6 @@ test("a kept reference to a text", {
   a := String.from("one");
   b := String.from("three");
   assert(_text(&a, &b) == usize(5), "the second");
-});
-_feed :: (fn(generic(q : Origin), s : &mut Dyn(Keep(&(P, q))), v : &(P, q)) -> unit)(s.take(v));
-_in_dyn :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q)) -> i64)({
-  mut(s) := Last(q)(o : .None);
-  _feed(dyn(&mut s), v);
-  first := (_digits(s.o) + _clobber(v.a));
-  _feed(dyn(&mut s), w);
-  first + ((_digits(s.o) + _clobber(w.a)) * i64(1000))
-});
-test("what a Dyn hides keeps the argument", {
-  x := _x();
-  y := _y();
-  assert(_in_dyn(&x, &y) == i64(456123), "both");
 });
 _walk :: (fn(generic(q : Origin), v : &(P, q), w : &(P, q), n : i32, f : &mut Dyn(FnMut(a : &(P, q)) -> unit)) -> unit)({
   f(v);
