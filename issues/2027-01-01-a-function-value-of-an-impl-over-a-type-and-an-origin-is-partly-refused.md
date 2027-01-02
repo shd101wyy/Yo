@@ -27,16 +27,17 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-That program is accepted since v0.2.100 (`tests/origins/accepted/a-function-value-of-an-impl-over-a-type-and-an-origin-is-partly-refused.yo`): its E0909 came from the tree borrow checker, which is deleted. Two forms are still refused:
+```
+error[E0909]: Cannot store `__yo_given_1` into `_Slot(i32, origin(a))` through the specialized slot `&i32`: ...
+```
 
-- With `get : (fn(self : &Self) -> &(T, p))` of such a type, `f(&v).*` is accepted and `r := f(&v)` is E0951, "the projection borrows no argument".
-- The one over a type that holds a reference, below.
+`_Slot(i32, a).put(&mut s, &a)`, called by its name, is accepted. With `get : (fn(self : &Self) -> &(T, p))` of such a type, `f(&v).*` is accepted and `r := f(&v)` is E0951, "the projection borrows no argument".
 
 The facts pass reads `a` in the type of `f` as an origin of each call, as an origin parameter (`_foreign_var`, `src/evaluator/loans/derive.yo`; until 2027-01-01 it had no verdict on `main`).
 
 No unsound program is accepted: what is refused is refused by a coded error.
 
-An impl over a type alone is concerned when that type holds a reference. Where `take_from : (fn(self : &mut Self, o : &Self) -> unit)({ self.v = o.v; })` belongs to `Bx(E)`, `f := Bx(&T).take_from;` is E0923, also in a right program. The call by name, `dst.take_from(&src)`, is accepted. The unsound program of this shape is `tests/origins/facts/review/sr-generic-lend-function-value.yo`: it was E0911 at the call and is E0923 since the function value has a type of its own. In v0.2.96 the right program passes `yo check` and its C does not compile.
+An impl over a type alone is concerned when that type holds a reference. Where `take_from : (fn(self : &mut Self, o : &Self) -> unit)({ self.v = o.v; })` belongs to `Bx(E)`, `f := Bx(&T).take_from;` is E0923 with both checkers, also in a right program. The call by name, `dst.take_from(&src)`, is E0923 with the tree checker and accepted with the facts pass. The unsound program of this shape is `tests/origins/facts/review/sr-generic-lend-function-value.yo`: it was E0911 at the call and is E0923 since the function value has a type of its own. In v0.2.96 the right program passes `yo check` and its C does not compile.
 
 ## Root cause
 

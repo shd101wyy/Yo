@@ -12,7 +12,7 @@ Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing
 **Note, 2026-12-23, on §4 (what can lend).** "Any parameter whose type is or holds a reference" includes a parameter typed by a type variable of the member's own, or by an `Impl(…)`: `make : fn(self : Self, f : Impl(Fn() -> Self)) -> Self` can return what the closure lends. A type variable that the impl's `Self` mentions is not one of these: what it holds, `Self` names. Counted with the built rule (2026-12-23): `std`, `src` and markdown-yo have no refusal, and `tests/` has none
 outside this rule's own rows, once the five sites it counts below are respelled. So this reading refuses nothing in them. One of
 the five, the `Clone` in `tests/shape-forms.test.yo`, became a free function over the elided form, because the declared
-form meets `issues/fixed/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`.
+form meets `issues/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`.
 
 The ruling follows as delivered, except for two codes: E0953 was taken (`E_NO_WRITTEN_SPEC`), so O2-d's error is E0954 and the bare type constructor's is E0955. The probes it names (`p/a1-repro`, `p2/b1-header-elided`, …) and their scripts are outside the tree; the ones §7 lists are rows in `tests/origins/unsound/` or repros of the two issues.
 
@@ -328,7 +328,7 @@ owner lane deref-store-root. Park the five as pending rows.
   a second assignment of a member's `Self` result
   (`issues/fixed/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`), and a returned
   copy of a holder read through a reference
-  (`issues/fixed/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`).
+  (`issues/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`).
 
 If P1 or P2 is not fixed by the cut, (c) does not land in part. The choice is then the coordinator's: one more
 release before the freeze, or v0.3.1 under ROADMAP's 0.3.x rule. My recommendation is not to freeze the surface with

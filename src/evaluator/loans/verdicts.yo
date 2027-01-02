@@ -19,10 +19,15 @@
 { YoError, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_INTERNAL_COMPILER_ERROR } :: import("../../diagnostics.yo");
 // Read once, at module init: every body asks.
-(g_reports : bool) = env.var("YO_BORROW_FACTS").is_ok();
-/// `YO_BORROW_FACTS` is set: the pass prints what it says of each body
-/// (`report.yo`) and refuses nothing.
+(g_alone : bool) = env.var("YO_BORROW_FACTS").is_ok();
+(g_reports : bool) = match(env.var("YO_BORROW_FACTS"), .Ok(v) => (v != "pass"), .Err(_) => false);
+/// `YO_BORROW_FACTS` is set to another value than `pass`: the pass prints what it
+/// says of each body (`report.yo`) and refuses nothing.
 pass_reports :: (fn(ensures(on == g_reports)) -> (on : bool))(g_reports);
+/// `YO_BORROW_FACTS` is set: the tree checker refuses nothing (`rejections.yo`), so
+/// what is said is the pass's alone. With the value `pass` the pass refuses, and
+/// scripts/origins-unsound.sh reads with it what the pass misses.
+pass_is_alone :: (fn(ensures(alone == g_alone)) -> (alone : bool))(g_alone);
 // The errors the pass gave the body whose hook runs now.
 (g_loan_errors : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
 /// Keep `errors` for the body whose hook runs, a literal's inside it included.
@@ -103,4 +108,4 @@ no_verdict_error :: (fn(ensures((no_verdict_mark() == usize(0)) && (err.is_none(
   bodies := g_without_verdict.with_mut(xs => replace(xs, ArrayList(_Unjudged).new()));
   bodies.iter().find(b => !b.*.judged).map(b => b.*.fault.clone())
 });
-export(pass_reports, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_errors_swallowed, loan_errors_are_swallowed, note_no_verdict, note_verdict, no_verdict_mark, drop_no_verdict_since, no_verdict_error);
+export(pass_reports, pass_is_alone, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_errors_swallowed, loan_errors_are_swallowed, note_no_verdict, note_verdict, no_verdict_mark, drop_no_verdict_since, no_verdict_error);

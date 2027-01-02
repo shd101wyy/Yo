@@ -48,5 +48,5 @@ The capture of `g` in a closure that does the same is accepted too (`captured-st
 
 Observed only. The parameter's inner origin is `static`, so the argument has to be a place that holds a `static`
 reference. `r` is a local whose type is inferred, and nothing compares what it holds (`g`'s origin) with the inner
-origin of the slot. `issues/fixed/2026-12-22-a-reference-local-lent-beside-a-spelled-holder-is-judged-by-its-own-place.md`
+origin of the slot. `issues/2026-12-22-a-reference-local-lent-beside-a-spelled-holder-is-judged-by-its-own-place.md`
 is the same confusion of the two levels on a right program.

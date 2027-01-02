@@ -1,0 +1,29 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Tr :: trait(
+  rd : (fn(self : &Self, bs : &mut [u8], io : Io) -> Impl(Future(usize))),
+  (tail : (fn(self : &Self, buf : &mut ArrayList(u8), io : Io) -> Impl(Future(usize)))) ?=
+    (
+      (self, buf, io) ->
+        io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
+          halves := buf.*.*.split_at_mut(usize(1));
+          io.await(self.rd(halves.1, io))
+        })
+    )
+);
+Z :: struct(_x : i32);
+impl(
+  Z,
+  Tr(
+    rd : (fn(self : &Self, bs : &mut [u8], io : Io) -> Impl(Future(usize)))(io.async({ bs : &mut bs.* }(io : Io) => bs.len()))
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  mut(v) := ArrayList(u8).new();
+  v.push(u8(1));
+  v.push(u8(2));
+  v.push(u8(3));
+  z := Z(_x : i32(0));
+  println(&io.await(z.tail(&mut v, io)));
+});
+export(main);

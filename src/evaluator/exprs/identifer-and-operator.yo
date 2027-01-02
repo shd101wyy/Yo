@@ -40,8 +40,8 @@
 { mark_fn_unemittable } :: import("../../function-value.yo");
 { AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name, module_text, trace_warm, line_of_row, row_in_text } :: import("../../utils.yo");
-{ use_of_moved_value_error, moved_value_type, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
 { is_constant_of_instance, constant_of_self } :: import("../values/impl-constant.yo");
+{ use_of_moved_value_error, moved_value_type, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
 (g_audit_reference_mode : bool) = debug_knob(`YO_AUDIT_VARIABLE_TY`).is_some();
 { raise_flow_violation, propagate_def_time_errors } :: import("../../types/flowability.yo");
@@ -62,6 +62,9 @@ evaluate_identifier_and_operator :: (
   ) -> Result(AstExpr, AnyError)
 )({
   token := ast_expr_token(expr);
+  // The receiver of an enclosing `.` place chain reports no access of its
+  // own: the chain reports the whole place (local borrows, decision 18).
+  lb_is_receiver := local_borrow_take_receiver(expr);
   // A bare reference binding here is not a whole-value read: an auto-deref
   // receiver, a lend to a reference slot, a re-point (E0926 below).
   deref_is_exempt := deref_exempt_take(expr);
@@ -560,6 +563,11 @@ evaluate_identifier_and_operator :: (
       try(reject_reference_without_deref(&variable, &token, u8(0), ctx));
     });
   });
+  // A read of the whole variable: E0911 while a `mut` borrow of a place
+  // overlapping it is live (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
+  if(!lb_is_receiver && local_borrows_active(), {
+    try(local_borrow_access(local_borrow_place_of_variable(&variable), LocalBorrowAccess.Read, &token, ctx));
+  });
   // A `::` definition is forced by its first use, so a value it reads from a
   // module binding that statements reassign would be whatever the statements
   // before that use left (plans/reference/LAZY_TOPLEVEL_BINDINGS.md rule 7;
@@ -590,7 +598,8 @@ evaluate_identifier_and_operator :: (
   });
   // Build ExprInfo
   // A self place is the reference as stored: its origin is the binding's
-  // own (declared, or elided and flow-inferred).
+  // own (declared, or elided and flow-inferred), which `lend_through` unifies
+  // through a `&mut &(T, p)` slot.
   read_ty := cond(
     is_self_place => variable_slot_type(&variable),
     reads_reference => reference_binding_read_type(&variable),

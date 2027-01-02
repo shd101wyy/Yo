@@ -101,14 +101,14 @@
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, warning_diagnostic_of_token } :: import("../../error.yo");
 { emit_warning } :: import("../../diagnostics.yo");
-{ owning_param_binding_beside, move_through_sink_shadow, note_ref_payload_source, note_ref_payload_held, note_borrow_match_source, origin_held_by, audit_copies_enabled, note_ctfe_reference_param } :: import("../utils.yo");
-{ origin_of, origin_scope_close, origin_close_scrutinee_temporary } :: import("../utils.yo");
-{ in_compile_time_fn_body } :: import("../utils.yo");
+{ owning_param_binding_beside, move_through_sink_shadow, note_ref_payload_source, note_ref_payload_held, note_borrow_match_source, origin_held_by, capture_borrow_origin, type_holds_closure_loans, audit_copies_enabled, audit_origin_totality_elided } :: import("../utils.yo");
+{ origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
+{ in_compile_time_fn_body, note_ctfe_reference_param } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
-{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, reject_bound_borrowing_future, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, adopt_byte_pointer_literal, arm_solves_slot, reject_second_hidden_result } :: import("../utils.yo");
+{ reject_second_hidden_result, reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, arm_solves_slot, attach_temp_variable_to_expr, adopt_never_type, adopt_byte_pointer_literal, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
-{ set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_register, local_borrow_update, local_borrow_require_writable, writes_through_a_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
-{ evaluate_begin_expression, attach_consumed_binding_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies, attach_guard_exit_drops } :: import("./begin.yo");
+{ set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_held, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
+{ evaluate_begin_expression, attach_consumed_binding_exit_drops, attach_guard_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
 { evaluate_loop_clause } :: import("./while.yo");
 { evaluate_expression, evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 {
@@ -389,6 +389,57 @@ _arm_result_type :: (fn(ctx : &EvalContext, body_ty : &TypeValue) -> TypeValue)(
     true => Rc.clone(body_ty)
   )
 );
+// ---------------------------------------------------------------------------
+// evaluate_match
+// ---------------------------------------------------------------------------
+/// Register the loans of a `mut` arm's places (decision 26): each copy below
+/// a cell (`cell_copy_vars`) and each place binding (`place_vars`) is an
+/// exclusive local borrow of the scrutinee's place `mut_place` (R-ARM),
+/// whatever the scrutinee is rooted at, live from its binding to its last
+/// mention in the arm's `body`, else its `guard`: while it lives, the
+/// scrutinee is reached only through it, so a write, read or call through
+/// `cur` (or its root) under it is E0911 (audit A3; VERDICTS-71 rule (c)).
+/// Reached from a local borrow (decision 25's cursor, `match(cur, .Some(n) =>
+/// { cur = &mut n.next; })`), it is also a place a re-point goes through
+/// (`local_borrow_note_pattern_binding`): the re-point names `cur` without
+/// touching what it points at, and skips the binding it goes through
+/// (`local_borrow_require_no_live_derived`). In an `io.async` body the place
+/// may live across an await: rule 4 rejects it there when the borrow it
+/// points through passes through a cell or a module-level place, judged at
+/// each await (issues/fixed/a-mut-match-place-binding-cannot-live-across-an-await.md).
+_register_mut_arm_place_loans :: (
+  fn(
+    cell_copy_vars : &ArrayList(Variable),
+    place_vars : &ArrayList(Variable),
+    lb_scr_source : &Option(LocalBorrowInfo),
+    mut_place : &Option(LocalBorrowPlace),
+    body : &AstExpr,
+    guard : &Option(AstExpr)
+  ) -> unit
+)({
+  (ci : usize) = usize(0);
+  while(ci < cell_copy_vars.len(), ci = (ci + usize(1)), {
+    match(
+      cell_copy_vars.get(ci).cloned(),
+      .Some(cv) => {
+        match(lb_scr_source, .Some(lbs) => local_borrow_note_match_place(&lbs.*, cv.*.name.clone(), &cv.*.token, body, guard : guard.clone()), .None => ());
+        match(mut_place, .Some(lp) => local_borrow_register_match_place(cv.*.name.clone(), &cv.*.token, &lp.*, body, true, guard : guard.clone()), .None => ());
+      },
+      .None => ()
+    );
+  });
+  (pi : usize) = usize(0);
+  while(pi < place_vars.len(), pi = (pi + usize(1)), {
+    match(
+      place_vars.get(pi).cloned(),
+      .Some(pv) => {
+        match(lb_scr_source, .Some(lbs) => local_borrow_note_match_place(&lbs.*, pv.*.name.clone(), &pv.*.token, body, guard : guard.clone()), .None => ());
+        match(mut_place, .Some(lp) => local_borrow_register_match_place(pv.*.name.clone(), &pv.*.token, &lp.*, body, true, guard : guard.clone()), .None => ());
+      },
+      .None => ()
+    );
+  });
+});
 /// The help line of a non-exhaustive `match` whose missing value a guarded
 /// arm would match.
 _GUARD_HELP :: "an arm with a guard (`p && (guard)`) does not count toward exhaustiveness, because the guard can fail; add an arm without a guard for these values";
@@ -1173,6 +1224,27 @@ _drop_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), body : &AstExpr, env : 
   });
   .Ok(())
 });
+/// A21: a binding a consuming arm still owns is dropped at the arm's end, an
+/// access of its place there — a loan of it still live at that point (a
+/// `&v` stored in a slot declared outside the arm) is E0911
+/// (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 `bind`: "a root's
+/// scope-end drop before that drop is an `access(root, drop)` conflict").
+_access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
+  end_tok := _last_token_of(arm, ast_expr_token(arm));
+  (i : usize) = usize(0);
+  while(i < vs.len(), i = (i + usize(1)), {
+    match(
+      vs.get(i).cloned(),
+      .Some(v) => if(v.*.consumed_at_token().is_none(), {
+        // Judged just past the arm's last token: a loan whose last use is
+        // that token has ended (`local_borrow_access_at`).
+        try(local_borrow_access_at(&local_borrow_place_of_variable(&v), &LocalBorrowAccess.Move, &end_tok, &end_tok, &ArrayList(AstExpr).new(), ctx));
+      }),
+      .None => ()
+    );
+  });
+  .Ok(())
+});
 /// Whether the code being evaluated runs while compiling: a module-level value,
 /// the body of a function that returns a compile-time value, a compile-time
 /// execution.
@@ -1238,7 +1310,10 @@ evaluate_match :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  // An arm that is not taken ends its marks on every path out, an error included.
+  // An arm is on the scope stack while it evaluates (`local_borrow_arm_begin`)
+  // and leaves it on every path out, an error included.
+  scopes := local_borrows_mark();
+  // So does an arm that is not taken: an error in it ends the marks of it here.
   writes := compile_time_writes_mark();
   untaken := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => fc.in_untaken_match_arm, .None => false);
   result := _evaluate_match_impl(expr, env_in, ctx);
@@ -1246,6 +1321,11 @@ evaluate_match :: (
     compile_time_writes_undo(writes);
     set_in_untaken_match_arm(ctx, untaken);
   });
+  local_borrow_block_end(scopes);
+  // What the arms lend goes off the list at the end of the block around the `match`
+  // (`evaluate_begin_expression`). A clause stands in no block: left there, its lends
+  // would be read by each call and access of the rest of the run.
+  if(match(ctx.spec_context, .Exec => false, _ => true), local_borrows_truncate(scopes));
   result
 });
 _evaluate_match_impl :: (
@@ -1407,6 +1487,13 @@ _evaluate_match_impl :: (
     }
   );
   env_adopt(&env, &scr_info.env());
+  // A scrutinee reached from a local borrow: its arms' bindings are places a
+  // re-point of that borrow may go through (plans/reference/VALUES_AND_OWNERSHIP.md
+  // decision 25).
+  (lb_scr_source : Option(LocalBorrowInfo)) = cond(
+    local_borrows_active() => local_borrow_scrutinee_source(&scrutinee_expr, &env, ctx),
+    true => Option(LocalBorrowInfo).None
+  );
   scrutinee_val_opt := scr_info.value();
   // An array or a tuple of literals without a written type, matched in code that
   // runs and not picked apart while compiling, is the constant the program holds:
@@ -1525,6 +1612,12 @@ _evaluate_match_impl :: (
   // scrutinee's place, which must be writable.
   (mut_place : Option(LocalBorrowPlace)) = Option(LocalBorrowPlace).None;
   (mut_root : Option(Variable)) = Option(Variable).None;
+  // `match(&x, …)` on a place: its bindings freeze `x` while they are live,
+  // as an `imm(y) := x` borrow does (E0911 on a write or a move of `x`).
+  (imm_place : Option(LocalBorrowPlace)) = cond(
+    (borrowed_match_scrutinee_kind(ast_expr_token(expr)) == u8(1)) => local_borrow_place_of(&scrutinee_expr, &env, ctx),
+    true => Option(LocalBorrowPlace).None
+  );
   if(mut_places, {
     // The arms may write the lent place: a place in an atomic object is D3,
     // and one in a shared cell's payload E0919, as for `m := &mut place`.
@@ -1537,11 +1630,20 @@ _evaluate_match_impl :: (
     match(
       &mut_place,
       .Some(lp) => {
-        try(local_borrow_require_writable(&lp.*, writes_through_a_shared_reference(&scrutinee_expr, &lp.*, &env, ctx), `match \`${ast_expr_to_string(&scrutinee_expr)}\` with \`&mut\``, ast_expr_token(&scrutinee_expr), &env, ctx));
+        try(local_borrow_require_writable(&lp.*, local_borrow_root_is_shared_reference(&lp.*, &env), `match \`${ast_expr_to_string(&scrutinee_expr)}\` with \`&mut\``, ast_expr_token(&scrutinee_expr), ctx));
+        try(access_place(&lp.*, LocalBorrowAccess.Exclusive, ast_expr_token(&scrutinee_expr), &env, ctx));
       },
       .None => ()
     );
   });
+  // R-TEMP for a borrowed `match` over a temporary (`match(&mk(), …)`, A22):
+  // its bindings point into the temporary, a pseudo-place alive while the
+  // `match` runs and dropped at its end.
+  (scr_temp_place : Option(LocalBorrowPlace)) = if(
+    (borrowed_match_scrutinee_kind(ast_expr_token(expr)) == u8(1)) && is_temporary_operand(&scrutinee_expr, &env, ctx),
+    Option(LocalBorrowPlace).Some(origin_scrutinee_temporary_place(&scrutinee_expr)),
+    Option(LocalBorrowPlace).None
+  );
   // R-ARM's scope rule (A12, A22): the `match`'s value has the union of its
   // arms' values' origins, each computed at its arm's end, where the arm's
   // bindings still exist (`origin_scope_close`).
@@ -1590,6 +1692,11 @@ _evaluate_match_impl :: (
   // The arm evaluated last (see `reset_sibling_flow_state`).
   (prev_arm_body : Option(AstExpr)) = Option(AstExpr).None;
   (arm_i : usize) = usize(1);
+  // Each arm (its pattern, guard and body) runs on some paths only: cluster
+  // 4's region, begun afresh per arm and ended after the last.
+  match_region := local_borrow_flow_region_begin();
+  // The names an arm's pattern binds are live over its guard and body.
+  match_scopes := local_borrows_mark();
   while(arm_i < all_args.len(), {
     arm_expr := match(
       all_args.get(arm_i).cloned(),
@@ -1599,6 +1706,10 @@ _evaluate_match_impl :: (
         return(.Ok(Rc.clone(expr.*)));
       }
     );
+    local_borrow_flow_region_end(match_region);
+    _ := local_borrow_flow_region_begin();
+    local_borrow_block_end(match_scopes);
+    local_borrow_arm_begin(&arm_expr);
     arm_i = (arm_i + usize(1));
     if(!ast_expr_is_fn_call_of(&arm_expr, "=>", .Some(usize(2))), {
       return(
@@ -1695,6 +1806,11 @@ _evaluate_match_impl :: (
     });
     owned_vars := ArrayList(Variable).new();
     place_vars := ArrayList(Variable).new();
+    // A15: a `&mut` match's bindings below a `Box` (or another cell) are
+    // bitwise copies of the part, not places: they borrow the scrutinee's
+    // place exclusively while live, so the arm cannot replace the box under
+    // them.
+    cell_copy_vars := ArrayList(Variable).new();
     for(&pc.binds, b => {
       // A binding whose part of a known scrutinee has no compile-time value
       // (`.Some(entry)` over `Option(Rc(T)).Some(Rc.clone(&r))`: the variant
@@ -1814,11 +1930,23 @@ _evaluate_match_impl :: (
           });
         });
       });
-      // A pattern binding is a binding: a borrowing future cannot be bound
-      // (§3.13 A2).
+      // Decision 38 A: a pattern binding is a binding. A second-class
+      // value it binds freezes what it borrows for the arm, and a
+      // borrowing future cannot be bound at all (§3.13 A2).
       if(!b_ct_known, {
-        match(&_added, .Some(sc_var) => try(reject_bound_borrowing_future(&sc_var.*, &b.ty, ast_expr_token(&b.atom), ctx)), .None => ());
+        match(&_added, .Some(sc_var) => try(note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx)), .None => ());
+        // P4-0: a closure the pattern binds holds its capture borrows as
+        // loans of the binding, live to its last use in the arm.
+        if(type_holds_closure_loans(&b.ty), {
+          cl_roots := ArrayList(OriginRootPlace).new();
+          capture_borrow_origin(&b.ty, &env, &mut cl_roots);
+          (cli : usize) = usize(0);
+          while(cli < cl_roots.len(), cli = (cli + usize(1)), {
+            local_borrow_register_match_place(b.name.clone(), ast_expr_token(&b.atom), &cl_roots(cli).place, &body_ast, cl_roots(cli).is_mut, guard : guard_ast.clone());
+          });
+        });
       });
+      match(&lb_scr_source, .Some(lbs) => local_borrow_note_pattern_binding(b.name.clone(), ast_expr_token(&b.atom), &lbs.*), .None => ());
       // A binding of a `match(&x, …)`, or of a reference binding matched
       // bare (`match(r, …)`, VERDICTS-13 §14), borrows the part it
       // binds: it reads as a whole value with `.*`
@@ -1875,28 +2003,50 @@ _evaluate_match_impl :: (
           .None => ()
         );
       });
+      match(
+        &imm_place,
+        .Some(ip) => local_borrow_register_match_place(b.name.clone(), ast_expr_token(&b.atom), &ip.*, &body_ast, false, guard : guard_ast.clone()),
+        .None => ()
+      );
+      // A22: a binding into a temporary scrutinee points into the temporary
+      // (a reference payload points where the temporary's references do).
+      if(!b_ct_known && ref_binds && ref_payload.is_none() && !p_view && !is_mut_binding(&b_tok, &b.name), {
+        match(&scr_temp_place, .Some(tp) => local_borrow_register_match_place(b.name.clone(), ast_expr_token(&b.atom), tp, &body_ast, false, guard : guard_ast.clone()), .None => ());
+        // A3: a reference binding matched bare (`r := &o; match(r, …)`, or
+        // `b := idr(&x)`): the binding is a place in the referent, so it
+        // borrows what the reference borrows (R-ARM: "the arm bindings of
+        // a borrowed scrutinee carry the scrutinee's origin"), live to its
+        // last use, after the reference's own last use, the scrutinee.
+        if(imm_place.is_none() && scr_temp_place.is_none(), {
+          // A reference binding's own loan entries are what it borrows
+          // (`y := &x`'s pins, a projection binding's, `bind`'s).
+          a3_roots := match(
+            cond(ast_expr_is_atom(&scrutinee_expr) => find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()), true => Option(Variable).None),
+            .Some(a3_v) => if(variable_is_reference_binding(&a3_v), variable_holder_roots(&a3_v), origin_of(&scrutinee_expr, &env, ctx)),
+            .None => origin_of(&scrutinee_expr, &env, ctx)
+          );
+          (a3i : usize) = usize(0);
+          while(a3i < a3_roots.len(), a3i = (a3i + usize(1)), {
+            local_borrow_register_match_place(b.name.clone(), ast_expr_token(&b.atom), &a3_roots(a3i).place, &body_ast, false, guard : guard_ast.clone());
+          });
+        });
+      });
       // A reference payload binding points where the scrutinee's
-      // references do (decision 43 step 3, O3 step 2).
+      // references do (decision 43 step 3, O3 step 2): those places are
+      // frozen — exclusively for a `&mut` payload — while it is live in
+      // the arm, as a `r := &x` borrow freezes `x`.
       match(
         ref_payload,
         .Some(rf_is_mut) => {
           rf_roots := origin_held_by(&scrutinee_expr, &env, ctx);
-          match(
-            &_added,
-            .Some(rf_var) => {
-              // The binding's VALUE is that reference: a read of it holds these
-              // roots, never the binding's own place (R-DEREF).
-              note_ref_payload_held(rf_var.*.*.id(), &rf_roots);
-              // A `mut(r)` is re-pointed as a `mut(r) := …` is (R-ASSIGN).
-              if(is_mut_binding(&b_tok, &b.name), {
-                mut(rf_info) := local_borrow_register(&b.name, &rf_var.*.*.token, rf_is_mut, &local_borrow_place_of_variable(rf_var), &Option(Variable).None);
-                rf_info.places.clear();
-                for(&rf_roots, root => rf_info.places.push(root.place.clone()));
-                local_borrow_update(&rf_info);
-              });
-            },
-            .None => ()
-          );
+          // The binding's VALUE is that reference: a read of it holds these
+          // roots, never the binding's own place (R-DEREF).
+          match(&_added, .Some(rf_var) => note_ref_payload_held(rf_var.*.*.id(), &rf_roots), .None => ());
+          (rfi : usize) = usize(0);
+          while(rfi < rf_roots.len(), {
+            local_borrow_register_match_place(b.name.clone(), ast_expr_token(&b.atom), &rf_roots(rfi).place, &body_ast, rf_is_mut, guard : guard_ast.clone());
+            rfi = (rfi + usize(1));
+          });
         },
         .None => ()
       );
@@ -1914,6 +2064,7 @@ _evaluate_match_impl :: (
         if(is_mut_binding(&b_tok, &b.name) && type_contains_rc_cell_or_move_only(&bind_ty), {
           try(_throw_mut_match_copy(&b.atom, &bind_ty, ctx, below_cell : true));
         });
+        match(&_added, .Some(cv) => cell_copy_vars.push(Rc.clone(cv)), .None => ());
       });
       // Below a cell a binding borrows whatever the mode (decision 26).
       if((consuming || mut_places) && !_names_contain(&own.borrowed, b.name.clone()), {
@@ -1927,6 +2078,7 @@ _evaluate_match_impl :: (
               if(!b_ct_known && type_carries_origin(&bind_ty), {
                 held := origin_held_by(&scrutinee_expr, &env, ctx);
                 note_ref_payload_held(av.*.*.id(), &held);
+                local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &held, &body_ast, &guard_ast);
               });
             });
             if(mut_places, {
@@ -1950,6 +2102,18 @@ _evaluate_match_impl :: (
       if(!consuming && (!mut_places && (!ref_binds && (!b_ct_known && (ref_payload.is_none() && (!p_view && (type_carries_origin(&bind_ty) && !_names_contain(&own.borrowed, b.name.clone()))))))), {
         held := origin_held_by(&scrutinee_expr, &env, ctx);
         match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &held), .None => ());
+        local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &held, &body_ast, &guard_ast);
+      });
+      // A binding through a `Box` (`.Some(Box(p))`) borrows the part, which holds
+      // what the scrutinee held.
+      if(!mut_places && (!ref_binds && (!b_ct_known && (ref_payload.is_none() && (!p_view && (type_carries_origin(&bind_ty) && _names_contain(&own.borrowed, b.name.clone())))))), {
+        local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &origin_held_by(&scrutinee_expr, &env, ctx), &body_ast, &guard_ast);
+      });
+      // G-E: a binding that holds an origin holds the scrutinee's; a
+      // parameter scrutinee's declared type is its record, and a reference
+      // payload's holding is `origin_held_by`'s computation just above.
+      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()), .Some(sv) => sv.*.is_parameter(), .None => false)), {
+        audit_origin_totality_elided("match-binding", &scrutinee_expr, ctx);
       });
     });
     unbound_vars := _add_hidden_bindings(&own.unbound, &env, ctx);
@@ -1992,6 +2156,17 @@ _evaluate_match_impl :: (
     loop_ways_before := _loop_ways(ctx);
     untaken_before := in_untaken_match_arm(ctx);
     if(types_only, set_in_untaken_match_arm(ctx, true));
+    // A guarded `mut` arm's places are live in its guard: the guard runs
+    // after the pattern binds them and before the body, so their loans are
+    // registered before it is evaluated, and a write of the scrutinee in the
+    // guard (`(.Some(Box(s)) && { o = .None; true }) => s`, a call
+    // `kill(&mut o)`) is judged against them (E0911) as the same write in the
+    // body is. An unguarded arm registers them when it is selected.
+    (mut_place_loans_registered : bool) = false;
+    if(mut_places && guard_ast.is_some(), {
+      _register_mut_arm_place_loans(&cell_copy_vars, &place_vars, &lb_scr_source, &mut_place, &body_ast, &guard_ast);
+      mut_place_loans_registered = true;
+    });
     // A `for` loop's `invariant(...)` clauses, with the loop's binder in scope
     // (VERDICTS-123 ruling 4): this `match` is the one the `for` desugared
     // to, and its `.Some(binder)` arm is where the clauses' names are bound.
@@ -2222,6 +2397,10 @@ _evaluate_match_impl :: (
         });
       });
       if(mut_places, {
+        // A guarded arm registered its places' loans before its guard ran.
+        if(!mut_place_loans_registered, {
+          _register_mut_arm_place_loans(&cell_copy_vars, &place_vars, &lb_scr_source, &mut_place, &body_ast, &guard_ast);
+        });
         (pi0 : usize) = usize(0);
         while(pi0 < place_vars.len(), {
           match(
@@ -2259,6 +2438,7 @@ _evaluate_match_impl :: (
       // A binding the arm still owns after its body is dropped at the arm's
       // end (and at each `return` inside it).
       if(consuming, {
+        try(_access_owned_at_arm_end(&owned_vars, &arm_expr, ctx));
         try(_drop_owned_at_arm_end(&owned_vars, &evaluated_body, &env, ctx));
         try(_drop_owned_at_arm_end(&keep_vars, &evaluated_body, &env, ctx));
       });
@@ -2495,6 +2675,8 @@ _evaluate_match_impl :: (
       });
     });
   });
+  local_borrow_flow_region_end(match_region);
+  local_borrow_block_end(match_scopes);
   match(prev_arm_body, .Some(lab) => keep_last_arm_moves(&env, &lab, group_log_start), .None => ());
   truncate_branch_group_stack(bg_depth);
   // A consuming match over a type with drops, or a `mut` match that binds a
@@ -2858,6 +3040,12 @@ _evaluate_match_impl :: (
       },
       .None => ()
     );
+    // A22: the temporary scrutinee is dropped at the `match`'s end, an
+    // access of its pseudo-place: a binding into it stored where it outlives
+    // the `match` is E0911.
+    // Judged just past the `match`'s last token, as an arm's end is.
+    scr_end_tok := _last_token_of(expr, ast_expr_token(expr));
+    match(&scr_temp_place, .Some(tp) => try(local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx)), .None => ());
     runs_for_effect := (picked_arm_drops || picked_arm_leaves || scrutinee_is_built);
     picked_val_em := (matched_body_val.is_some() && !ct_undecidable && !runs_for_effect);
     // Is the arm picked only when the program runs? A RUNTIME-ONLY scrutinee,

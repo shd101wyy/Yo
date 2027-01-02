@@ -42,7 +42,7 @@ that borrow may reach `n` again (rustc: E0506 at the write, for `&'q mut (Box<i3
 `lend_through` (`src/evaluator/calls/function.yo`) joins into a `&mut` holder what the OTHER arguments may carry over
 the same origin, and does not count the lend of the holder itself, whose own origin is `q` too.
 
-`issues/fixed/2026-12-22-a-call-with-two-mut-holders-over-one-origin-makes-one-borrow-itself.md` is the reverse: there the
+`issues/2026-12-22-a-call-with-two-mut-holders-over-one-origin-makes-one-borrow-itself.md` is the reverse: there the
 lend's origin is elided and the checker does count it.
 
 ## Fix direction

@@ -74,6 +74,7 @@
 { decide } :: import("../loans/decide.yo");
 { Token } :: import("../../token.yo");
 { pass_reports, loan_errors_add, loan_errors_kept, loan_errors_past, loan_errors_are_swallowed, note_no_verdict, note_verdict } :: import("../loans/verdicts.yo");
+{ loan_rejections_of } :: import("../loans/rejections.yo");
 { ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
 { YoError, error_message_text } :: import("../../error.yo");
 { in_unsafe_region } :: import("../memory-safety.yo");
@@ -2120,15 +2121,15 @@ _is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || loan_errors_are_swa
 /// "unlowered: <head>". A built body is validated (`_validated`). A fault
 /// of the builder or of the validator ends the process: it prints the rule,
 /// the body's key, what was met and where (`_fault`).
-yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
+_judge_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(!waits || (g_counted > old(g_counted)))) -> (waits : bool))({
   if(!yir_on(), {
-    return(());
+    return(false);
   });
   if((ctx.ctfe_depth > usize(0)) && !g_emits, {
     _count(String.from("skipped: compile-time execution"));
-    return(());
+    return(false);
   });
-  fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));
+  fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(false));
   kind := match(fb.kind, .FunctionBody => BodyKind.Function, .AsyncBlock => BodyKind.Async, .TestBlock => BodyKind.Test);
   // A body's context always has the map; it holds a name once the body
   // read a variable of an enclosing body.
@@ -2138,14 +2139,14 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.text().starts_with("closure_"), _ => false);
   if((kind == BodyKind.Async) || is_closure || captures_something, {
     _count(String.from("skipped: literal"));
-    return(());
+    return(true);
   });
-  fn_ty := match(&fb.func_type, .Some(t) => Rc.clone(t), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(())));
+  fn_ty := match(&fb.func_type, .Some(t) => Rc.clone(t), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(false)));
   // A function whose declared result is `comptime(…)` (a type constructor)
   // runs at compile time alone: it has no run-time form.
   if(is_function_type_and_returns_comptime_value(&fn_ty), {
     _count(String.from("skipped: compile-time execution"));
-    return(());
+    return(false);
   });
   // The specialization in progress is this body's when its function is the
   // one being specialized: a function forced while another is specialized
@@ -2166,7 +2167,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // the constructor, and runs in the program.
   if(fb.executed && specialized.is_none(), {
     _count(String.from("skipped: compile-time execution"));
-    return(());
+    return(false);
   });
   // An instance is keyed as its callers name it (`FnRef.instance`), with
   // its type: the methods of a generic impl share one function id.
@@ -2193,11 +2194,19 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // A body the evaluator refuses for its type after the hook.
   if(_mistyped(root, &spec.fn_ty, &ctx.expr_info_table), {
     _count_none(&spec, String.from("skipped: mistyped body"));
-    return(());
+    return(false);
   });
   before := set_lowered_default(trait_of_default_in_progress(ctx));
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, _is_abstract(ctx));
   _mine := set_lowered_default(before);
+  false
+});
+/// The hook of the evaluator on a body whose evaluation ended without an error: the loan-facts
+/// pass judges it, and what the tree checker refused in it is an error of it too, after
+/// those of the pass. A literal is judged with the body around it.
+yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
+  waits := _judge_evaluated(root, ctx);
+  if(!waits, loan_errors_add(loan_rejections_of(ast_expr_id(root))));
 });
 export(YirMode, CountRow, yir_on, yir_emit_c, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

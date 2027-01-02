@@ -3,8 +3,8 @@
 # plans/archive/VBD_V0279_RETIREMENTS_AND_CLAIM.md §3.6 is the procedure and the pass criteria).
 #
 # Four legs. This script runs (a) and (b) and prints how to run and read (c); (d) is agents:
-#   (a) G-A and G-B exactly as CI's origins-corpus job runs them (
-#       scripts/origins-corpus.sh today, scripts/origins-unsound.sh).
+#   (a) G-A, G-B, G-E exactly as CI's origins-corpus job runs them (scripts/check-origin-sinks.sh,
+#       scripts/origins-corpus.sh today, scripts/origins-unsound.sh, check-origin-sinks.sh --totality).
 #   (b) the 2026-11-11 audit's probe corpus (scripts/test7/audit-corpus.tar.gz, frozen: the ten areas'
 #       probes, the audit's reproducer pairs, the re-probe's pass-2 programs; scripts/test7/respelled/ overlays
 #       the probes respelled to today's language, scripts/test7/respell-manifest.tsv) under ASan: each program is
@@ -203,19 +203,22 @@ command -v "${YO_CC:-clang}" >/dev/null || { echo "test7: ${YO_CC:-clang} is not
 } | tee "$OUT/meta.txt"
 
 # ------------------------------------------------------------------------------------------------
-# (a) G-A and G-B, as test.yml's origins-corpus job
+# (a) G-A, G-B, G-E, as test.yml's origins-corpus job
 # ------------------------------------------------------------------------------------------------
 gates() {
   local g=$OUT/gates
   mkdir -p "$g"
-  if [ -s "$g/ga.rc" ] && [ -s "$g/gb.rc" ]; then
+  if [ -s "$g/ge-sinks.rc" ] && [ -s "$g/ga.rc" ] && [ -s "$g/gb.rc" ] && [ -s "$g/ge-totality.rc" ]; then
     echo "(a) gates: already run in $g (delete it to re-run)"
     return 0
   fi
   echo "(a) gates: logs in $g"
-  # The two gates are independent: run them side by side (G-B dominates).
+  bash scripts/check-origin-sinks.sh >"$g/ge-sinks.log" 2>&1
+  echo "$?" >"$g/ge-sinks.rc"
+  # The three binary gates are independent: run them side by side (G-B dominates).
   (YO=$YO bash scripts/origins-corpus.sh today >"$g/ga.log" 2>&1; echo "$?" >"$g/ga.rc") &
   (YO=$YO YO_CC=${YO_CC:-clang} bash scripts/origins-unsound.sh >"$g/gb.log" 2>&1; echo "$?" >"$g/gb.rc") &
+  (YO=$YO bash scripts/check-origin-sinks.sh --totality >"$g/ge-totality.log" 2>&1; echo "$?" >"$g/ge-totality.rc") &
   wait
 }
 

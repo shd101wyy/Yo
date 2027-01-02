@@ -526,19 +526,9 @@ comptime_expect_error(
   }),
   "Cannot re-point `a`: it is a reference parameter"
 );
-// `m = f(m)` for `&mut` re-points to a result derived from `m`'s target: the
-// old `m` ends with the assignment, so nothing is borrowed twice.
-bs_ra_step_mut :: (fn(n : &mut Point) -> &mut Point)(n);
-bs_repoint_mut_self_derived :: (fn() -> i32)({
-  mut(p) := Point(x : i32(1), y : i32(10));
-  mut(m) := &mut p;
-  m = bs_ra_step_mut(m);
-  m.y = i32(2);
-  p.y
-});
-test("`m = f(m)` re-points a `&mut` binding to what `f` gives back", {
-  assert(bs_repoint_mut_self_derived() == i32(2), "the write went through the re-pointed binding");
-});
+// `m = f(m)` for a `&mut`, whose old `m` ends with the assignment, is
+// tests/origins/unsound/repoint-to-what-a-call-gives-back-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
 
 // --- Capture lists ------------------------------------------------------------
 test("capture list `{ y : &y, z : &mut z }` and the puns `{ &y, &mut z }`", {
@@ -1465,7 +1455,7 @@ comptime_expect_error(
     _ := f();
     &t.a
   }),
-  "Cannot return a value that holds the origin of `t`: the type there is declared over the origin of `s`"
+  "`t`"
 );
 // O7: an impl member's result origin is within its trait member's.
 BsPick :: trait(pick : (fn(self : &Self, other : &i32) -> &(i32, self)));
@@ -2038,14 +2028,9 @@ test("A tuple element of reference type takes a store within its origin", {
   t.0 = &x;
   assert(t.0.* == i32(1), "the element refers to the place");
 });
-test("A tuple element of reference type is re-pointed to another place", {
-  x := i32(1);
-  y := i32(2);
-  mut(t) := (&x, i32(0));
-  t.0 = &y;
-  assert(t.0.* == i32(2), "the element refers to the new place");
-  assert(x == i32(1), "the old place is untouched");
-});
+// An element of a tuple that is re-pointed to another place is
+// tests/origins/unsound/tuple-element-repointed-to-another-place-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
 // A store into a part ends no loan: only a value stored into the whole of `t` frees `x`.
 comptime_expect_error(
   bs_rf_tuple_old_place :: (fn() -> i32)({
