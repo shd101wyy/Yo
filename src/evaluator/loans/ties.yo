@@ -953,7 +953,7 @@ _mark_slot :: (
   // A trait that is met again in its own members says the same there.
   for(
     &_hidden_traits(ty),
-    t => if((above.len() < usize(8)) && !above.iter().any({ t }(x) => Rc.ptr_eq(x, t)), {
+    t => if((above.len() < usize(8)) && !_is_among(above, t), {
       mut(inside) := above.clone();
       inside.push(Rc.clone(t.*));
       for(&_member_sigs(t), sig => {
@@ -964,6 +964,16 @@ _mark_slot :: (
     })
   );
   .Ok(())
+});
+/// Whether one of `traits` is the object `t` itself.
+_is_among :: (fn(traits : &ArrayList(TypeValue), t : &TypeValue, ensures(!yes || !traits.is_empty())) -> (yes : bool))({
+  for(
+    traits,
+    x => if(Rc.ptr_eq(x, t), {
+      return(true);
+    })
+  );
+  false
 });
 /// The slots of `sig`, the parameters and the result, without the receiver of a member
 /// `of_trait`.
@@ -1103,7 +1113,7 @@ _traits_fit :: (fn(w : &mut TypeWalk, from : &ArrayList(TypeValue), from_binding
   (t : usize) = usize(0);
   while(t < want.len(), t = (t + usize(1)), {
     // One object says one thing. `Error`, which has a member over a `Dyn(Error)`, ends here.
-    if(have.iter().any({ &want, t }(x) => Rc.ptr_eq(x, &want.*(t))), {
+    if(_is_among(&have, &want(t)), {
       continue;
     });
     theirs := _member_sigs(&want(t));
