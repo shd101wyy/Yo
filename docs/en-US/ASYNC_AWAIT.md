@@ -1804,6 +1804,8 @@ longest waiter. It follows Rust's `tokio::sync::Mutex`:
 - it is `Send` and `Sync` when `T` is `Send`: a short blocking guard protects
   its state, so tasks on different threads' loops may contend for one. The
   guard is never held while a `with_lock` body runs;
+- a `with_lock` body has the value to itself: `get`, `set` and `unlock` on the
+  same mutex panic until it returns, from any task and any thread;
 - waiters are served in arrival order, whichever thread's loop each runs on:
   `unlock` leaves the lock held and marks it as the front waiter's, so neither
   a later arrival nor a `try_lock` can take it first.

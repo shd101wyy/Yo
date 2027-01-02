@@ -383,23 +383,18 @@ _slot_key :: (fn(slot : &TypeValue, part : (fn(t : &TypeValue, depth : usize) ->
 /// its type arguments (`_tk_arg_id`). A true self-reference (a recursive
 /// struct's `Option(Self)` field) repeats both; two instantiations sharing a
 /// def-era id do not.
-_tk_node_id :: (fn(sid : &String, tas : &SharedList(TypeValue)) -> String)(_tk_args_sig(sid, tas, usize(0)));
-_tk_args_sig :: (fn(head : &String, tas : &SharedList(TypeValue), depth : usize) -> String)({
-  node := head.clone();
-  (i : usize) = usize(0);
-  while(i < tas.len(), {
-    match(
-      tas.get(i),
-      .Some(ta) => {
-        node.push_str("|");
-        node.push_str(_tk_arg_id(&ta, depth).as_str());
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
+_tk_node_id :: (fn(sid : &String, tas : &SharedList(TypeValue), ensures(r.starts_with(sid))) -> (r : String))({
+  node := sid.clone();
+  _tk_args_sig_into(&mut node, tas, usize(0));
   node
 });
+/// Write the identities of the arguments `tas` to `out`, each after a `|`.
+_tk_args_sig_into :: (fn(out : &mut String, tas : &SharedList(TypeValue), depth : usize, ensures(out.len() >= (old(out.len()) + tas.len()))) -> unit)(
+  for(&tas.*.*.items, ta => {
+    out.push_str("|");
+    _tk_arg_id_into(out, ta, depth);
+  })
+);
 /// A type argument's identity for the cycle guard: a nominal argument by its
 /// id and, for a generic instantiation, its own arguments (the combinators
 /// nest `IterMap(IterMap(IterMap(I, …), …), …)` under ONE def-era id, so an
@@ -416,21 +411,51 @@ _tk_args_sig :: (fn(head : &String, tas : &SharedList(TypeValue), depth : usize)
 /// `ArrayList(ArrayList(Self))`'s inner list as new in one copy and as
 /// already expanded in the other, so `Option(E)` got two keys and two C types
 /// (issues/fixed/option-of-a-recursive-value-enum-gets-two-c-types-in-the-self-build.md).
-_tk_arg_id :: (fn(t_in : &TypeValue, depth : usize) -> String)({
+_tk_arg_id :: (fn(t : &TypeValue, depth : usize) -> String)({
+  out := String.new();
+  _tk_arg_id_into(&mut out, t, depth);
+  out
+});
+/// Write `_tk_arg_id` to `out`. One text for the whole node: the nodes are a large
+/// part of what a key costs, and each level had a text of its own.
+_tk_arg_id_into :: (fn(out : &mut String, t_in : &TypeValue, depth : usize, ensures(out.len() >= old(out.len()))) -> unit)({
   t := resolve_struct_shell(resolve_enum_shell(t_in));
   match(
     &t,
-    Rc(.Struct({ id : sh_sid, type_arguments : sh_tas })) => if(depth < usize(8), _tk_args_sig(`s:${sh_sid}(`, &sh_tas.*, depth + usize(1)), `s:${sh_sid}`),
-    Rc(.EnumT({ id : sh_eid, type_arguments : sh_etas })) => if(depth < usize(8), _tk_args_sig(`e:${sh_eid}(`, &_tk_enum_targs(&sh_eid.*, &sh_etas.*), depth + usize(1)), `e:${sh_eid}`),
-    Rc(.SomeT({ id : sh_tid })) => {
-      sh_end := resolve_cell_chain(&t);
-      match(&sh_end, Rc(.SomeT({ id : _ })) => `t:${sh_tid}`, _ => `t:${sh_tid}>${_tk_arg_id(&sh_end, depth)}`)
+    Rc(.Struct({ id : sh_sid, type_arguments : sh_tas })) => {
+      out.push_str("s:");
+      out.push_str(sh_sid.as_str());
+      if(depth < usize(8), {
+        out.push_str("(");
+        _tk_args_sig_into(out, sh_tas, depth + usize(1));
+      });
     },
-    Rc(.Union({ name })) => name.clone(),
-    Rc(.RefineT(sh_inner, _)) => _tk_arg_id(&sh_inner.*, depth),
-    Rc(.TraitT({ id : sh_trid })) => if(sh_trid.len() > usize(0), sh_trid.clone(), type_to_string(&t)),
-    _ => _key_of_parts(&t, _tk_arg_id, depth)
-  )
+    Rc(.EnumT({ id : sh_eid, type_arguments : sh_etas })) => {
+      out.push_str("e:");
+      out.push_str(sh_eid.as_str());
+      if(depth < usize(8), {
+        out.push_str("(");
+        _tk_args_sig_into(out, &_tk_enum_targs(sh_eid, sh_etas), depth + usize(1));
+      });
+    },
+    Rc(.SomeT({ id : sh_tid })) => {
+      out.push_str("t:");
+      out.push_str(sh_tid.as_str());
+      sh_end := resolve_cell_chain(&t);
+      match(
+        &sh_end,
+        Rc(.SomeT({ id : _ })) => (),
+        _ => {
+          out.push_str(">");
+          recur(out, &sh_end, depth);
+        }
+      );
+    },
+    Rc(.Union({ name })) => out.push_str(name.as_str()),
+    Rc(.RefineT(sh_inner, _)) => recur(out, &sh_inner.*, depth),
+    Rc(.TraitT({ id : sh_trid })) => if(sh_trid.len() > usize(0), out.push_str(sh_trid.as_str()), out.push_str(type_to_string(&t).as_str())),
+    _ => out.push_str(_key_of_parts(&t, _tk_arg_id, depth).as_str())
+  );
 });
 /// An enum instance's type arguments for its node and its cut: its own, or,
 /// for a pre-final (which records none), its final's
@@ -568,7 +593,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         return(cyc_out);
       });
       if(sid.len() > usize(0), {
-        g_tk_visited.with_mut(xs => xs.push(tk_node.clone()));
+        g_tk_visited.with_mut({ tk_node }(xs) => xs.push(tk_node));
       });
       raw_key := cond(
         // GENERIC INSTANTIATION with stable identity: key by (constructor_func_id, type_arguments).
@@ -581,7 +606,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // FIRST-seen instantiation, collapsing two different layouts onto one
         // C name, order-dependent per emit. Long keys are ugly but correct.
         ((scfid.len() > usize(0)) && (stas.len() > usize(0))) => {
-          key := `gs_${scfid.clone()}`;
+          key := `gs_${scfid}`;
           (tk_has_uni : bool) = false;
           (ti : usize) = usize(0);
           while(ti < stas.len(), {
@@ -714,9 +739,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         },
         true => type_to_string(&st)
       );
-      out_key := ref_pfx.clone();
-      out_key.push_str(raw_key.as_str());
-      out_key
+      if(s_is_ref, `${ref_pfx}${raw_key}`, raw_key)
     },
     Rc(.EnumT({ id, variant_fields : vfs })) => {
       // Resolve a leaked recursive-enum SELF-SHELL to its final so the shell and
@@ -768,7 +791,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         return(_tk_enum_cut(&eid, &e_node_targs, depth));
       });
       if(e_guarded, {
-        g_tk_visited.with_mut(xs => xs.push(e_node.clone()));
+        g_tk_visited.with_mut({ e_node }(xs) => xs.push(e_node));
       });
       // An EMPTY-id enum must still be keyed STRUCTURALLY (via the sig path
       // below), not by `type_to_string` — the name alone drops the payload, so
@@ -809,7 +832,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                     match(
                       evfls.get(vi),
                       .Some(vfl_row) => match(
-                        vfl_row.get(fi),
+                        vfl_row.*.items.get(fi),
                         .Some(fl_nm) => {
                           field_part.push_str(fl_nm.as_str());
                           field_part.push_str(":");
@@ -905,7 +928,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           (si : usize) = usize(0);
           while(si < evns.len(), {
             sig.push_str("_");
-            match(evns.get(si), .Some(vn) => sig.push_str(vn.as_str()), .None => ());
+            match(evns.*.items.get(si), .Some(vn) => sig.push_str(vn.as_str()), .None => ());
             match(
               evds.get(si),
               .Some(d) => {
