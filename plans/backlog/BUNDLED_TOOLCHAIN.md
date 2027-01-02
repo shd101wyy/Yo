@@ -253,6 +253,8 @@ Yo publishes may rest on a reading of it. Zig ships both files; Yo does not.
 - `yo` passes it as `-isysroot`, not as `--sysroot`: clang takes the oldest macOS that a program runs on from the SDK's
   version, and reads that from this option alone (R: `Darwin.cpp`, LLVM 22.1.8).
 - An update of the SDK changes the key of Yo's object caches (`_cc_identity`): the bundled clang stays the same.
+- `/usr/local/include` and `/usr/local/lib` are searched for a program of the machine, when they are there. Homebrew on an Intel
+  Mac puts its files in them, and Apple's clang finds them because `xcrun`, which starts it, adds both (M, 2027-01-01: `clang -v`).
 - **The SDK stays on Apple's machines.** Every step that reads it runs on a Mac or on a macOS runner; what leaves is what
   was compiled there.
 - **A check holds it**: `assemble.py` refuses an archive with a `.tbd` file, a path of an Apple SDK, a sysroot of a macOS

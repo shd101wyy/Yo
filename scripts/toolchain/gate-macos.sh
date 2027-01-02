@@ -91,7 +91,7 @@ cp "$REPO/scripts/toolchain/proof/hello.yo" "$REPO/scripts/toolchain/proof/hello
 
 linux_programs() {
   for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-    yo compile hello.yo --cc bundled --target $target -o "hello-$target" >/dev/null
+    yo compile hello.yo --target $target -o "hello-$target" >/dev/null
     case $(file -b "hello-$target") in ELF*) echo "ok: a program for $target, not run" ;; *) fail "the program for $target" ;; esac
   done
 }
@@ -99,10 +99,10 @@ linux_programs() {
 case $part in
   bare)
     linux_programs
-    yo compile hello.yo --cc bundled --target "$larch-unknown-linux-musl" --static-library -o libhello >/dev/null
+    yo compile hello.yo --target "$larch-unknown-linux-musl" --static-library -o libhello >/dev/null
     [ -s libhello.a ] || fail "no libhello.a"
     echo "ok: a static library for Linux"
-    if yo compile hello.yo --cc bundled -o hello >no-sdk.log 2>&1; then fail "a macOS program without the SDK"; fi
+    if yo compile hello.yo -o hello >no-sdk.log 2>&1; then fail "a macOS program without the SDK"; fi
     grep -q 'xcode-select --install' no-sdk.log || { cat no-sdk.log; fail "the error for a missing SDK"; }
     echo "ok: the error for a missing SDK"
     ;;
@@ -149,26 +149,48 @@ case $part in
     fi
     ;;
   smoke)
+    # With no --cc: the bundled toolchain is what there is.
     s0=$(date +%s)
-    yo compile hello.yo --cc bundled -v -o hello >hello.log
+    yo compile hello.yo -v -o hello >hello.log
     echo "time: hello.yo, -O0: $(($(date +%s) - s0)) s"
     grep -q -- "--target=$own " hello.log || { cat hello.log; fail "the default target is not $own"; }
     is "yo compile" "$(./hello)" "hello 2 16"
-    yo compile hello-mimalloc.yo --cc bundled --optimize 2 -v -o hello-mi >mi.log
+    yo compile hello-mimalloc.yo --optimize 2 -v -o hello-mi >mi.log
     is "yo compile --optimize 2, with mimalloc" "$(./hello-mi)" "hello 2 16"
     grep -q "runtime/$own/mimalloc.o" mi.log || { cat mi.log; fail "the toolchain's mimalloc was not linked"; }
     echo "ok: the toolchain's mimalloc is linked"
-    yo compile hello.yo --cc bundled --optimize 2 --emit-chunks 2 -v -o hello-chunks >chunks.log
+    yo compile hello.yo --optimize 2 --emit-chunks 2 -v -o hello-chunks >chunks.log
     is "yo compile --emit-chunks 2, with ThinLTO" "$(./hello-chunks)" "hello 2 16"
     grep -q -- '-cache_path_lto' chunks.log || { cat chunks.log; fail "the units were not linked with ThinLTO and its cache"; }
-    yo compile hello.yo --cc bundled --static-library -o libhello >/dev/null
+    yo compile hello.yo --static-library -o libhello >/dev/null
     [ -s libhello.a ] || fail "no libhello.a"
     echo "ok: yo compile --static-library"
+
+    # Where Homebrew on an Intel Mac puts what it installs. Apple's clang looks there, so this one has to.
+    if [ -w /usr/local/include ] && [ -w /usr/local/lib ]; then
+      trap 'rm -f /usr/local/include/yo_gate_local.h /usr/local/lib/libyo_gate_local.a' EXIT
+      echo 'int yo_gate_local(void);' >/usr/local/include/yo_gate_local.h
+      echo 'int yo_gate_local(void) { return 42; }' >local.c
+      "$T/bin/yo-cc" clang --target=$own "-isysroot$sdk" -c local.c -o local.o
+      "$T/bin/yo-cc" llvm-ar rcs /usr/local/lib/libyo_gate_local.a local.o
+      cat >local.yo <<'YO'
+{ println } :: import("std/fmt");
+C :: c_include("<yo_gate_local.h>", yo_gate_local : (fn() -> i32));
+main :: (fn() -> unit)({
+  println(unsafe(C.yo_gate_local()).to_string());
+});
+export(main);
+YO
+      yo compile local.yo -l yo_gate_local -o local >/dev/null
+      is "a header and a library in /usr/local" "$(./local)" "42"
+    else
+      echo "fact: /usr/local/include and /usr/local/lib cannot be written here, so no library of the machine was tried"
+    fi
 
     mkdir project && cd project
     yo init demo >/dev/null 2>&1 || yo init >/dev/null
     cd "$(dirname "$(find . -name build.yo | head -1)")"
-    yo build --cc bundled >"$o/build.log" 2>&1 || { cat "$o/build.log"; fail "yo build"; }
+    yo build >"$o/build.log" 2>&1 || { cat "$o/build.log"; fail "yo build"; }
     exe=$(find yo-out -path '*/bin/*' -type f -perm -100 | head -1)
     "$exe" >/dev/null || fail "the built program"
     echo "ok: yo init, yo build, and the program runs"
@@ -176,7 +198,7 @@ case $part in
 
     linux_programs
     for a in aarch64 x86_64; do
-      yo compile hello.yo --cc bundled --target $a-apple-darwin -o hello-$a >/dev/null
+      yo compile hello.yo --target $a-apple-darwin -o hello-$a >/dev/null
       if [ $a = "$larch" ]; then is "a program for $a-apple-darwin" "$(./hello-$a)" "hello 2 16"; else echo "ok: a program for $a-apple-darwin, not run"; fi
     done
 
@@ -190,16 +212,16 @@ main :: (fn() -> unit)({
 });
 export(main);
 YO
-    yo compile fault.yo --cc bundled --sanitize address -g -o fault >/dev/null
+    yo compile fault.yo --sanitize address -g -o fault >/dev/null
     if ASAN_SYMBOLIZER_PATH=$T/bin/llvm-symbolizer ./fault >fault.log 2>&1; then fail "ASan found nothing"; fi
     grep -q 'double-free' fault.log || { cat fault.log; fail "ASan's report"; }
     grep -q 'fault.c:' fault.log || { cat fault.log; fail "ASan's report has no line"; }
     echo "ok: --sanitize address finds a double free and names the line"
     for s in thread undefined; do
-      yo compile hello.yo --cc bundled --sanitize $s -o "hello-$s" >/dev/null
+      yo compile hello.yo --sanitize $s -o "hello-$s" >/dev/null
       is "--sanitize $s" "$(./hello-$s)" "hello 2 16"
     done
-    if yo compile hello.yo --cc bundled --sanitize leak -o no >no.log 2>&1; then fail "--sanitize leak was accepted"; fi
+    if yo compile hello.yo --sanitize leak -o no >no.log 2>&1; then fail "--sanitize leak was accepted"; fi
     grep -q 'detect_leaks=1' no.log || { cat no.log; fail "the error for --sanitize leak"; }
     echo "ok: the error for --sanitize leak"
     ls -l hello hello-mi
@@ -212,11 +234,11 @@ YO
       "$T/bin/yo-cc" clang "--target=$own" "-isysroot$sdk" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 "$YO_C" \
         "-I$ssl/include" "-L$ssl/lib" -lssl -lcrypto -o yo2
       echo "time: the C of src/main.yo ($(wc -c <"$YO_C" | tr -d ' ') bytes), -O2: $(($(date +%s) - s0)) s"
-      ./yo2 compile hello.yo --std-path ./std --cc bundled -o hello2 >/dev/null
+      ./yo2 compile hello.yo --std-path ./std -o hello2 >/dev/null
       is "a program of the yo it built" "$(./hello2)" "hello 2 16"
     else
       yo install >/dev/null
-      yo compile src/main.yo --cc bundled --std-path ./std --optimize 2 -o yo2 >/dev/null
+      yo compile src/main.yo --std-path ./std --optimize 2 -o yo2 >/dev/null
       echo "time: src/main.yo, --optimize 2, whole: $(($(date +%s) - s0)) s"
       ./yo2 check ./src --std-path ./std >check.log 2>&1 || { tail -50 check.log; fail "the yo it built does not check ./src"; }
       echo "ok: yo, built by yo with the bundled toolchain, checks ./src"
@@ -225,8 +247,8 @@ YO
   suite)
     for f in tests src std vendor pack scripts yo.toml yo.lock spec-baseline.tsv toolchain.lock; do cp -R "$REPO/$f" .; done
     rc=0
-    yo test ./tests --cc bundled --exclude tests/internal --exclude tests/cli-cases --std-path ./std --shard "$5" || rc=1
-    yo test ./std --cc bundled --std-path ./std --shard "$5" || rc=1
+    yo test ./tests --exclude tests/internal --exclude tests/cli-cases --std-path ./std --shard "$5" || rc=1
+    yo test ./std --std-path ./std --shard "$5" || rc=1
     exit $rc
     ;;
   *) fail "no part $part" ;;
