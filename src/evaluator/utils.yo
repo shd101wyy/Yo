@@ -2857,7 +2857,7 @@ _closure_copy_remedy :: (fn(ty : &TypeValue, name : String) -> String)(
 );
 /// The explicit copy a move-only type that implements `Clone` offers
 /// (`Sender`, the unique `Box(T)` of a cloneable `T`): `" It implements
-/// \`Clone\`: \`Box.clone(b)\` copies it."`, spelled through the type
+/// \`Clone\`: \`Box.clone(&b)\` copies it."`, spelled through the type
 /// constructor so a `Deref` wrapper's clone is not E0616; `""` otherwise.
 _clone_hint :: (fn(name : &String, ty : &TypeValue) -> String)(
   cond(
@@ -2865,18 +2865,18 @@ _clone_hint :: (fn(name : &String, ty : &TypeValue) -> String)(
     // A `Dyn` is no `Deref` wrapper: its `clone` is a method call, which
     // reaches the payload's through the vtable (decision 7).
     is_dyn_type(ty) => ` It lists \`Clone\`: \`${name}.clone()\` copies its payload.`,
-    true => ` It implements \`Clone\`: \`${_copy_derive_target(ty)}.clone(${name})\` copies it.`
+    true => ` It implements \`Clone\`: \`${_copy_derive_target(ty)}.clone(&${name})\` copies it.`
   )
 );
 /// The constructor a counted handle's own copy is spelled through, `Rc` or
-/// `Arc` (decision 17: `Rc.clone(h)`).
+/// `Arc` (decision 17: `Rc.clone(&h)`).
 _counted_handle_ctor :: (fn(ty : &TypeValue) -> String)(cond(is_arc_type(&t_refine_inner(ty)) => String.from("Arc"), true => String.from("Rc")));
 /// The E0901 note for a named value of a type decision 17 copies only
-/// explicitly (`type_holds_counted_handle`): a handle's `Rc.clone(h)` /
-/// `Arc.clone(h)`, or the `.clone()` of a value holding one.
+/// explicitly (`type_holds_counted_handle`): a handle's `Rc.clone(&h)` /
+/// `Arc.clone(&h)`, or the `.clone()` of a value holding one.
 _counted_handle_help :: (fn(name : &String, ty : &TypeValue) -> String)(
   cond(
-    is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${name}\` is a counted handle (\`${type_to_string(ty)}\`), and a copy of a handle is a new owner, so it is spelled where it is made: write \`${_counted_handle_ctor(ty)}.clone(${name})\` for a second handle, move it (its last use moves it), or lend it with \`&${name}\` to a \`&T\` parameter.`,
+    is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${name}\` is a counted handle (\`${type_to_string(ty)}\`), and a copy of a handle is a new owner, so it is spelled where it is made: write \`${_counted_handle_ctor(ty)}.clone(&${name})\` for a second handle, move it (its last use moves it), or lend it with \`&${name}\` to a \`&T\` parameter.`,
     type_lacks_clone(ty) => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly, and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, whose clone copies each handle, or move it once (a by-value parameter \`p : T\` takes it).`,
     true => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly: write \`${name}.clone()\` for a copy (it copies each handle), move it once (a by-value parameter \`p : T\` takes it), or lend it with \`&${name}\` to a \`&T\` parameter.`
   )
